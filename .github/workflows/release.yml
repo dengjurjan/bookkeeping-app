@@ -1,0 +1,117 @@
+# Builds the installers for Mac, Windows and Linux and puts them on a DRAFT GitHub Release. Nothing is published until a person
+# opens the draft and clicks Publish.
+#
+# Starts only when:
+#   - a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0), or
+#   - someone starts it by hand from the Actions tab. A hand-started run builds the installers and keeps them as downloadable
+#     files on the run, but creates NO release.
+#
+# Branding comes from repository VARIABLES (Settings > Secrets and variables > Actions > Variables): BOOKS_PRODUCT_NAME,
+# BOOKS_APP_ID, BOOKS_UPDATE_URL. Unset, the build is called "Books". Signing certificates are repository SECRETS and are optional;
+# without them the installers are unsigned and the operating system will warn about them.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The same checks as every push. A release is never built from code that fails them.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: No keys, passwords or secrets in the code
+        run: node scripts/check-secrets.ts --all
+      - run: npm run typecheck
+      - run: npm test
+
+  build:
+    needs: check
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: mac, name: mac }
+          - { os: windows-latest, target: win, name: windows }
+          - { os: ubuntu-latest, target: linux, name: linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Set the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: echo "BOOKS_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - name: Build the app
+        run: node packages/desktop/build.mjs
+        env:
+          BOOKS_PRODUCT_NAME: ${{ vars.BOOKS_PRODUCT_NAME }}
+      - name: Make the installers
+        run: node packages/desktop/pack.mjs ${{ matrix.target }}
+        env:
+          BOOKS_PRODUCT_NAME: ${{ vars.BOOKS_PRODUCT_NAME }}
+          BOOKS_APP_ID: ${{ vars.BOOKS_APP_ID }}
+          BOOKS_UPDATE_URL: ${{ vars.BOOKS_UPDATE_URL }}
+          # Optional signing. Empty values mean "unsigned" (pack.mjs checks for them being set).
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.zip
+            packages/desktop/release/*.exe
+            packages/desktop/release/*.AppImage
+            packages/desktop/release/*.deb
+            packages/desktop/release/latest*.yml
+            packages/desktop/release/*.blockmap
+
+  # Only for a pushed version tag. Creates a draft: review it, then publish it yourself.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: installers
+          pattern: installers-*
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -la installers
+          gh release create "$TAG" installers/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes \
+            --draft
