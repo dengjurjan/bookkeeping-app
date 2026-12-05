@@ -1,0 +1,36 @@
+# Installers. The product name, id and update address come from the environment at build time (the same branding the app reads at run time).
+# Nothing here signs anything by itself: signing needs certificates that belong to whoever ships the app (see PLAN.md, "Shipping").
+# appId and productName are passed in by pack.mjs from BOOKS_APP_ID and BOOKS_PRODUCT_NAME
+directories:
+  app: stage
+  output: release
+files:
+  - "**/*"
+  - "!**/*.map"
+electronVersion: 45.6.1
+# Electron "fuses": switches burned into the program. These close the doors that let a packaged app be run as plain Node or loaded from outside its own archive.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+afterSign: after-sign.cjs
+npmRebuild: true
+asar: true
+asarUnpack:
+  - "node_modules/better-sqlite3-multiple-ciphers/**"
+mac:
+  category: public.app-category.finance
+  target: [dmg, zip]
+  identity: null            # unsigned. pack.mjs overrides this only when the person shipping supplies their own signing identity
+  hardenedRuntime: false
+win:
+  target: [nsis]
+linux:
+  target: [AppImage, deb]
+  category: Office
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

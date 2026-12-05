@@ -1,0 +1,222 @@
+// The desktop shell: starts the engine inside the app, serves the built screens from it on a private port that only this
+// computer can reach, and shows them in a locked-down window. The engine, not the shell, owns every rule about the books;
+// the shell only opens windows, picks files and keeps a second copy of the program from running at once.
+import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { createServer, type Server } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../../engine/src/server.ts';
+import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Books';
+const IS_DEV = !app.isPackaged && process.env.BOOKS_DESKTOP_DEV === '1';
+
+app.setName(PRODUCT);
+
+/** The folder company files live in. Visible to the user (and to their own backups), not hidden in app data. */
+function dataDir(): string {
+  const dir = process.env.BOOKS_DATA_DIR || join(app.getPath('documents'), PRODUCT);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+const settingsFile = () => join(app.getPath('userData'), 'shell.json');
+function readShell(): { lastCompany?: string } {
+  try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+}
+function writeShell(v: { lastCompany?: string }) {
+  try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify(v)); } catch { /* not worth stopping for */ }
+}
+
+let workspace: Workspace | null = null;
+let server: Server | null = null;
+let origin = '';
+let mainWindow: BrowserWindow | null = null;
+let startupProblem: string | null = null;
+/** Made fresh every time the program starts. Only this window's own requests carry it, so no other program on the computer can use the engine. */
+const SECRET = randomBytes(32).toString('hex');
+
+async function startEngine(): Promise<void> {
+  const dir = dataDir();
+  workspace = createWorkspace({ dataDir: dir, deviceId: `desktop-${app.getPath('home').length}`, requireApprovedPaths: true });
+  // Reopen the company that was open last time. A wrong or missing password is the screens' business; anything else is shown.
+  const last = readShell().lastCompany;
+  const candidate = last && existsSync(join(dir, last)) ? last : (readdirSync(dir).filter((f) => f.endsWith('.books')).sort()[0] ?? null);
+  if (candidate) {
+    try { workspace.open({ file: candidate }); } catch (e: any) {
+      if (e?.code !== 'password_required' && e?.code !== 'wrong_password') startupProblem = `${candidate} could not be opened: ${e?.message ?? e}`;
+    }
+  }
+  const uiDir = join(here, 'ui');
+  server = createServer(createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET }));
+  await new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(0, '127.0.0.1', () => resolve()); });
+  const port = (server.address() as AddressInfo).port;
+  origin = `http://127.0.0.1:${port}`;
+  if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
+}
+
+function currentCompanyFile(): string | undefined {
+  const i = workspace?.info() as { open?: boolean; file?: string } | undefined;
+  return i && i.open ? i.file?.split(/[\\/]/).pop() : undefined;
+}
+
+// ------------------------------------------------------------------ window and safety
+function lockDownSession() {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  ses.setPermissionCheckHandler(() => false);
+  // Every request the window makes to the engine carries the secret, added here, below the page, so the page's own scripts never see it.
+  ses.webRequest.onBeforeSendHeaders((details, cb) => {
+    const u = details.url;
+    if (u.startsWith(origin + '/') || u === origin) cb({ requestHeaders: { ...details.requestHeaders, 'x-books-secret': SECRET } });
+    else cb({ requestHeaders: details.requestHeaders });
+  });
+  // Nothing may be fetched from anywhere but the engine in this app, whatever a page tries.
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    const u = details.url;
+    const ok = u.startsWith(origin + '/') || u === origin || u.startsWith('blob:' + origin) || u.startsWith('data:') || u.startsWith('devtools:') || u.startsWith('chrome-extension:');
+    cb({ cancel: !ok });
+  });
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1280, height: 860, minWidth: 980, minHeight: 640, show: false, title: PRODUCT, backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+      allowRunningInsecureContent: false, spellcheck: false, devTools: IS_DEV,
+    },
+  });
+  mainWindow = win;
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
+  // Links never navigate this window away from the app. A web link opens in the user's browser; a generated file (a PDF) opens in a plain window.
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(origin + '/') && url !== origin) { e.preventDefault(); openOutside(url); } });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('blob:' + origin)) {
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 900, height: 1000, title: PRODUCT, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+    }
+    openOutside(url);
+    return { action: 'deny' };
+  });
+  void win.loadURL(origin + '/');
+  return win;
+}
+
+function openOutside(url: string) {
+  try { if (new URL(url).protocol === 'https:') void shell.openExternal(url); } catch { /* not a URL: ignore */ }
+}
+
+// ------------------------------------------------------------------ messages from the screens
+function registerIpc() {
+  const trusted = (e: Electron.IpcMainInvokeEvent) => !!e.senderFrame && e.senderFrame.url.startsWith(origin);
+  ipcMain.handle('books:pick-backup', async (e) => {
+    if (!trusted(e)) return null;
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose a company or backup file', properties: ['openFile'], filters: [{ name: 'Company files', extensions: ['books'] }] });
+    const picked = r.canceled ? null : r.filePaths[0] ?? null;
+    if (picked) workspace?.approveImportPath(picked); // the engine accepts a path to import only if it was chosen here
+    return picked;
+  });
+  ipcMain.handle('books:show-folder', (e) => { if (trusted(e)) shell.showItemInFolder(dataDir()); });
+  ipcMain.handle('books:info', (e) => (trusted(e) ? { product: PRODUCT, version: app.getVersion(), folder: dataDir(), platform: process.platform } : null));
+}
+
+function buildMenu() {
+  const mac = process.platform === 'darwin';
+  const template: MenuItemConstructorOptions[] = [
+    ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    { label: 'File', submenu: [
+      { label: 'Show company folder', click: () => shell.showItemInFolder(dataDir()) },
+      { type: 'separator' },
+      mac ? { role: 'close' } : { role: 'quit' },
+    ] },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+      ...(IS_DEV ? [{ type: 'separator' } as MenuItemConstructorOptions, { role: 'reload' } as MenuItemConstructorOptions, { role: 'toggleDevTools' } as MenuItemConstructorOptions] : []),
+    ] },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ------------------------------------------------------------------ updates
+/**
+ * Updates only run when a build was made with an update address and signed installers (see PLAN.md). Before an update is installed
+ * the books are backed up, and the engine backs the file up again by itself before any structure change.
+ */
+async function checkForUpdates() {
+  if (!app.isPackaged || !existsSync(join(process.resourcesPath, 'app-update.yml'))) return;
+  try {
+    const { autoUpdater } = await import('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.allowDowngrade = false;      // an old release can never be offered as an update
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.on('update-available', async (info) => {
+      const r = await dialog.showMessageBox(mainWindow!, { type: 'info', buttons: ['Download', 'Later'], defaultId: 0, cancelId: 1, title: 'Update available',
+        message: `Version ${info.version} is available.`, detail: 'Your books are backed up automatically before anything changes. Download it now?' });
+      if (r.response === 0) void autoUpdater.downloadUpdate();
+    });
+    autoUpdater.on('update-downloaded', async () => {
+      const r = await dialog.showMessageBox(mainWindow!, { type: 'info', buttons: ['Restart and update', 'Later'], defaultId: 0, cancelId: 1, title: 'Ready to update',
+        message: 'The update is ready.', detail: 'A backup of the open company is made first.' });
+      if (r.response !== 0) return;
+      try { if (currentCompanyFile()) workspace?.backupNow(); } catch (e: any) {
+        const stop = await dialog.showMessageBox(mainWindow!, { type: 'warning', buttons: ['Cancel', 'Update anyway'], defaultId: 0, cancelId: 0, title: 'Backup failed', message: 'The backup before the update failed.', detail: String(e?.message ?? e) });
+        if (stop.response === 0) return;
+      }
+      autoUpdater.quitAndInstall();
+    });
+    autoUpdater.on('error', (e) => console.error('update check failed:', e?.message ?? e));
+    await autoUpdater.checkForUpdates();
+  } catch (e: any) { console.error('updates unavailable:', e?.message ?? e); }
+}
+
+// ------------------------------------------------------------------ start and stop
+if (!app.requestSingleInstanceLock()) {
+  // Two copies working on the same company folder could corrupt it, so a second launch just brings the first forward.
+  app.quit();
+} else {
+  app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
+  app.whenReady().then(async () => {
+    try { await startEngine(); } catch (e: any) {
+      dialog.showErrorBox(`${PRODUCT} could not start`, String(e?.message ?? e));
+      app.exit(1);
+      return;
+    }
+    lockDownSession();
+    registerIpc();
+    buildMenu();
+    createWindow();
+    if (startupProblem) {
+      void dialog.showMessageBox(mainWindow!, { type: 'warning', title: 'A company could not be opened', message: startupProblem,
+        detail: `Nothing was changed. If this followed an update, the copies made automatically before the update are in ${join(dataDir(), 'backups')} and beside the company file.`, buttons: ['OK', 'Show the folder'] })
+        .then((r) => { if (r.response === 1) shell.showItemInFolder(dataDir()); });
+    }
+    void checkForUpdates();
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  });
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => {
+    const f = currentCompanyFile();
+    if (f) writeShell({ lastCompany: f });
+  });
+  app.on('will-quit', () => { try { server?.close(); workspace?.close(); } catch { /* closing */ } });
+  // A page that has crashed or hung must not leave the books half open.
+  // After an error nobody expected, the state of the books in memory is unknown: make a backup, say so, and start again clean.
+  let crashing = false;
+  process.on('uncaughtException', (e) => {
+    console.error(e);
+    if (crashing) return;
+    crashing = true;
+    let saved = 'A backup could not be made.';
+    try { if (currentCompanyFile()) { const b = workspace?.backupNow(); saved = `A backup was made first (${b?.file}).`; } else saved = 'No company was open.'; } catch { /* reported above */ }
+    try { dialog.showErrorBox(`${PRODUCT} hit an unexpected problem`, `${PRODUCT} will restart. ${saved}\n\n${String((e as Error)?.message ?? e)}`); } catch { /* ignore */ }
+    app.relaunch();
+    app.exit(1);
+  });
+}

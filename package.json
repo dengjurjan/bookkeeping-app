@@ -1,0 +1,39 @@
+{
+  "name": "bookkeeping-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "engine": "node --watch packages/engine/src/server.ts",
+    "ui": "vite packages/ui",
+    "test": "node --test packages/shared/test/*.test.ts packages/engine/test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.json && tsc -p packages/desktop/tsconfig.json",
+    "desktop:build": "node packages/desktop/build.mjs",
+    "desktop:pack": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs dir",
+    "desktop:dist": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs mac",
+    "seed": "node scripts/seed-sample.ts"
+  },
+  "dependencies": {
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
+    "pdfkit": "^0.21.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pdfkit": "^0.17.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

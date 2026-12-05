@@ -1,0 +1,389 @@
+// Validation rules shared by UI and engine. The UI uses them for friendly feedback;
+// the engine ALWAYS runs them again on every request and never trusts the UI.
+import { z } from 'zod';
+import { MoneyError, decimalsUsed, parseAmount, parsePercentToPpm } from './money.ts';
+
+/** Strip control characters and trim. HTML escaping is the job of whoever renders text. */
+export function cleanText(s: string): string {
+  return s.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const text = (max: number) =>
+  z
+    .string()
+    .transform(cleanText)
+    .pipe(z.string().max(max, `At most ${max} characters`));
+const requiredText = (max: number) => text(max).pipe(z.string().min(1, 'Required'));
+
+export const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .refine((s) => {
+    const d = new Date(s + 'T00:00:00Z');
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, 'Not a real date');
+
+export const companySettingsInput = z.object({
+  name: requiredText(120),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'Three capital letters, e.g. USD'),
+  fiscalYearStartMonth: z.number().int().min(1).max(12),
+  amountDecimals: z.number().int().min(0).max(6),
+  unitDecimals: z.number().int().min(0).max(6),
+  taxRounding: z.enum(['line', 'document']),
+  dateFormat: z.enum(['YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY']),
+  numberFormat: z.enum(['us', 'eu', 'plain']),
+  productName: requiredText(60),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a color like #2563eb'),
+  retainedEarningsAccountId: z.string().min(1, 'Choose the retained earnings account').max(64),
+  receivablesAccountId: z.string().min(1, 'Choose the accounts receivable account').max(64),
+  depositsAccountId: z.string().min(1, 'Choose the customer deposits account').max(64),
+  badDebtAccountId: z.string().min(1, 'Choose the bad debt expense account').max(64),
+  invoicePrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  paymentPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  creditMemoPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  refundPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  writeoffPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  defaultTermsDays: z.number().int().min(0).max(365),
+  payablesAccountId: z.string().min(1, 'Choose the accounts payable account').max(64),
+  prepaymentsAccountId: z.string().min(1, 'Choose the vendor prepayments account').max(64),
+  billPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  billPaymentPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  vendorCreditPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+  vendorRefundPrefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+});
+export type CompanySettingsInput = z.infer<typeof companySettingsInput>;
+
+export const accountInput = z.object({
+  code: z.string().regex(/^[0-9A-Za-z.-]{1,12}$/, 'Letters, digits, dot or dash (max 12)'),
+  name: requiredText(120),
+  type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
+});
+export type AccountInput = z.infer<typeof accountInput>;
+
+/** Editing an account: code and name only. The type is fixed once there is history. */
+export const accountUpdateInput = accountInput.pick({ code: true, name: true });
+
+export const reopenInput = z.object({ reason: requiredText(200).pipe(z.string().min(3, 'Give a short reason (at least 3 characters)')) });
+
+export const periodKey = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
+
+const amountString = z.string().default('0');
+
+/** Entry schema depends on the company's decimal-places setting, so it is built per request. */
+export function journalEntryInput(amountDecimals: number) {
+  const line = z
+    .object({
+      accountId: z.string().min(1, 'Choose an account').max(64),
+      debit: amountString,
+      credit: amountString,
+      memo: text(200).default(''),
+    })
+    .superRefine((l, ctx) => {
+      let d = 0n;
+      let c = 0n;
+      let unparsable = false;
+      for (const [key, val] of [['debit', l.debit], ['credit', l.credit]] as const) {
+        try {
+          const v = parseAmount(val);
+          if (v < 0n) ctx.addIssue({ code: 'custom', path: [key], message: 'Cannot be negative' });
+          if (decimalsUsed(val) > amountDecimals)
+            ctx.addIssue({ code: 'custom', path: [key], message: `At most ${amountDecimals} decimal places (company setting)` });
+          if (key === 'debit') d = v;
+          else c = v;
+        } catch (e) {
+          unparsable = true;
+          ctx.addIssue({ code: 'custom', path: [key], message: e instanceof MoneyError ? e.message : 'Invalid amount' });
+        }
+      }
+      if (d > 0n && c > 0n) ctx.addIssue({ code: 'custom', path: ['debit'], message: 'A line is either a debit or a credit, not both' });
+      if (d === 0n && c === 0n && !unparsable) ctx.addIssue({ code: 'custom', path: ['debit'], message: 'Enter a debit or a credit amount' });
+    });
+  return z.object({
+    date: isoDate,
+    memo: text(500).default(''),
+    lines: z.array(line).min(2, 'At least two lines').max(200, 'At most 200 lines'),
+  });
+}
+export type JournalEntryInput = z.infer<ReturnType<typeof journalEntryInput>>;
+
+/** Query options for reports. Dates are optional and default in the engine. */
+export const reportQuery = z.object({
+  asOf: isoDate.optional(),
+  from: isoDate.optional(),
+  to: isoDate.optional(),
+  accountId: z.string().min(1).max(64).optional(),
+  preClosing: z.boolean().optional(),
+  basis: z.enum(['accrual', 'cash']).optional(),
+});
+export type ReportQuery = z.infer<typeof reportQuery>;
+
+export const fiscalYearInput = z.number().int().min(1900).max(2200);
+
+// ---- users and sign-in ----
+export const roleEnum = z.enum(['owner', 'bookkeeper', 'viewer']);
+export type Role = z.infer<typeof roleEnum>;
+
+const usernameField = z
+  .string()
+  .transform((v) => v.trim().toLowerCase())
+  .pipe(z.string().regex(/^[a-z0-9._-]{3,32}$/, '3 to 32 characters: letters, digits, dot, dash or underscore'));
+// No control characters: a hidden NUL would silently cut a file password short when it is handed to the encryption library.
+const COMMON_PASSWORDS = ['password', 'passw0rd', 'letmein', 'welcome', 'qwerty', 'qwertyuiop', 'admin', 'administrator', 'iloveyou', 'monkey', 'dragon', 'football', 'baseball', 'master',
+  'login', 'princess', 'trustno', 'sunshine', 'shadow', 'changeme', 'secret', 'whatever', 'bookkeeping', 'accounting', 'company', 'owner', 'testing', 'default', 'abcdefgh', 'zaq', 'qazwsx'];
+/** Why a password is too easy to guess, or null. Length is checked separately; this catches long but trivial ones (aaaaaaaaaaaa, 123456789012, password2026). */
+export function passwordProblem(pw: string): string | null {
+  const lower = pw.toLowerCase();
+  if (new Set(lower).size < 5) return 'Too repetitive. Use a phrase of several unrelated words.';
+  if (/^(.{1,8})\1+$/.test(lower.replace(/[^a-z0-9]/g, ''))) return 'Too repetitive. Use a phrase of several unrelated words.';
+  if (/^\d+$/.test(lower)) return 'Digits alone are too easy to guess. Use a phrase of several unrelated words.';
+  const steps = [...lower].every((c, i) => i === 0 || Math.abs(c.charCodeAt(0) - lower.charCodeAt(i - 1)) === 1) && [...lower].every((c, i) => i < 2 || c.charCodeAt(0) - lower.charCodeAt(i - 1) === lower.charCodeAt(1) - lower.charCodeAt(0));
+  if (steps) return 'A run of neighbouring letters or digits is too easy to guess.';
+  const letters = lower.replace(/[^a-z]/g, '');
+  if (COMMON_PASSWORDS.some((w) => letters === w || (letters.startsWith(w) && letters.length - w.length <= 2 && letters.length === lower.replace(/[^a-z0-9]/g, '').replace(/\d/g, '').length))) return 'That is one of the most common passwords. Use a phrase of several unrelated words.';
+  return null;
+}
+export const passwordField = z.string().min(12, 'At least 12 characters. A phrase of several unrelated words is easiest to remember and hardest to guess').max(200, 'At most 200 characters').regex(/^[^\u0000-\u001F\u007F]*$/, 'Passwords cannot contain control characters')
+  .superRefine((v, ctx) => { const p = passwordProblem(v); if (p) ctx.addIssue({ code: 'custom', message: p }); });
+
+// A person's name is two parts, shown as "First Last" when both are filled in and by username otherwise (migration 11).
+const namePart = z
+  .union([z.string(), z.null()])
+  .transform((v) => (v === null ? null : cleanText(v) || null))
+  .pipe(z.string().max(39, 'At most 39 characters').nullable());
+const bothNames = (v: { firstName: string | null; lastName: string | null }, ctx: z.RefinementCtx) => {
+  if ((v.firstName === null) !== (v.lastName === null))
+    ctx.addIssue({ code: 'custom', path: [v.firstName === null ? 'firstName' : 'lastName'], message: 'Fill in both the first and the last name, or leave both empty' });
+};
+export const profileInput = z.object({ firstName: namePart, lastName: namePart }).superRefine(bothNames);
+export const avatarInput = z.object({
+  contentType: z.enum(['image/png', 'image/jpeg', 'image/webp'], { message: 'Use a PNG, JPEG or WebP picture' }),
+  contentBase64: z.string().min(1, 'Choose a picture').max(200_000, 'The picture is too large'),
+});
+
+export const createUserInput = z.object({
+  username: usernameField,
+  firstName: namePart.optional().transform((v) => v ?? null),
+  lastName: namePart.optional().transform((v) => v ?? null),
+  role: roleEnum,
+  password: passwordField.optional(),
+}).superRefine(bothNames);
+export const updateUserInput = z.object({
+  role: roleEnum.optional(),
+  active: z.boolean().optional(),
+});
+export const loginInput = z.object({ username: usernameField, password: z.string().min(1, 'Enter your password').max(200) });
+export const setPasswordInput = z.object({ newPassword: passwordField, currentPassword: z.string().max(200).optional() });
+
+// ---- company files ----
+export const companyFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.books$/, 'Not a valid company file name');
+export const newCompanyInput = z.object({
+  name: requiredText(120),
+  currency: z.string().regex(/^[A-Z]{3}$/, 'Three capital letters, e.g. USD').default('USD'),
+  fiscalYearStartMonth: z.number().int().min(1).max(12).default(1),
+  template: z.enum(['standard', 'empty']).default('standard'),
+  password: passwordField.optional(),
+});
+export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional() });
+export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });
+export const filePasswordInput = z.object({ currentPassword: z.string().max(200).optional(), newPassword: passwordField.optional() });
+
+// ---------------------------------------------------------------- sales: customers, tax, documents
+
+/** Like cleanText but keeps line breaks (addresses, notes). */
+export function cleanMultiline(s: string): string {
+  return s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, ' ').split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).join('\n').trim();
+}
+const multiline = (max: number) => z.string().transform(cleanMultiline).pipe(z.string().max(max, `At most ${max} characters`));
+
+export const customerInput = z.object({
+  name: requiredText(120),
+  email: text(200).default(''),
+  phone: text(40).default(''),
+  address: multiline(400).default(''),
+  taxId: text(40).default(''),
+  termsDays: z.number().int().min(0, 'Between 0 and 365 days').max(365, 'Between 0 and 365 days').default(30),
+  notes: multiline(2000).default(''),
+});
+export type CustomerInput = z.infer<typeof customerInput>;
+
+export const taxRateInput = z.object({
+  name: requiredText(60),
+  ratePercent: z.string().refine((v) => { try { parsePercent(v); return true; } catch { return false; } }, 'A percentage from 0 to 100 with up to 4 decimals, like 8.25'),
+  accountId: z.string().min(1, 'Choose the account that holds the tax you owe').max(64),
+});
+export type TaxRateInput = z.infer<typeof taxRateInput>;
+function parsePercent(v: string) { return parsePercentToPpm(v); }
+
+/** A money amount that must be above zero and respect the company's decimal places. */
+function positiveAmount(places: number, label = 'Amount') {
+  return z.string().superRefine((v, ctx) => {
+    try {
+      const n = parseAmount(v);
+      if (n <= 0n) ctx.addIssue({ code: 'custom', message: `${label} must be more than zero` });
+      else if (decimalsUsed(v) > places) ctx.addIssue({ code: 'custom', message: `At most ${places} decimal places (company setting)` });
+    } catch (e) { ctx.addIssue({ code: 'custom', message: e instanceof MoneyError ? e.message : 'Invalid amount' }); }
+  });
+}
+
+/** Quantity and unit price follow the unit-price decimal places, which may be longer than the amount decimals. */
+function unitField(places: number, opts: { allowZero: boolean; label: string }) {
+  return z.string().superRefine((v, ctx) => {
+    try {
+      const n = parseAmount(v);
+      if (n < 0n || (n === 0n && !opts.allowZero)) ctx.addIssue({ code: 'custom', message: `${opts.label} must be ${opts.allowZero ? 'zero or more' : 'more than zero'}` });
+      else if (decimalsUsed(v) > places) ctx.addIssue({ code: 'custom', message: `At most ${places} decimal places (company setting)` });
+    } catch (e) { ctx.addIssue({ code: 'custom', message: e instanceof MoneyError ? e.message : 'Invalid number' }); }
+  });
+}
+
+export function docLineInput(unitDecimals: number) {
+  return z.object({
+    description: requiredText(200),
+    quantity: unitField(unitDecimals, { allowZero: false, label: 'Quantity' }),
+    unitPrice: unitField(unitDecimals, { allowZero: true, label: 'Unit price' }),
+    revenueAccountId: z.string().min(1, 'Choose a revenue account').max(64),
+    taxRateId: z.string().min(1).max(64).nullable().optional(),
+  });
+}
+
+export function invoiceInput(unitDecimals: number) {
+  return z.object({
+    customerId: z.string().min(1, 'Choose a customer').max(64),
+    issueDate: isoDate,
+    dueDate: isoDate.optional(),
+    reference: text(60).default(''),
+    memo: multiline(500).default(''),
+    lines: z.array(docLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
+  });
+}
+export type InvoiceInput = z.infer<ReturnType<typeof invoiceInput>>;
+
+export function creditMemoInput(unitDecimals: number) {
+  return z.object({
+    customerId: z.string().min(1, 'Choose a customer').max(64),
+    date: isoDate,
+    relatedInvoiceId: z.string().min(1).max(64).nullable().optional(),
+    memo: multiline(500).default(''),
+    lines: z.array(docLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
+  });
+}
+export type CreditMemoInput = z.infer<ReturnType<typeof creditMemoInput>>;
+
+export const paymentMethod = z.enum(['cash', 'check', 'card', 'transfer', 'other']);
+export function paymentInput(places: number) {
+  return z.object({
+    customerId: z.string().min(1, 'Choose a customer').max(64),
+    date: isoDate,
+    method: paymentMethod,
+    reference: text(60).default(''),
+    memo: multiline(500).default(''),
+    accountId: z.string().min(1, 'Choose the account the money went into').max(64),
+    amount: positiveAmount(places, 'The payment'),
+    allocations: z.array(z.object({ invoiceId: z.string().min(1).max(64), amount: positiveAmount(places) })).max(200).default([]),
+  });
+}
+export type PaymentInput = z.infer<ReturnType<typeof paymentInput>>;
+
+export function applyInput(places: number) {
+  return z.object({ invoiceId: z.string().min(1, 'Choose an invoice').max(64), amount: positiveAmount(places), date: isoDate });
+}
+export function refundInput(places: number) {
+  return z.object({
+    customerId: z.string().min(1).max(64),
+    date: isoDate,
+    sourceKind: z.enum(['payment', 'credit_memo']),
+    sourceId: z.string().min(1).max(64),
+    amount: positiveAmount(places, 'The refund'),
+    accountId: z.string().min(1, 'Choose the account the money is paid from').max(64),
+    method: paymentMethod,
+    reference: text(60).default(''),
+    memo: multiline(500).default(''),
+  });
+}
+export function writeOffInput(places: number) {
+  return z.object({ amount: positiveAmount(places, 'The write-off'), date: isoDate, reason: requiredText(200) });
+}
+export const voidDocInput = z.object({
+  date: isoDate.optional(),
+  reason: requiredText(200).pipe(z.string().min(3, 'Give a short reason (at least 3 characters)')),
+});
+
+// ---------------------------------------------------------------- purchases: vendors, bills, vendor credits, bill payments
+/** A vendor has the same details as a customer. */
+export const vendorInput = customerInput;
+
+export function purchaseLineInput(unitDecimals: number) {
+  return z.object({
+    description: requiredText(200),
+    quantity: unitField(unitDecimals, { allowZero: false, label: 'Quantity' }),
+    unitPrice: unitField(unitDecimals, { allowZero: true, label: 'Unit price' }),
+    accountId: z.string().min(1, 'Choose an expense or asset account').max(64),
+  });
+}
+export function billInput(unitDecimals: number) {
+  return z.object({
+    vendorId: z.string().min(1, 'Choose a vendor').max(64),
+    billDate: isoDate,
+    dueDate: isoDate.optional(),
+    vendorRef: text(60).default(''),
+    memo: multiline(500).default(''),
+    lines: z.array(purchaseLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
+  });
+}
+export function vendorCreditInput(unitDecimals: number) {
+  return z.object({
+    vendorId: z.string().min(1, 'Choose a vendor').max(64),
+    date: isoDate,
+    vendorRef: text(60).default(''),
+    relatedBillId: z.string().min(1).max(64).nullable().optional(),
+    memo: multiline(500).default(''),
+    lines: z.array(purchaseLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
+  });
+}
+export function billPaymentInput(places: number) {
+  return z.object({
+    vendorId: z.string().min(1, 'Choose a vendor').max(64),
+    date: isoDate,
+    method: paymentMethod,
+    reference: text(60).default(''),
+    memo: multiline(500).default(''),
+    accountId: z.string().min(1, 'Choose the account the money was paid from').max(64),
+    amount: positiveAmount(places, 'The payment'),
+    allocations: z.array(z.object({ billId: z.string().min(1).max(64), amount: positiveAmount(places) })).max(200).default([]),
+  });
+}
+export function applyBillInput(places: number) {
+  return z.object({ billId: z.string().min(1, 'Choose a bill').max(64), amount: positiveAmount(places), date: isoDate });
+}
+export function vendorRefundInput(places: number) {
+  return z.object({
+    vendorId: z.string().min(1).max(64),
+    date: isoDate,
+    sourceKind: z.enum(['prepayment', 'vendor_credit']),
+    sourceId: z.string().min(1).max(64),
+    amount: positiveAmount(places, 'The refund'),
+    accountId: z.string().min(1, 'Choose the account the money went into').max(64),
+    method: paymentMethod,
+    reference: text(60).default(''),
+    memo: multiline(500).default(''),
+  });
+}
+
+// ---- M7: attachments and recurring templates ----
+export const attachmentParentKind = z.enum(['journal_entry', 'invoice', 'credit_memo', 'payment', 'bill', 'vendor_credit', 'bill_payment', 'customer', 'vendor']);
+export const attachmentInput = z.object({
+  parentKind: attachmentParentKind,
+  parentId: z.string().min(1).max(64),
+  filename: z.string().min(1, 'Choose a file').max(400),
+  contentBase64: z.string().min(1, 'The file is empty').max(14_500_000, 'The file is larger than 10 MB'),
+});
+export const recurringInput = z.object({
+  kind: z.enum(['journal_entry', 'invoice', 'bill']),
+  name: requiredText(80),
+  frequency: z.enum(['weekly', 'monthly', 'quarterly', 'yearly']),
+  startDate: isoDate,
+  endDate: isoDate.nullable().optional(),
+  mode: z.enum(['draft', 'post']),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type RecurringInput = z.infer<typeof recurringInput>;

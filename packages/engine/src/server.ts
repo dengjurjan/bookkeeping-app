@@ -1,0 +1,511 @@
+// HTTP API. Binds to 127.0.0.1 only. The same contract will be served from the cloud later.
+//
+// Safety rules enforced here, before any route runs:
+//  - Only requests addressed to localhost are served (stops DNS-rebinding tricks).
+//  - A request that carries an Origin must be same-origin (stops other web pages from using the app).
+//  - A request body must be JSON with a JSON content type (a web page cannot send that cross-origin without permission).
+//  - Everyone is signed in. With automatic sign-in on, requests without a token act as that user.
+//  - When the desktop shell starts the engine it gives it a secret that only its own window knows (the shell adds it to every request the
+//    window makes). Any other program on the computer, which cannot know it, is refused before anything else happens, even if automatic
+//    sign-in is on.
+//  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { basename, dirname, extname, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { ApiError, type Service } from './service.ts';
+import { createWorkspace, type Workspace } from './workspace.ts';
+import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
+import type { VoidKind } from './sales.ts';
+
+const DEFAULT_BODY = 1_000_000;
+/** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
+const BIG_BODY = 15_000_000;
+const SECRET_KEYS = /password|passphrase|token|secret|contentbase64|csv/i;
+
+type LogEntry = {
+  id: number; at: string; method: string; path: string; status: number; ms: number; request: unknown; response: unknown;
+};
+type Binary = { binary: Buffer; filename: string; contentType?: string; download?: boolean };
+type PdfJob = { renderPdf: InvoicePdfData; filename: string };
+type SessionUser = NonNullable<ReturnType<Service['autoSignInUser']>>;
+
+/** Passwords and tokens never reach the developer panel. */
+function redact(v: unknown, depth = 0): unknown {
+  if (depth > 12) return '[too deep to show]'; // a hostile body must never be able to overflow the stack here
+  if (Array.isArray(v)) return v.length > 200 ? [...v.slice(0, 200).map((x) => redact(x, depth + 1)), `[${v.length - 200} more]`] : v.map((x) => redact(x, depth + 1));
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, SECRET_KEYS.test(k) ? '***' : redact(x, depth + 1)]));
+  }
+  return v;
+}
+
+/** A download name that can never break out of the header: plain ASCII for old programs, the real name encoded for new ones. */
+export function contentDisposition(kind: 'inline' | 'attachment', filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\;%]/g, '_').slice(0, 150) || 'file';
+  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
+}
+const STATIC_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json',
+};
+/** What the built screens may load: only themselves. No outside scripts, no framing, and files only as blob: for the PDF viewer. */
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src blob:; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?: string; secret?: string } = {}) {
+  const uiRoot = opts.uiDir ? resolve(opts.uiDir) : null;
+  const log: LogEntry[] = [];
+  let seq = 0;
+
+  async function readBody(req: IncomingMessage, MAX_BODY = DEFAULT_BODY): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > 20 * MAX_BODY) { req.destroy(); throw new ApiError(413, 'too_large', 'Request body is too large'); }
+      if (size <= MAX_BODY) chunks.push(c as Buffer); // past the limit: keep reading so the sender gets a clean answer, but keep nothing
+    }
+    if (size > MAX_BODY) throw new ApiError(413, 'too_large', 'Request body is too large');
+    if (size === 0) return undefined;
+    if (!/^application\/json\b/i.test(req.headers['content-type'] ?? ''))
+      throw new ApiError(415, 'json_required', 'Send the body as application/json');
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new ApiError(400, 'bad_json', 'Request body is not valid JSON');
+    }
+  }
+
+  function checkOrigin(req: IncomingMessage) {
+    const host = req.headers.host ?? '';
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
+    const origin = req.headers.origin;
+    if (origin) {
+      let oh = '';
+      try { oh = new URL(origin).host; } catch { /* falls through to refusal */ }
+      if (oh !== host) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
+    }
+  }
+
+  /** The shell's secret, when there is one: constant-time, and a request without it never reaches any route. */
+  function secretOk(req: IncomingMessage): boolean {
+    if (!opts.secret) return true;
+    const given = req.headers['x-books-secret'];
+    if (typeof given !== 'string') return false;
+    const a = Buffer.from(given);
+    const b = Buffer.from(opts.secret);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  const bearer = (req: IncomingMessage) => {
+    const h = req.headers.authorization ?? '';
+    return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
+  };
+
+  /** Who is making this request: the token's user, else the automatic user, else nobody. */
+  function whoIs(service: Service, req: IncomingMessage): { user: SessionUser | null; token: string | null } {
+    const token = bearer(req);
+    if (token) {
+      const user = service.userForToken(token);
+      if (!user) throw new ApiError(401, 'session_expired', 'Your session has ended. Sign in again.');
+      return { user, token };
+    }
+    return { user: service.autoSignInUser(), token: null };
+  }
+
+  function route(service: Service, method: string, path: string, query: URLSearchParams, body: unknown, token: string | null, userId: string): unknown {
+    let m: RegExpMatchArray | null;
+    const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    if (method === 'POST' && path === '/api/session/logout') return token ? service.logout(token) : { signedOut: true };
+    if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
+    if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
+    if (method === 'POST' && path === '/api/sessions/sign-out-others') return service.signOutOthers(token);
+    if (method === 'POST' && (m = path.match(/^\/api\/users\/([\w-]{1,64})\/sign-out$/))) return service.endSessionsOf(m[1]);
+    if (method === 'GET' && path === '/api/users') return service.listUsers();
+    if (method === 'POST' && path === '/api/users') return service.createUser(body);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})$/)) && method === 'PUT') return service.updateUser(m[1], body);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/password$/)) && method === 'POST') return service.setPassword(m[1], body);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/profile$/)) && method === 'PUT') return service.updateProfile(m[1], body);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/avatar$/))) {
+      if (method === 'PUT') return service.setAvatar(m[1], body);
+      if (method === 'DELETE') return service.removeAvatar(m[1]);
+      if (method === 'GET') { const a = service.readAvatar(m[1]); return { binary: a.bytes, filename: 'avatar', contentType: a.contentType } satisfies Binary; }
+    }
+
+    if (method === 'GET' && path === '/api/dashboard') return service.dashboard(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/settings') return service.getSettings();
+    if (method === 'PUT' && path === '/api/settings') return service.updateSettings(body);
+    if (method === 'GET' && path === '/api/accounts') return service.listAccounts();
+    if (method === 'POST' && path === '/api/accounts') return service.createAccount(body);
+    if ((m = path.match(/^\/api\/accounts\/([\w-]{1,64})$/))) {
+      if (method === 'PUT') return service.updateAccount(m[1], body);
+      if (method === 'DELETE') return service.deleteAccount(m[1]);
+    }
+    if (method === 'PUT' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/cash-flow$/))) return service.setCashFlow(m[1], body);
+    if (method === 'POST' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/(archive|unarchive)$/))) return service.setArchived(m[1], m[2] === 'archive');
+    if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
+    if (method === 'POST' && path === '/api/entries') return service.createDraft(body);
+    if (method === 'POST' && path === '/api/entries/preview') return service.previewEntry(body);
+    if ((m = path.match(/^\/api\/entries\/([\w-]{1,64})$/))) {
+      if (method === 'GET') return service.loadEntry(m[1]);
+      if (method === 'PUT') return service.updateDraft(m[1], body);
+      if (method === 'DELETE') return service.deleteDraft(m[1]);
+    }
+    if (method === 'POST' && (m = path.match(/^\/api\/entries\/([\w-]{1,64})\/post$/))) return service.postEntry(m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/entries\/([\w-]{1,64})\/reverse$/))) return service.reverseEntry(m[1], obj as { date?: string });
+    if (method === 'POST' && (m = path.match(/^\/api\/entries\/([\w-]{1,64})\/reverse-check$/))) return service.checkReversal(m[1], obj as { date?: string });
+    if (method === 'POST' && (m = path.match(/^\/api\/entries\/([\w-]{1,64})\/reverse-and-reenter$/))) return service.reverseAndReenter(m[1], obj as { date?: string });
+    if (method === 'GET' && path === '/api/periods') {
+      const fy = query.get('fy');
+      return service.listPeriods(fy && /^\d{4}$/.test(fy) ? Number(fy) : undefined);
+    }
+    if (method === 'POST' && (m = path.match(/^\/api\/periods\/([\d-]{7})\/close$/))) return service.closePeriod(m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/periods\/([\d-]{7})\/reopen$/))) return service.reopenPeriod(m[1], body);
+    if (method === 'GET' && path === '/api/audit') {
+      const lim = Number(query.get('limit') ?? 100);
+      return service.listAudit({ recordId: query.get('recordId') ?? undefined, limit: Number.isFinite(lim) ? lim : 100 });
+    }
+    if (method === 'GET' && path === '/api/reports/trial-balance')
+      return service.trialBalance({ ...Object.fromEntries(query), preClosing: query.get('preClosing') === '1' ? true : undefined });
+    if (method === 'GET' && path === '/api/reports/income-statement') return service.incomeStatement(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/balance-sheet') return service.balanceSheet(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/cash-flow') return service.cashFlow(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/equity-statement') return service.equityStatement(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/sales-tax') return service.salesTaxSummary(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/general-ledger') return service.generalLedger(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/fiscal-years') return service.listFiscalYears();
+    if ((m = path.match(/^\/api\/fiscal-years\/(\d{4})\/(preview|close|reopen)$/))) {
+      const y = Number(m[1]);
+      if (method === 'GET' && m[2] === 'preview') return service.previewYearClose(y);
+      if (method === 'POST' && m[2] === 'close') return service.closeFiscalYear(y);
+      if (method === 'POST' && m[2] === 'reopen') return service.reopenFiscalYear(y, body);
+    }
+    if (method === 'GET' && path === '/api/books/check') return service.checkBooks();
+
+
+    // ---------------------------------------------------------------- sales
+    const ID = '([\\w-]{1,64})';
+    const at = (re: string) => path.match(new RegExp(`^${re}$`));
+    // ---- M7: attachments, recurring templates, data in and out
+    if (method === 'POST' && path === '/api/attachments') return service.addAttachment(body);
+    if (method === 'GET' && path === '/api/attachments') return service.listAttachments(String(query.get('parentKind') ?? ''), String(query.get('parentId') ?? ''));
+    if (method === 'GET' && (m = at(`/api/attachments/${ID}/download`))) { const a = service.readAttachment(m[1]); return { binary: a.bytes, filename: a.filename, contentType: a.contentType, download: true } satisfies Binary; }
+    if (method === 'DELETE' && (m = at(`/api/attachments/${ID}`))) return service.deleteAttachment(m[1]);
+    if (method === 'GET' && path === '/api/recurring') return service.listRecurring();
+    if (method === 'POST' && path === '/api/recurring') return service.createRecurring(body);
+    if (method === 'POST' && path === '/api/recurring/run') return service.runRecurring();
+    if ((m = at(`/api/recurring/${ID}`))) {
+      if (method === 'GET') return service.getRecurring(m[1]);
+      if (method === 'PUT') return service.updateRecurring(m[1], body);
+      if (method === 'DELETE') return service.deleteRecurring(m[1]);
+    }
+    if (method === 'POST' && (m = at(`/api/recurring/${ID}/(pause|resume)`))) return m[2] === 'pause' ? service.pauseRecurring(m[1]) : service.resumeRecurring(m[1]);
+    if (method === 'POST' && (m = at(`/api/recurring/${ID}/run`))) return service.runRecurring(m[1]);
+    if (method === 'GET' && (m = at(`/api/recurring/${ID}/runs`))) return service.listRecurringRuns(m[1]);
+    if (method === 'GET' && path === '/api/export') return service.exportNames();
+    if (method === 'GET' && path === '/api/export/full') { const z = service.exportFull(); return { binary: z.bytes, filename: z.filename, contentType: 'application/zip' } satisfies Binary; }
+    if (method === 'GET' && (m = at(`/api/export/csv/([a-z_]{1,40})`))) { const c = service.exportCsv(m[1], Object.fromEntries(query)); return { binary: Buffer.from(c.csv, 'utf8'), filename: c.filename, contentType: 'text/csv; charset=utf-8' } satisfies Binary; }
+    if (method === 'GET' && path === '/api/import') return service.importInfo();
+    if (method === 'POST' && (m = at(`/api/import/([a-z_]{1,40})/(preview|run)`))) {
+      const csv = (obj as { csv?: unknown }).csv;
+      return m[2] === 'preview' ? service.previewImport(m[1], csv) : service.runImport(m[1], csv);
+    }
+    const q = Object.fromEntries(query);
+    if (method === 'GET' && path === '/api/customers') return service.listCustomers();
+    if (method === 'POST' && path === '/api/customers') return service.createCustomer(body);
+    if ((m = at(`/api/customers/${ID}`))) {
+      if (method === 'GET') return service.getCustomer(m[1]);
+      if (method === 'PUT') return service.updateCustomer(m[1], body);
+      if (method === 'DELETE') return service.deleteCustomer(m[1]);
+    }
+    if (method === 'POST' && (m = at(`/api/customers/${ID}/(archive|unarchive)`))) return service.setCustomerArchived(m[1], m[2] === 'archive');
+    if (method === 'GET' && (m = at(`/api/customers/${ID}/archive-check`))) { const p = service.customerArchiveProblem(m[1]); return p ? { ok: false, message: p } : { ok: true }; }
+    if (method === 'GET' && (m = at(`/api/customers/${ID}/credits`))) return service.customerCredits(m[1]);
+    if (method === 'GET' && path === '/api/tax-rates') return service.listTaxRates();
+    if (method === 'POST' && path === '/api/tax-rates') return service.createTaxRate(body);
+    if ((m = at(`/api/tax-rates/${ID}`))) {
+      if (method === 'PUT') return service.updateTaxRate(m[1], body);
+      if (method === 'DELETE') return service.deleteTaxRate(m[1]);
+    }
+    if (method === 'POST' && (m = at(`/api/tax-rates/${ID}/(archive|unarchive)`))) return service.setTaxRateArchived(m[1], m[2] === 'archive');
+
+    // invoices and credit memos share one shape
+    for (const [base, k] of [['invoices', 'Invoice'], ['credit-memos', 'CreditMemo']] as const) {
+      const sv = service as any;
+      if (method === 'GET' && path === `/api/${base}`) return sv[`list${k}s`](q);
+      if (method === 'POST' && path === `/api/${base}`) return sv[`create${k}Draft`](body);
+      if (method === 'POST' && path === `/api/${base}/preview`) return sv[`preview${k}`](body);
+      if ((m = at(`/api/${base}/${ID}`))) {
+        if (method === 'GET') return sv[`get${k}`](m[1]);
+        if (method === 'PUT') return sv[`update${k}Draft`](m[1], body);
+        if (method === 'DELETE') return sv[`delete${k}Draft`](m[1]);
+      }
+      if (method === 'POST' && (m = at(`/api/${base}/${ID}/post`))) return sv[`post${k}`](m[1]);
+    }
+    if (method === 'GET' && (m = at(`/api/invoices/${ID}/pdf`))) {
+      const data = service.invoicePdfData(m[1]);
+      return { renderPdf: data, filename: `${data.invoice.label}.pdf` } satisfies PdfJob;
+    }
+    if (method === 'POST' && (m = at(`/api/invoices/${ID}/write-off`))) return service.writeOffInvoice(m[1], body);
+    if (method === 'GET' && (m = at(`/api/credit-memos/${ID}/apply-options`))) return service.applyOptions('credit_memo', m[1]);
+    if (method === 'POST' && (m = at(`/api/credit-memos/${ID}/apply`))) return service.applyCredit('credit_memo', m[1], body);
+
+    // payments
+    if (method === 'GET' && path === '/api/payments') return service.listPayments(q);
+    if (method === 'POST' && path === '/api/payments') return service.recordPayment(body);
+    if (method === 'POST' && path === '/api/payments/preview') return service.previewPayment(body);
+    if (method === 'POST' && path === '/api/payments/suggest') return service.suggestAllocations(String(obj.customerId ?? ''), String(obj.amount ?? '0'));
+    if (method === 'GET' && (m = at(`/api/payments/${ID}`))) return service.getPayment(m[1]);
+    if (method === 'GET' && (m = at(`/api/payments/${ID}/apply-options`))) return service.applyOptions('deposit', m[1]);
+    if (method === 'POST' && (m = at(`/api/payments/${ID}/apply`))) return service.applyCredit('deposit', m[1], body);
+    if (method === 'POST' && (m = at(`/api/applications/${ID}/unapply`))) return service.unapply(m[1], body);
+    if (method === 'POST' && (m = at(`/api/applications/${ID}/unapply-check`))) return service.checkUnapply(m[1], obj as { date?: string });
+    if (method === 'POST' && path === '/api/refunds') return service.createRefund(body);
+
+    // voiding any document: /api/<kind>/<id>/void and /void-check
+    const kinds: Record<string, VoidKind> = { invoices: 'invoice', 'credit-memos': 'credit_memo', payments: 'payment', refunds: 'refund', 'write-offs': 'write_off' };
+    if (method === 'POST' && (m = at(`/api/(invoices|credit-memos|payments|refunds|write-offs)/${ID}/(void|void-check)`)))
+      return m[3] === 'void' ? service.voidDocument(kinds[m[1]], m[2], body) : service.checkVoid(kinds[m[1]], m[2], obj as { date?: string });
+    if (method === 'GET' && path === '/api/reports/ar-aging') return service.arAging();
+
+    // ---------------------------------------------------------------- purchases
+    if (method === 'GET' && path === '/api/vendors') return service.listVendors();
+    if (method === 'POST' && path === '/api/vendors') return service.createVendor(body);
+    if ((m = at(`/api/vendors/${ID}`))) {
+      if (method === 'GET') return service.getVendor(m[1]);
+      if (method === 'PUT') return service.updateVendor(m[1], body);
+      if (method === 'DELETE') return service.deleteVendor(m[1]);
+    }
+    if (method === 'POST' && (m = at(`/api/vendors/${ID}/(archive|unarchive)`))) return service.setVendorArchived(m[1], m[2] === 'archive');
+    if (method === 'GET' && (m = at(`/api/vendors/${ID}/archive-check`))) { const p = service.vendorArchiveProblem(m[1]); return p ? { ok: false, message: p } : { ok: true }; }
+    if (method === 'GET' && (m = at(`/api/vendors/${ID}/credits`))) return service.vendorCredits(m[1]);
+    for (const [base, k] of [['bills', 'Bill'], ['vendor-credits', 'VendorCredit']] as const) {
+      const sv = service as any;
+      if (method === 'GET' && path === `/api/${base}`) return sv[`list${k}s`](q);
+      if (method === 'POST' && path === `/api/${base}`) return sv[`create${k}Draft`](body);
+      if (method === 'POST' && path === `/api/${base}/preview`) return sv[`preview${k}`](body);
+      if ((m = at(`/api/${base}/${ID}`))) {
+        if (method === 'GET') return sv[`get${k}`](m[1]);
+        if (method === 'PUT') return sv[`update${k}Draft`](m[1], body);
+        if (method === 'DELETE') return sv[`delete${k}Draft`](m[1]);
+      }
+      if (method === 'POST' && (m = at(`/api/${base}/${ID}/post`))) return sv[`post${k}`](m[1]);
+    }
+    if (method === 'GET' && (m = at(`/api/vendor-credits/${ID}/apply-options`))) return service.purchaseApplyOptions('vendor_credit', m[1]);
+    if (method === 'POST' && (m = at(`/api/vendor-credits/${ID}/apply`))) return service.applyPurchaseCredit('vendor_credit', m[1], body);
+    if (method === 'GET' && path === '/api/bill-payments') return service.listBillPayments(q);
+    if (method === 'POST' && path === '/api/bill-payments') return service.recordBillPayment(body);
+    if (method === 'POST' && path === '/api/bill-payments/preview') return service.previewBillPayment(body);
+    if (method === 'POST' && path === '/api/bill-payments/suggest') return service.suggestBillAllocations(String(obj.vendorId ?? ''), String(obj.amount ?? '0'));
+    if (method === 'GET' && (m = at(`/api/bill-payments/${ID}`))) return service.getBillPayment(m[1]);
+    if (method === 'GET' && (m = at(`/api/bill-payments/${ID}/apply-options`))) return service.purchaseApplyOptions('prepayment', m[1]);
+    if (method === 'POST' && (m = at(`/api/bill-payments/${ID}/apply`))) return service.applyPurchaseCredit('prepayment', m[1], body);
+    if (method === 'POST' && (m = at(`/api/bill-applications/${ID}/unapply`))) return service.unapplyPurchase(m[1], body);
+    if (method === 'POST' && (m = at(`/api/bill-applications/${ID}/unapply-check`))) return service.checkPurchaseUnapply(m[1], obj as { date?: string });
+    if (method === 'POST' && path === '/api/vendor-refunds') return service.createVendorRefund(body);
+    const purchaseKinds: Record<string, 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund'> = { bills: 'bill', 'vendor-credits': 'vendor_credit', 'bill-payments': 'bill_payment', 'vendor-refunds': 'vendor_refund' };
+    if (method === 'POST' && (m = at(`/api/(bills|vendor-credits|bill-payments|vendor-refunds)/${ID}/(void|void-check)`)))
+      return m[3] === 'void' ? service.voidPurchase(purchaseKinds[m[1]], m[2], body) : service.checkPurchaseVoid(purchaseKinds[m[1]], m[2], obj as { date?: string });
+    if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging();
+
+    // company file actions that need the files.manage permission
+    if (path.startsWith('/api/company/')) {
+      service.requirePerm('files.manage');
+      if (method === 'GET' && path === '/api/company/backups') return workspace.listBackups();
+      if (method === 'POST' && path === '/api/company/backups') {
+        const r = workspace.backupNow();
+        service.logFileEvent('backup', { file: r.file });
+        return r;
+      }
+      if (method === 'GET' && (m = path.match(/^\/api\/company\/backups\/([^/]{1,100})$/))) {
+        let name: string;
+        try { name = decodeURIComponent(m[1]); } catch { throw new ApiError(404, 'not_found', 'That backup does not exist'); }
+        const r = workspace.readBackup(name);
+        service.logFileEvent('backup_download', { file: r.file });
+        return { binary: r.bytes, filename: r.file } satisfies Binary;
+      }
+      if (method === 'POST' && path === '/api/company/backups/import') {
+        const r = workspace.importBackup(body);
+        service.logFileEvent('backup_import', { file: r.file });
+        return r;
+      }
+      if (method === 'POST' && path === '/api/company/restore') {
+        const r = workspace.restore(body);
+        const opened = workspace.service;
+        opened?.as(userId, () => opened.logFileEvent('restore', { from: r.restoredFrom, into: r.file }));
+        return r;
+      }
+      if (method === 'POST' && path === '/api/company/password') {
+        const r = workspace.setPassword(body);
+        service.logFileEvent(r.changed ? 'password_changed' : 'encryption_enabled', {});
+        return r;
+      }
+      if (method === 'POST' && path === '/api/company/password/remove') {
+        const r = workspace.removePassword(body);
+        service.logFileEvent('encryption_removed', {});
+        return r;
+      }
+    }
+    if (opts.devLog && method === 'GET' && path === '/api/dev/log') { service.requirePerm('settings.manage'); return log.slice(-100).reverse(); }
+    throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
+  }
+
+  /**
+   * The company file routes (File, Open). They work before anyone is signed in, because choosing the file comes first. Once somebody is
+   * signed in (by token, or automatically) only a person who may manage files can list, open or create company files: a viewer cannot
+   * log everyone out by creating a company. Before sign-in (no company open, or the sign-in screen of one that needs a login) opening
+   * another file is allowed, and that file asks for its own sign-in.
+   */
+  function companyRoute(req: IncomingMessage, method: string, path: string, body: unknown): unknown | undefined {
+    const isInfo = method === 'GET' && path === '/api/company';
+    const isFiles = method === 'GET' && path === '/api/company/files';
+    const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open');
+    if (!isInfo && !isFiles && !isChange) return undefined;
+    const service = workspace.service;
+    let who: SessionUser | null = null;
+    if (service) who = whoIs(service, req).user;
+    if (who && service) {
+      if (isInfo) {
+        const full = service.as(who.id, () => { try { service.requirePerm('files.manage'); return true; } catch { return false; } });
+        const i = workspace.info();
+        return full || !i.open ? i : { open: true as const, name: i.name, encrypted: i.encrypted };
+      }
+      service.as(who.id, () => service.requirePerm('files.manage'));
+    } else if (isInfo) {
+      const i = workspace.info();
+      return i.open ? { open: true as const, name: i.name, encrypted: i.encrypted } : { open: false as const };
+    }
+    if (isFiles) return workspace.listFiles();
+    return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
+  }
+
+  /** The built screens, for the desktop app. Nothing outside the folder can ever be reached. */
+  function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
+    if (!uiRoot || pathname.startsWith('/api/')) return false;
+    const method = req.method ?? 'GET';
+    const headers = { 'x-content-type-options': 'nosniff', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' };
+    try { checkOrigin(req); } catch { res.writeHead(403, headers); res.end(); return true; }
+    if (method !== 'GET' && method !== 'HEAD') { res.writeHead(405, { ...headers, allow: 'GET, HEAD' }); res.end(); return true; }
+    let rel: string;
+    try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400, headers); res.end(); return true; }
+    if (rel.includes('\0') || rel.includes('\\')) { res.writeHead(400, headers); res.end(); return true; }
+    let file = resolve(uiRoot, '.' + rel);
+    if (file !== uiRoot && !file.startsWith(uiRoot + sep)) { res.writeHead(403, headers); res.end(); return true; }
+    let ok = false;
+    try { ok = statSync(file).isFile(); } catch { ok = false; }
+    if (!ok) {
+      if (extname(rel)) { res.writeHead(404, headers); res.end(); return true; } // a missing script or image is a 404, not the app
+      file = resolve(uiRoot, 'index.html'); // a screen address: the app handles it
+    }
+    const type = STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+    const body = readFileSync(file);
+    const hashed = /\/assets\//.test(file) && file !== resolve(uiRoot, 'index.html');
+    res.writeHead(200, { ...headers, 'content-type': type, 'content-length': body.length, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-store' });
+    res.end(method === 'HEAD' ? undefined : body);
+    return true;
+  }
+
+  return async function handler(req: IncomingMessage, res: ServerResponse) {
+    const started = performance.now();
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const method = req.method ?? 'GET';
+    if (!secretOk(req)) {
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.end(JSON.stringify({ error: { code: 'no_secret', message: 'This engine only answers its own app.' } }));
+      return;
+    }
+    if (serveStatic(req, res, url.pathname)) return;
+    let status = 200;
+    let payload: unknown;
+    let reqBody: unknown;
+    let binary: Binary | null = null;
+    let actingUserId: string | null = null;
+    try {
+      checkOrigin(req);
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      const path = url.pathname;
+      const pub = companyRoute(req, method, path, reqBody);
+      if (pub !== undefined) payload = pub;
+      else {
+        const service = workspace.service;
+        if (!service) {
+          if (method === 'GET' && path === '/api/session')
+            payload = { user: null, loginRequired: false, noCompany: true, autoSignInEnabled: false, permissions: [], companyName: '' };
+          else throw new ApiError(423, 'no_company', 'No company file is open. Choose or create one.');
+        } else if (method === 'POST' && path === '/api/session/login') {
+          payload = service.login(reqBody);
+        } else if (method === 'GET' && path === '/api/session') {
+          payload = service.sessionFor(whoIs(service, req).user);
+        } else {
+          const { user, token } = whoIs(service, req);
+          if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
+          actingUserId = user.id;
+          const out = service.as(user.id, () => route(service, method, path, url.searchParams, reqBody, token, user.id));
+          if (out && typeof out === 'object' && 'binary' in (out as object)) binary = out as Binary;
+          else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
+            const job = out as PdfJob;
+            binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };
+          } else payload = out;
+        }
+      }
+    } catch (e) {
+      if (e instanceof ApiError) {
+        status = e.status;
+        payload = { error: { code: e.code, message: e.message, issues: e.issues } };
+        if (status === 403 && e.code === 'forbidden' && actingUserId && workspace.service) { try { workspace.service.logDenied(actingUserId, method, url.pathname); } catch { /* the refusal is what matters */ } }
+      } else if (e instanceof Error && /constraint|trigger|ABORT|immutable|cannot be|must always|can only be/i.test(e.message)) {
+        // The database refused something the service layer did not catch first. Its own safeguards are written in plain words and shown as they
+        // are; a raw SQLite message ("CHECK constraint failed: ...") names tables and columns, so it is replaced by a general one.
+        status = 409;
+        const raw = e.message.replace(/^.*?:\s*/, '');
+        payload = { error: { code: 'database_rule', message: /constraint failed|SQLITE|no such|syntax error/i.test(e.message) ? 'The books\' safeguards refused that change. Check the values and try again.' : raw } };
+      } else {
+        console.error(e);
+        status = 500;
+        payload = { error: { code: 'internal', message: 'Something went wrong in the engine' } };
+      }
+    }
+    const common = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+    if (binary) {
+      res.writeHead(200, {
+        ...common, 'content-type': binary.contentType ?? 'application/octet-stream', 'content-length': binary.binary.length,
+        'content-disposition': contentDisposition(binary.contentType === 'application/pdf' && !binary.download ? 'inline' : 'attachment', binary.filename),
+      });
+      res.end(binary.binary);
+    } else {
+      res.writeHead(status, { ...common, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(payload ?? null));
+    }
+    if (opts.devLog && !url.pathname.startsWith('/api/dev/')) {
+      log.push({
+        id: ++seq, at: new Date().toISOString(), method, path: url.pathname + url.search, status,
+        ms: Math.round(performance.now() - started), request: redact(reqBody),
+        response: binary ? `[file: ${binary.filename}, ${binary.binary.length} bytes]` : redact(payload),
+      });
+      if (log.length > 300) log.splice(0, log.length - 300);
+    }
+  };
+}
+
+// Started directly: node packages/engine/src/server.ts [--port 4000] [--db path/to/file.books | --dir folder]
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const arg = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+  const dbArg = arg('--db') ?? process.env.BOOKS_DB;
+  const dataDir = resolve(arg('--dir') ?? process.env.BOOKS_DIR ?? (dbArg ? dirname(resolve(dbArg)) : resolve(here, '../../../data')));
+  const first = dbArg ? basename(dbArg) : 'company.books';
+  const workspace = createWorkspace({ dataDir, deviceId: 'device-local' });
+  try {
+    if (existsSync(resolve(dataDir, first))) workspace.open({ file: first });
+    else workspace.create({ name: first === 'company.books' ? 'My Company' : first.replace(/\.books$/, '') });
+  } catch (e) {
+    if (e instanceof ApiError && (e.code === 'password_required' || e.code === 'wrong_password'))
+      console.log(`${first} is encrypted. Open it from the app with its password.`);
+    else throw e;
+  }
+  const port = Number(arg('--port') ?? process.env.PORT ?? 4000);
+  createServer(createApp(workspace, { devLog: true })).listen(port, '127.0.0.1', () => {
+    console.log(`Engine listening on http://127.0.0.1:${port}  (company folder: ${dataDir})`);
+  });
+}

@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "module": "nodenext", "moduleResolution": "nodenext",
+    "strict": true, "noEmit": true, "skipLibCheck": true,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "types": ["node"]
+  },
+  "include": ["packages/shared/src", "packages/engine/src", "packages/engine/test", "packages/shared/test"]
+}

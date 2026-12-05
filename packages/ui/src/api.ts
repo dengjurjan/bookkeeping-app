@@ -1,0 +1,239 @@
+// The UI only talks to the engine through this file. It never touches the database
+// and never does accounting math: totals, balances and checks all come from the engine.
+export type Issue = { path: string; message: string };
+
+/** Present only inside the desktop app. The screens use it for things a web page cannot do, like choosing a file on the computer. */
+declare global {
+  interface Window { booksDesktop?: { isDesktop: true; pickBackupFile: () => Promise<string | null>; showCompanyFolder: () => Promise<void>; info: () => Promise<{ product: string; version: string; folder: string; platform: string } | null> } }
+}
+/** The developer panel is for building the program, not for using it. */
+export const SHOW_DEV_PANEL = !(import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD;
+export class ApiFailure extends Error {
+  code: string;
+  issues: Issue[];
+  constructor(code: string, message: string, issues: Issue[] = []) {
+    super(message);
+    this.code = code;
+    this.issues = issues;
+  }
+}
+
+const TOKEN_KEY = 'books.session';
+export const getToken = (): string | null => { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } };
+export const setToken = (t: string | null) => { try { if (t) sessionStorage.setItem(TOKEN_KEY, t); else sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } };
+
+/** Tells the app that sign-in or the open company changed under it, so it can show the right screen. */
+const notify = (kind: 'auth' | 'company') => window.dispatchEvent(new Event(`books:${kind}`));
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const token = getToken();
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiFailure('offline', 'Cannot reach the engine. Is it running?');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const e = data?.error;
+    const code = e?.code ?? 'error';
+    if (res.status === 401 && (code === 'login_required' || code === 'session_expired')) { setToken(null); notify('auth'); }
+    if (res.status === 423) notify('company');
+    throw new ApiFailure(code, e?.message ?? `Request failed (${res.status})`, e?.issues ?? []);
+  }
+  return data as T;
+}
+
+/** Downloads a file the engine serves (a backup). A plain link cannot carry the sign-in token. */
+export async function downloadFile(path: string, filename: string) {
+  const token = getToken();
+  const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new ApiFailure('download_failed', 'The download failed');
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean };
+export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
+export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
+export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null };
+export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean };
+
+export type Settings = {
+  name: string; currency: string; fiscalYearStartMonth: number; amountDecimals: number; unitDecimals: number;
+  taxRounding: 'line' | 'document'; dateFormat: string; numberFormat: 'us' | 'eu' | 'plain';
+  productName: string; accentColor: string; retainedEarningsAccountId: string;
+  receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string;
+  invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;
+  salesAccountsLocked?: boolean;
+  payablesAccountId: string; prepaymentsAccountId: string;
+  billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string;
+  payablesAccountsLocked?: boolean;
+};
+export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; isControl: boolean };
+export type Line = { id: string; lineNo: number; accountId: string; accountCode: string; accountName: string; debit: string; credit: string; memo: string };
+export type Entry = {
+  id: string; number: number | null; date: string; memo: string; status: 'draft' | 'posted'; reversalOf: string | null; reversedBy: number | null;
+  source: string; totalDebit: string; totalCredit: string; lines: Line[]; postedAt: string | null;
+};
+export type Preview = { valid: boolean; issues: Issue[]; totalDebit: string | null; totalCredit: string | null; difference: string | null; balanced: boolean; periodClosed: boolean };
+export type StatementLine = { accountId: string; code: string; name: string; amount: string };
+export type IncomeStatement = { basis?: 'accrual' | 'cash'; accrualNetIncome?: string; timingDifference?: string; bridge?: { accountId: string; code: string; name: string; type: string; accrual: string; cash: string; difference: string }[]; from: string; to: string; revenue: StatementLine[]; expenses: StatementLine[]; totalRevenue: string; totalExpenses: string; netIncome: string };
+export type BalanceSheet = {
+  asOf: string; assets: StatementLine[]; liabilities: StatementLine[]; equity: StatementLine[]; unclosedEarnings: string;
+  totalAssets: string; totalLiabilities: string; totalEquity: string; totalLiabilitiesAndEquity: string; balanced: boolean; difference: string;
+};
+export type LedgerAccount = {
+  accountId: string; code: string; name: string; type: string; normalBalance: string; openingBalance: string; closingBalance: string;
+  totalDebit: string; totalCredit: string;
+  lines: { date: string; entryNumber: number; entryId: string; memo: string; lineMemo: string; source: string; debit: string; credit: string; balance: string }[];
+};
+export type GeneralLedger = { from: string; to: string; accounts: LedgerAccount[] };
+export type YearClose = {
+  startYear: number; label: string; start: string; end: string; closed: boolean; closedAt: string | null; closingEntryNumber: number | null;
+  blockers: { code: string; message: string }[]; lines: { accountId: string; code: string; name: string; debit: string; credit: string }[];
+  totalRevenue: string; totalExpenses: string; netIncome: string;
+};
+export type TrialBalance = {
+  asOf: string | null; preClosing: boolean;
+  accounts: { accountId: string; code: string; name: string; type: string; debit: string; credit: string; balance: string }[];
+  totalDebit: string; totalCredit: string; balanced: boolean;
+};
+export type BookCheck = { ok: boolean; checks: { id: string; name: string; ok: boolean; detail: string }[] };
+export type DevLog = { id: number; at: string; method: string; path: string; status: number; ms: number; request: unknown; response: unknown };
+export type Period = {
+  key: string; start: string; end: string; status: 'open' | 'closed'; closedAt: string | null; reopenedAt: string | null;
+  reopenReason: string | null; posted: number; drafts: number; ended: boolean; inClosedYear: boolean;
+};
+export type PeriodsResult = { fiscalYearStart: number; startMonth: number; label: string; periods: Period[] };
+export type AuditRow = { id: number; at: string; user: string; deviceId: string; table: string; recordId: string; action: string; detail: any };
+
+export type ReversalCheck = { ok: true } | { ok: false; code: string; message: string };
+
+// ---------------------------------------------------------------- sales
+export type Customer = {
+  id: string; name: string; email: string; phone: string; address: string; taxId: string; termsDays: number; notes: string; archived: boolean; createdAt: string;
+  owes: string; creditMemoCredit: string; unappliedPayments: string; hasDocuments: boolean;
+};
+export type TaxRate = { id: string; name: string; ratePercent: string; accountId: string; accountCode: string; accountName: string; archived: boolean; used: boolean };
+export type DocLine = {
+  lineNo: number; description: string; quantity: string; unitPrice: string; revenueAccountId: string; accountCode: string; accountName: string;
+  taxRateId: string | null; taxName: string | null; taxPercent: string | null; net: string; tax: string; amount: string;
+};
+export type Application = {
+  id: string; kind: string; sourceId: string; amount: string; date: string; counted: boolean; status: string; sourceLabel: string;
+  invoiceId: string | null; invoiceLabel: string | null; canUnapply: boolean;
+};
+export type WriteOff = { id: string; number: number; label: string; date: string; amount: string; reason: string; status: string };
+export type RefundRow = { id: string; number: number; label: string; date: string; amount: string; method: string; reference: string; status: string };
+export type Invoice = {
+  id: string; kind: 'invoice'; number: number | null; label: string; customerId: string; customerName: string; date: string; issueDate: string; dueDate: string;
+  reference: string; memo: string; status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string;
+  balance: string; daysOverdue: number; entryId: string | null; voidEntryId: string | null; voidReason: string | null;
+  lines?: DocLine[]; applications?: Application[]; writeOffs?: WriteOff[];
+};
+export type CreditMemo = {
+  id: string; kind: 'credit_memo'; number: number | null; label: string; customerId: string; customerName: string; date: string; reference: string; memo: string;
+  status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; refunded: string; remainder: string;
+  relatedInvoiceId: string | null; entryId: string | null; voidReason: string | null;
+  lines?: DocLine[]; applications?: Application[]; refunds?: RefundRow[];
+};
+export type Payment = {
+  id: string; number: number | null; label: string; customerId: string; customerName: string; date: string; method: string; reference: string; memo: string;
+  accountId: string; accountName: string; amount: string; status: string; applied: string; refunded: string; remainder: string; voidReason: string | null;
+  applications?: { id: string; kind: string; amount: string; date: string; invoiceId: string; invoiceLabel: string; counted: boolean; canUnapply: boolean }[]; refunds?: RefundRow[];
+};
+export type DocPreview = { valid: boolean; issues: Issue[]; lines: { net: string; tax: string; amount: string }[]; subtotal: string | null; taxTotal: string | null; total: string | null; dueDate: string | null };
+export type PaymentPreview = { valid: boolean; issues: Issue[]; allocated: string | null; unapplied: string | null };
+export type CheckResult = { ok: true } | { ok: false; code: string; message: string };
+export type ApplyOptions = { remainder: string; invoices: { invoiceId: string; label: string; dueDate: string; balance: string; suggested: string }[] };
+export type CustomerDetail = Customer & { openInvoices: Invoice[]; credits: { payments: { id: string; label: string; date: string; remainder: string }[]; creditMemos: { id: string; label: string; date: string; remainder: string }[] } };
+export type Aging = {
+  asOf: string;
+  customers: { customerId: string; customerName: string; current: string; days1to30: string; days31to60: string; days61to90: string; over90: string; owed: string; creditMemoCredit: string; unappliedPayments: string }[];
+  totals: { current: string; days1to30: string; days31to60: string; days61to90: string; over90: string; owed: string; creditMemoCredit: string; unappliedPayments: string };
+  reconciliation: { invoicesTotal: string; creditMemoCredit: string; receivablesLedger: string; receivablesAgrees: boolean; unappliedPayments: string; depositsLedger: string; depositsAgree: boolean };
+};
+
+/** Opens a file the engine serves (an invoice PDF) in a new tab. A plain link cannot carry the sign-in token. */
+export async function openFile(path: string) {
+  const token = getToken();
+  const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) { const d = await res.json().catch(() => null); throw new ApiFailure(d?.error?.code ?? 'failed', d?.error?.message ?? 'Could not open the file'); }
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url, '_blank');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+// ---------------------------------------------------------------- purchases
+export type Vendor = {
+  id: string; name: string; email: string; phone: string; address: string; taxId: string; termsDays: number; notes: string; archived: boolean; createdAt: string;
+  owed: string; vendorCreditCredit: string; prepayments: string; hasDocuments: boolean;
+};
+export type PurchaseLine = { lineNo: number; description: string; quantity: string; unitPrice: string; accountId: string; accountCode: string; accountName: string; net: string; amount: string };
+export type PurchaseApplication = {
+  id: string; kind: string; sourceId: string; amount: string; date: string; counted: boolean; status: string; sourceLabel: string; billId: string | null; billLabel: string | null; canUnapply: boolean;
+};
+export type VendorRefundRow = RefundRow;
+export type Bill = {
+  id: string; kind: 'bill'; number: number | null; label: string; vendorId: string; vendorName: string; date: string; billDate: string; dueDate: string; vendorRef: string; memo: string;
+  status: string; displayStatus: string; total: string; applied: string; balance: string; daysOverdue: number; amountDecimals: number; voidReason: string | null;
+  lines?: PurchaseLine[]; applications?: PurchaseApplication[];
+};
+export type VendorCredit = {
+  id: string; kind: 'vendor_credit'; number: number | null; label: string; vendorId: string; vendorName: string; date: string; vendorRef: string; memo: string;
+  status: string; displayStatus: string; total: string; applied: string; refunded: string; remainder: string; relatedBillId: string | null; amountDecimals: number; voidReason: string | null;
+  lines?: PurchaseLine[]; applications?: PurchaseApplication[]; refunds?: VendorRefundRow[];
+};
+export type BillPayment = {
+  id: string; number: number | null; label: string; vendorId: string; vendorName: string; date: string; method: string; reference: string; memo: string;
+  accountId: string; accountName: string; amount: string; status: string; applied: string; refunded: string; remainder: string; voidReason: string | null;
+  applications?: { id: string; kind: string; amount: string; date: string; billId: string; billLabel: string; counted: boolean; canUnapply: boolean }[]; refunds?: VendorRefundRow[];
+};
+export type VendorDetail = Vendor & {
+  openBills: Bill[]; credits: { prepayments: { id: string; label: string; date: string; remainder: string }[]; vendorCredits: { id: string; label: string; date: string; remainder: string }[] };
+};
+export type PurchasePreview = { valid: boolean; issues: Issue[]; lines: { net: string; amount: string }[]; subtotal: string | null; total: string | null; dueDate: string | null };
+export type BillPaymentPreview = { valid: boolean; issues: Issue[]; allocated: string | null; unapplied: string | null };
+export type PurchaseApplyOptions = { remainder: string; bills: { billId: string; label: string; dueDate: string; balance: string; suggested: string }[] };
+export type ApAging = {
+  asOf: string;
+  vendors: { vendorId: string; vendorName: string; current: string; days1to30: string; days31to60: string; days61to90: string; over90: string; owed: string; vendorCreditCredit: string; prepayments: string }[];
+  totals: { current: string; days1to30: string; days31to60: string; days61to90: string; over90: string; owed: string; vendorCreditCredit: string; prepayments: string };
+  reconciliation: { billsTotal: string; vendorCreditCredit: string; payablesLedger: string; payablesAgrees: boolean; prepayments: string; prepaymentsLedger: string; prepaymentsAgree: boolean };
+};
+
+// ---------------------------------------------------------------- M6 reports
+export type CashFlowLine = { accountId: string | null; code: string; name: string; amount: string; kind: 'net_income' | 'change' };
+export type CashFlow = {
+  from: string; to: string; operating: { lines: CashFlowLine[]; total: string }; investing: { lines: CashFlowLine[]; total: string }; financing: { lines: CashFlowLine[]; total: string };
+  netChange: string; openingCash: string; closingCash: string; ledgerClosingCash: string; agrees: boolean; cashAccounts: { id: string; code: string; name: string }[];
+};
+export type EquityStatement = {
+  from: string; to: string; openingEquity: string; unclosedOpening: string; netIncome: string; otherChanges: string; closingEquity: string; ledgerClosingEquity: string; agrees: boolean;
+  accounts: { accountId: string; code: string; name: string; opening: string; increase: string; decrease: string; change: string }[];
+};
+export type SalesTaxSummary = {
+  from: string; to: string; agrees: boolean;
+  rates: { rateId: string; name: string; ratePercent: string; accountCode: string; accountName: string; taxableSales: string; taxCharged: string; creditNet: string; creditTax: string; netTaxable: string; netTax: string }[];
+  notTaxed: { sales: string; creditNet: string; net: string };
+  totals: { taxableSales: string; taxCharged: string; creditNet: string; creditTax: string; netTaxable: string; netTax: string };
+  reconciliation: { accountId: string; code: string; name: string; reported: string; ledger: string; agrees: boolean; otherEntries: string }[];
+};
+
+// ---------------------------------------------------------------- M7
+export type AttachmentInfo = { id: string; parentKind: string; parentId: string; filename: string; contentType: string; size: number; sha256: string; createdAt: string; createdBy: string; canDelete: boolean };
+export type RecurringTemplate = {
+  id: string; kind: 'journal_entry' | 'invoice' | 'bill'; name: string; frequency: 'weekly' | 'monthly' | 'quarterly' | 'yearly'; startDate: string; nextDate: string; endDate: string | null;
+  mode: 'draft' | 'post'; active: boolean; status: 'active' | 'paused' | 'finished'; payload: Record<string, any>; occurrences: number; lastError: string | null; due: number; hasRuns: boolean;
+};
+export type RecurringRun = { id: string; date: string; docKind: string; docId: string; status: string; note: string; docExists: boolean };
+export type RunResult = { created: { templateId: string; name: string; date: string; docKind: string; docId: string; status: string; note: string }[]; errors: { templateId: string; name: string; date: string; message: string }[] };
+export type ImportInfo = Record<string, { columns: { name: string; required: boolean }[]; example: string; help: string }>;
+export type ImportResult = { kind: string; rows: number; created: number; committed: boolean; errors: { row: number; message: string }[]; preview: string[] };

@@ -1,0 +1,442 @@
+# Bookkeeping App: Product and Build Plan
+
+Status: brainstorm complete, revised after review (decimal precision, UI-first build, open items). Ready to start building. Date: 2026-12-05.
+
+## 1. Vision
+
+A GAAP-minded, accrual-based bookkeeping application for small business owners and bookkeepers.
+
+- Downloadable and fully independent on macOS, Windows and Linux. No server or internet needed.
+- One company is one portable file.
+- Built as an engine with an API, so the same engine later runs in the cloud for mobile and on-the-go apps.
+- GAAP is a set of principles, not a feature list. The app enforces the mechanics GAAP depends on: double-entry, accrual basis, period cutoffs, an immutable audit trail and the full set of financial statements. It does not claim to make a user "GAAP compliant".
+
+### Guiding principles
+
+- **Trust at every layer.** The app is positioned as solid and trustworthy, so trust must hold at each layer, never only at the top. If a failure scenario can be imagined, it will happen, so it is addressed ahead of time, not after.
+- **Quality over speed.** A fast app full of holes and bugs is worthless and nobody will use it. We ship only what is solid and reliable, even if it takes longer.
+- **No single layer is the guard.** Every rule is enforced in the database and the engine, mirrored by the screen, checked by the health check and covered by tests (see section 12).
+
+## 2. Decisions log
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | Audience | Small business owners doing their own books, and bookkeepers serving clients |
+| 2 | Multi-company | One company per file. Bookkeepers open a different file per client |
+| 3 | Delivery | Installable desktop app (Electron) bundling the engine. Cloud later |
+| 4 | Cloud audience | You and your clients first. Designed so multi-customer hosting (B) can be added later |
+| 5 | v1 scope | Ledger plus invoices, bills and payments. Bank import and reconciliation come right after |
+| 6 | Posted entries | Immutable. Mistakes are fixed by reversal, with a one-click "reverse and re-enter" |
+| 7 | Period close | Hard lock per period. Reopen needs permission. Automatic year-end close into retained earnings |
+| 8 | Basis | Accrual underneath, with an optional cash-basis report toggle labeled "not GAAP" |
+| 9 | Sales tax | Simple: user-defined rates, tracked in a Sales Tax Payable account |
+| 10 | Currency | One currency per company file, stored with a currency code. Multi-currency later. See decision 35 for how amounts are stored |
+| 11 | Reports | Full set: trial balance, balance sheet, income statement, general ledger, cash flow statement, owner's equity statement, AR and AP aging, sales tax summary |
+| 12 | Scheduled entries | Recurring entry templates in v1. Prepaid and fixed-asset schedules later |
+| 13 | Users | Users and roles from day one (owner, bookkeeper, view-only). Desktop auto-signs in as owner. Every entry is stamped with its user |
+| 14 | Attachments | Files can be attached to invoices, bills and journal entries, and travel with the company file |
+| 15 | Data in and out | CSV import for setup data, PDF and Excel/CSV report export, full open-format export, one-click backup and restore |
+| 16 | Stack | TypeScript everywhere: Node engine, React UI, Electron shell. SQLite on the desktop |
+| 17 | Trust rule | The engine is the single source of truth. The UI never computes totals. The engine re-validates and sanitizes every input. Front-end validation is for user experience only |
+| 18 | DB guardrails | Database constraints and triggers on the critical rules, as a second line of defense behind the engine |
+| 19 | Databases | SQLite (desktop) and SQL Server (cloud). Not SQL Express on the desktop, since it is not cross-platform or single-file. The same test suite runs on both |
+| 20 | Sync | Eventually true two-way sync with the cloud acting as referee. Not in v1 |
+| 21 | Sync timing | v1 is desktop only, built sync-ready (UUIDs, change log, per-device number blocks) |
+| 22 | Encryption | Optional per-file encryption using SQLCipher |
+| 23 | Starter data | One standard small-business starter chart of accounts, editable |
+| 24 | Fiscal year | User picks the fiscal year start month. All periods, closes and reports follow it |
+| 25 | Invoice delivery | App creates the PDF and the user sends it. Email and online payment links come with the cloud phase |
+| 26 | Updates | Auto-update with an automatic backup before any database change, and rollback. Code-signed installers (budget roughly $100 to $400 a year) |
+| 27 | Licensing | Undecided. Build as closed. Use only permissively licensed libraries (MIT, Apache or similar) |
+| 28 | Locale | English only. User-selectable date and number formats. All UI text in language files |
+| 29 | Deleting | Records with history can only be archived. Unused ones can be deleted |
+| 30 | Numbering | Automatic, locked, gap-free, with an optional prefix. Cancelled documents are voided and remain in the list. Vendor bills store the vendor's own number as a reference |
+| 31 | Payments | Partial payments, split payments, credit memos, overpayments and deposits. Bad-debt write-off fits the same design |
+| 32 | UI feel | Xero-style simplicity plus fast keyboard entry. Layouts must be swappable later |
+| 33 | Testing | Standard tests, accounting invariant checks, and generated random testing. Also exposed as a user-facing "check my books" health check |
+| 34 | After v1 | Bank import and reconciliation first, then cloud and sync, then fixed assets and inventory, then payroll |
+| 35 | Decimal precision | Up to 6 decimal places supported. The number of decimal places is an end-user preference in company settings. Amounts are stored as exact scaled integers (6 implied decimals), never floating point. See section 3 |
+| 36 | Tax rounding | Both methods supported (round per line, or round once per document). User setting in company settings, applied to new documents only |
+| 37 | UI first | A working UI exists from the first milestone (M0) and grows with every milestone. It is used to test and verify the engine live as features are built |
+| 38 | Branding | The application is brandable. Product name, logo and colors are settings, not hard-coded. Final name decided later |
+| 39 | Accessibility | Target WCAG AA |
+
+## 3. Architecture
+
+```
+ UI layer (React)                      swappable presentation layers
+   logic layer (view models, forms)    no visual styling, no accounting math
+        |
+        |  API (HTTP/JSON, same contract locally and in the cloud)
+        v
+ Engine (Node + TypeScript)            the only place that computes or decides
+   - validation and sanitization       re-checks every input
+   - accounting rules and posting
+   - reports
+   - auth, roles, audit stamping
+   - sync-ready change log
+        |
+        v
+ Database access layer (query builder, e.g. Kysely)
+        |
+   SQLite / SQLCipher (desktop)   |   SQL Server (cloud)
+   constraints and triggers on the critical rules, written once per dialect
+```
+
+Key rules:
+
+1. The UI never touches the database. It only talks to the API, locally and in the cloud.
+2. Validation rules live in one shared schema (for example Zod), used by both layers. The engine runs them independently on every request.
+3. Money is exact, never floating point. Every amount is stored as a whole number of the smallest internal unit (one millionth, so 6 decimal places). The company setting "decimal places" (0 to 6, default 2) controls how amounts are rounded when documents and entries are created, and how they are displayed. Details:
+   - Posted amounts are stored at full internal precision, so changing the preference later never rewrites history. A change applies to new transactions only, needs owner permission, and is recorded in the change log.
+   - The engine uses BigInt or a decimal library. JavaScript's normal numbers cannot hold these values safely. The API sends amounts as strings, not JSON numbers.
+   - Rounding happens only in the engine. Tax is rounded per line or per document, according to the company setting (decision 36). When an amount is split (payments across invoices, tax across lines), the engine allocates the remainder so the parts always add up to the whole.
+   - Assumption to confirm: a second setting for unit prices and quantities (also 0 to 6) so a unit price can have more decimals than the totals.
+4. All IDs are UUIDs. Every change is recorded in a change log with user, device and time.
+5. Design tokens (colors, spacing, fonts) live in one place, so themes and dark mode are easy.
+6. Libraries must be permissively licensed.
+7. Branding (product name, logo, colors) comes from one branding configuration, read at runtime by the UI. Installer names and icons come from the same configuration at build time.
+8. The UI is built from the start (see section 8) and is the day-to-day way we verify every engine feature.
+
+## 4. Data model outline
+
+Core entities (all with UUID, created and updated by, device ID, timestamps):
+
+- **company_settings**: name, currency, fiscal-year start month, date and number formats, decimal places for amounts (0 to 6), decimal places for unit prices and quantities (0 to 6), tax rounding method (per line or per document), tax defaults, numbering prefixes, branding (product name, logo, colors).
+- **users, roles, permissions**: owner, bookkeeper, view-only. Desktop has an auto-signed-in owner.
+- **accounts**: code, name, type (asset, liability, equity, revenue, expense), normal balance, parent, archived flag.
+- **periods**: start, end, status (open or closed), closed by and when.
+- **journal_entries**: number, date, period, status (posted or voided), source (manual, invoice, bill, payment, recurring, year-end close), `reversal_of`, memo.
+- **journal_lines**: entry, account, debit amount, credit amount (scaled integers, 6 implied decimals), memo, optional customer or vendor.
+- **customers, vendors**: contact details, terms, archived flag.
+- **tax_rates**: name, rate, payable account.
+- **invoices and invoice_lines**: customer, dates, terms, tax, status, posted entry.
+- **bills and bill_lines**: vendor, vendor reference number, dates, terms, tax, status, posted entry.
+- **payments**: direction (received or paid), date, method, amount, bank account.
+- **payment_applications**: payment to document, amount applied (enables partial, split and overpayment).
+- **credit_memos**: customer or vendor side, applied to documents or refunded.
+- **deposits**: money received before an invoice exists, held as a liability until applied.
+- **recurring_templates**: entry template, schedule, next run, end.
+- **attachments**: linked record, filename, content hash, stored with the company file.
+- **number_sequences**: per document type, with per-device blocks reserved for later sync.
+- **change_log**: record, field, old and new value, user, device, time.
+
+## 5. Accounting invariants
+
+These must always be true. They are enforced in the engine, partly enforced by database triggers, run after every automated test, and exposed to users as the "check my books" health check.
+
+1. Every journal entry has total debits equal to total credits.
+2. Posted entries are never updated or deleted. Corrections are new reversing entries.
+3. Nothing can be posted into a closed period.
+4. Assets equal liabilities plus equity on every balance sheet.
+5. Trial balance totals match the ledger. Subledgers (AR, AP) match their control accounts.
+6. Document numbers are sequential and gap-free per type.
+7. Payment applications never exceed the payment or the document balance.
+8. The cash flow statement reconciles to the change in cash on the balance sheet.
+9. After year-end close, all income statement accounts are zero and retained earnings absorbs the result.
+10. Archived records still appear in historical reports.
+11. Every stored amount is a whole number of internal units and respects the rounding precision in force when it was posted. Allocated parts (split payments, tax on lines) always sum exactly to the whole.
+
+## 6. v1 scope
+
+Included:
+
+- Company file creation, settings (fiscal year, decimal places, tax rounding method, formats, branding), optional encryption, starter chart of accounts.
+- Users and roles with audit stamping.
+- Chart of accounts management (with archive).
+- Journal entries: manual, reversing, "reverse and re-enter", recurring templates.
+- Customers and vendors.
+- Invoices (PDF output), bills, payments, credit memos, overpayments, deposits, bad-debt write-off.
+- Simple sales tax.
+- Period locking and automatic year-end close.
+- Reports: trial balance, balance sheet, income statement, general ledger, cash flow, owner's equity, AR and AP aging, sales tax summary. Cash-basis toggle.
+- Attachments.
+- CSV import (setup data), report export (PDF, Excel/CSV), full open-format export, backup and restore.
+- "Check my books" health check.
+- Installers for Mac, Windows and Linux, auto-update with pre-migration backup.
+
+Not in v1 (later phases): bank import and reconciliation, cloud, sync, multi-currency, fixed asset and prepaid schedules, inventory, payroll, email sending, online payments, extra languages, multi-customer hosting.
+
+## 7. Roadmap
+
+| Phase | Theme | Contents |
+|-------|-------|----------|
+| 1 | v1 desktop | Everything in section 6 |
+| 2 | Bank reconciliation | Bank import (CSV and OFX), matching rules, reconciliation reports |
+| 3 | Cloud and sync | Server (SQL Server), API auth, mobile-ready API, two-way sync, email invoices, online payment links |
+| 4 | Fixed assets and inventory | Depreciation schedules, prepaid schedules, stock tracking, cost of goods sold |
+| 5 | Payroll | Pay runs, withholding, payroll liabilities (a product of its own) |
+| Later | Extras | Multi-currency, extra languages, multi-customer hosting, extra UI layouts |
+
+## 8. Build order for v1
+
+Each milestone ends with the invariant tests green.
+
+- **M0 Foundations and walking skeleton.** Repo and tooling, shared validation schema, database layer, migration system, design tokens, branding configuration, CI running tests on SQLite. Decide SQL Server test setup early. Also a running UI shell from day one: a React app with hot reload, talking to the engine API, with a company settings screen (including decimal places) and a developer panel that shows API calls, validation errors and the invariant checks live.
+- **M1 Ledger core.** Accounts, periods, journal entries, posting rules, immutability triggers, reversal, audit and change log. Invariant checker and the first random-sequence tests.
+- **M2 Reports foundation.** Trial balance, general ledger, balance sheet, income statement. Period close and year-end close.
+- **M3 Users, roles, company file.** Roles, auto-signed-in owner, settings, encryption option, starter chart of accounts, backup and restore.
+- **M4 Receivables.** Customers, invoices (PDF), tax rates, payments, partial and split application, credit memos, deposits, overpayments, write-offs. Numbering. AR aging.
+- **M5 Payables.** Vendors, bills, payments, vendor credits. AP aging.
+- **M6 Remaining reports.** Cash flow statement, owner's equity statement, sales tax summary, cash-basis toggle.
+- **M7 Productivity.** Recurring templates, attachments, CSV import and export, full open export.
+- **M8 Desktop packaging.** Electron shell, installers, code signing, auto-update with pre-migration backup.
+- **M9 UI polish and hardening.** Keyboard entry grids, accessibility, health-check screen, full random-test runs, security review, beta with real books.
+
+**UI-first rule:** the UI is built from M0 and alongside every milestone. A milestone is not done until its features can be used and checked by hand in the UI, not only through automated tests. The UI never computes accounting results. It shows what the engine returns, so what we see live is what the engine really did. M9 is polish only, not the first time the UI exists.
+
+## 9. Risks and mitigations
+
+| Risk | Mitigation |
+|------|-----------|
+| Rounding errors (taxes, splits, up to 6 decimals) | Exact scaled integers, BigInt or decimal library (never JS numbers), amounts as strings in the API, remainder allocation, random tests on splits at every precision from 0 to 6 |
+| Changing decimal places mid-life | Applies to new transactions only, owner permission, logged. History is stored at full precision and is never rewritten |
+| Cash flow statement correctness | Reconciliation invariant, test against known textbook cases |
+| Two SQL dialects drift apart | Same suite on both, minimal DB-level logic, query builder |
+| Sync complexity later | Sync-ready model now (UUIDs, change log, number blocks). Immutable entries make most merges conflict-free |
+| Bad update corrupts a company file | Backup before every migration, rollback, migration tests |
+| Lost encryption password | Clear warnings, optional per file, recommend backups |
+| Installer trust warnings (Mac, Windows) | Budget for code signing from the start |
+| Scope creep | v1 list in section 6 is the contract. Everything else is a later phase |
+
+## 10. Open items to revisit
+
+Decided since the first draft: tax rounding is a user setting with both methods supported (decision 36). Accessibility target is WCAG AA (decision 39). The product is brandable (decision 38).
+
+Still open:
+- Which SQL Server edition and hosting for the cloud phase. Decide at the start of phase 3.
+- Product name and final branding. Decide later.
+- Licensing and pricing. Decide later.
+- Account numbering conventions in the starter chart. Proposed default: four-digit codes, 1000s assets, 2000s liabilities, 3000s equity, 4000s revenue, 5000s cost of sales, 6000s and up expenses, all editable. Awaiting confirmation.
+- Per-device document number blocks for sync (phase 3). Note the tension with gap-free numbering. Options to decide later: provisional numbers offline with the final gap-free number assigned on sync, or a per-device prefix.
+- Confirm the assumption that unit prices and quantities have their own decimal-places setting (0 to 6), separate from the amount setting.
+- (Resolved) "Live editing" means hot reload in development, and free editing of drafts and master data in the app, with posted entries immutable (see section 11).
+
+## 11. Build status
+
+| Milestone | Status |
+|-----------|--------|
+| M0 Foundations and walking skeleton | Done |
+| M1 Ledger core (periods, account rules, audit trail, reverse and re-enter) | Done |
+| M2 Reports and year-end close | Done |
+| M3 Users, roles, company files, backup and restore, encryption, starter chart | Done |
+| M4 Receivables: customers, tax rates, invoices (with PDF), credit memos, payments, applications, refunds, write-offs, aging | Done |
+| M5 Payables: vendors, bills, bill payments, vendor credits, prepayments, vendor refunds, AP aging | Done |
+| M6 Remaining reports: cash flow statement, owner's equity statement, sales tax summary, cash-basis income statement | Done |
+| M7 Productivity: attachments, recurring templates, CSV export and import, full open export | Done |
+| M8 Desktop packaging: Electron shell, macOS installers (unsigned), update and rollback safeguards | Done for macOS; signing, update feed, Windows and Linux builds need the owner (see "Shipping") |
+| M9 UI polish and hardening: sample data, long random runs, security review, health screen, keyboard grids, accessibility | Done, except the beta with real books (needs real use) |
+
+Decisions made while building M3:
+
+- **Driver.** The engine now uses a SQLCipher-compatible SQLite driver (`better-sqlite3-multiple-ciphers`, SQLCipher v4 format) for every file, encrypted or not. It replaced Node's built-in SQLite, which cannot encrypt.
+- **Sign-in.** Every request is signed in. Automatic sign-in (a company setting, on by default for the desktop app) acts as one chosen user without a password. Turning it off requires logins (scrypt-hashed passwords, 12-hour sessions, a one-minute lock after five wrong passwords). The owner must have a password before it can be turned off.
+- **Roles.** Viewer reads only. Bookkeeper enters, posts and reverses transactions and manages accounts. Owner also manages periods, fiscal years, settings, users and company files. Enforced in the engine on every action; the UI only hides what would be refused.
+- **Safeguards.** There is always one active owner, and users are never deleted. The engine answers only requests to localhost, refuses requests from other websites, and requires JSON bodies.
+- **Company files.** Many files in one folder; new, open, back up, restore. A restore always creates a new file. Every backup is integrity-checked. File names are validated so nothing can reach outside the folder.
+- **Encryption.** Optional per file, set from the Company screen or when creating a company. The file is unreadable without the password, and a lost password cannot be recovered. Backups of an encrypted file are encrypted.
+- **Starter chart.** New companies get a 29-account standard small-business chart (editable), or an empty one. Retained earnings is always present.
+
+Decisions made while building M4:
+
+- **Documents.** Invoices and credit memos are drafts until posted. Posting assigns a number (sequential with no gaps, with an optional prefix per document type) and creates the document's own journal entry. A posted document is frozen. The only change allowed is a void, which keeps the record and its number and adds a mirror entry marked `void`.
+- **Receivables are controlled.** Accounts receivable and customer deposits can be touched only by sales documents, never by a manual entry, so the customer ledger and the general ledger cannot drift apart. They cannot change once documents exist. Document entries cannot be reversed by hand; the document is voided instead.
+- **Money flow.** Invoice: debit receivables, credit revenue and tax payable. Payment: debit the bank account, credit receivables for what is applied and customer deposits for the rest (overpayments and deposits are the same thing: an unapplied payment, held as a liability). Applying that balance later debits deposits and credits receivables. Credit memo: the mirror of an invoice; applying it to an invoice moves no money; refunding it debits receivables. Write-off: debit bad debt expense, credit receivables.
+- **Arithmetic.** Line net is quantity times unit price, rounded to the company's decimal places. Tax is rounded per line or once per tax rate per document (a company setting), with the remainder shared back to the lines so parts always add up. Each document remembers the decimal places and tax method it was made with.
+- **Undoing.** A document can be voided only when nothing depends on it (no payments, credits, write-offs or refunds applied). Dependents are undone first, newest first. Lowering the decimal places is refused while any open amount is finer than the new setting, because it could never be paid off.
+- **Screens.** They show only figures the engine returns, and switch a button off whenever the engine says the action would be refused. The engine supplies suggested amounts (apply, allocate oldest first, refund balance).
+
+Decisions made while building M5:
+
+- **Payables mirror receivables.** Bills and vendor credits are drafts until posted, then numbered (BILL-, VC- by default), frozen, and voidable only when nothing depends on them. Accounts payable and vendor prepayments are controlled accounts: no manual entry may touch them, document entries cannot be reversed by hand, and the two accounts lock once purchase documents exist.
+- **Money flow.** Bill: debit the expense or asset lines, credit payables. Vendor credit: the mirror. Payment: credit the bank account, debit payables for what is applied and vendor prepayments for the rest. Applying a prepayment later debits payables, credits prepayments. Vendor refund: debit the bank account, credit prepayments (or payables for a vendor credit). Applying a vendor credit to a bill moves no money.
+- **Vendor's own number.** A vendor's bill number can be entered only once per vendor (case ignored), enforced in the engine, by a database index and by the health check, because paying the same bill twice is the classic payables mistake.
+- **Dates.** Nothing can be applied or paid before the bill's date. The same rule was added to receivables (an application cannot predate its credit memo or payment).
+- **Tax on purchases.** There is no separate tax line on a bill: tax paid to a vendor is part of the line cost. Recoverable input tax (VAT style) comes later.
+- **Screens.** Vendors, Bills, Bill payments, Vendor credits and a Payables aging report with a proof that it ties to the ledger. Manual journal entries no longer offer any of the four controlled accounts. The Settings screen reads the lock flags fresh each time it opens.
+- **Proof.** 190 tests pass (27 payables, 6 attacks on the purchase tables straight at the database), 25 health checks, and a full bill, payment and prepayment cycle was run in the real screens on a scratch company upgraded from the M4 file.
+
+Decisions made while building M6:
+
+- **Cash flow classes.** Every asset, liability and equity account carries a class (stored on the account, migration 9): assets are cash, operating or investing; liabilities operating or financing; equity financing. New accounts start with a sensible class from their name (a "loan" is financing, "equipment" investing, "bank" cash) and the Accounts screen can change it. Receivables, customer deposits, payables and vendor prepayments are always operating, enforced in the engine, by database triggers, by the report itself and by the health check.
+- **Cash flow statement.** Indirect method for any date range: net income, plus the movement of every other account grouped by class. It must equal the change in the cash accounts exactly, and says so on the report (and in the health check) instead of looking right when it is not.
+- **Owner's equity statement.** Opening equity (including earnings not yet closed) plus net income plus each equity account's own movements (contributions, drawings) equals closing equity, proven against the balance sheet. Year-end closing entries are left out of the movements so the answer does not depend on when a year was closed.
+- **Sales tax summary.** Per tax rate: taxable sales, tax charged, credit memos, net tax due, plus sales with no tax. A voided document counts at its own date and is reversed at its void date. Each tax account is proven against the ledger; payments to the tax authority show as "other entries" and never break the proof. Accrual only.
+- **Cash basis (income statement only).** A toggle on the income statement. Revenue and expense are recognised when money moves, in proportion to what each payment settles (the tax part of a payment is never revenue). Rounding uses the running total, so a fully settled document recognises exactly its lines. Deposits and prepayments count only when applied to a document. Credit memo refunds take revenue back and vendor-credit refunds take expense back. Write-offs change nothing until cash does. Voiding a payment takes its revenue back on the date it was voided. Manual entries count as posted. A bridge lists every account that differs from the accrual figure.
+
+Decisions made while building M7:
+
+- **Attachments.** Files (PDF, images, text, CSV, Word, Excel; at most 10 MB) are stored inside the company file next to their record (invoices, credit memos, payments, bills, vendor credits, bill payments, journal entries, customers, vendors), so every backup carries them. The type is checked by extension and, where possible, by the file's first bytes; they are only ever served back as downloads. Each keeps a SHA-256, re-checked on every download, in the full export and by "Check my books". They are evidence: they can be added at any time, and removed only while the record is a draft (or a customer or vendor). A posted record's files cannot be deleted or edited, by the engine or by the database. Discarding a draft takes its files with it.
+- **Recurring templates.** Invoices, bills and journal entries that repeat weekly, monthly, quarterly or yearly. Nothing runs by itself (there is no background clock until the desktop shell, M8): "Run what is due" creates every occurrence up to today, oldest first, at most 24 per template per run. Each occurrence is recorded once under a unique key, so running twice can never create a document twice. A template either saves drafts for review or posts; if posting is not possible (closed period) it keeps a draft with the reason. A template that cannot create an occurrence stops there and says why, so no date is silently skipped. Dates are counted from the start date, so a template on the 31st does not drift to the 28th. A template that has created documents cannot change its start or interval, cannot be deleted (pause it), and its record of what it created cannot change.
+- **CSV export.** Every kind of record and the main reports, as UTF-8 CSV with a byte order mark, amounts in the company's decimal places, and text that a spreadsheet could run as a formula made harmless.
+- **CSV import.** Chart of accounts, customers, vendors, open invoices, open bills, and journal entries (as drafts). Every row goes through the same engine function a person's click uses, so it gets the same rules and database safeguards. "Check the file" runs everything for real inside a transaction and rolls it back; "Import" runs it again and keeps it only if every row succeeded. A file with any problem changes nothing, and neither preview nor failure uses up document numbers.
+- **Full open export.** One ZIP with every record as CSV (including voided documents and every journal line), the complete audit trail, every attached file byte for byte, settings, a README and a manifest with a SHA-256 for each file. The export refuses to run if an attachment no longer matches its fingerprint. Owners only.
+- **Nested transactions.** The engine's transaction helper now nests (as savepoints), which is what lets an import fail one row without losing the others while it reports every problem.
+
+Decisions made while building M8:
+
+- **Shell.** Electron (version fixed in the build). The shell starts the engine inside the app on a private port that only this computer can reach, serves the built screens from the same engine, and opens one locked-down window: no Node access in the page, a sandbox, no permissions granted, every request to anywhere but the app cancelled, links never navigate the window away (a web link opens in the user's browser, a generated PDF opens in a plain window), developer tools off. The settings that keep it safe are pinned by a test. The screens get exactly four things from the shell (pick a file, show the folder, app info, and a flag that this is the desktop app), and the shell checks who is asking.
+- **Where the books live.** `Documents/Books` (visible, and covered by the user's own backups), one file per company. The last company open is reopened at launch; an encrypted one asks for its password.
+- **One copy only.** A second launch just brings the first window forward, because two copies on one folder could corrupt it.
+- **Engine serves the screens** with a strict content policy (own scripts only, no framing, files only as blob for the PDF viewer), refuses anything outside the screens folder (traversal attempts are tested), serves only GET and HEAD, and still answers only to localhost host names. The developer panel is not part of the built app.
+- **Updates and rollback.** The engine already makes a copy before any structure change. New: a company file made by a newer version is refused untouched (so going back to an older program can never damage a file), the shell backs up the open company before installing an update, and a company that cannot be opened at start-up is reported with where the automatic copies are, without changing anything.
+- **Recurring.** There is still no timer by design (auto-creating or posting without the user looking is a surprise); instead the Recurring tab shows how many items are due, checked at start and whenever the window is used again.
+- **Restoring from outside the folder** (open since M3) is done: the desktop file chooser adds a backup file from anywhere to the backups list, it is checked, and restoring it makes a new company file.
+- **Staging.** The app is built in its own folder with its own copy of the native database library, rebuilt for Electron, so the copy the tests use is never touched.
+- **Proof.** The packaged app was launched for real: it created a company through its own engine (so the native database works inside Electron), served its screens under the strict policy, reopened the company after a restart, refused a second copy, blocked requests and navigation to other sites, exposed no Node to the page, and refused to import a non-company file. 238 tests pass.
+
+Decisions made while building M9:
+
+- **Sample company.** `npm run seed` builds `data/northwind-trading-co.books`: a small trading company's year (8 customers, 6 vendors, 39 invoices, 46 bills, partial and late payments, a deposit, a credit memo, a write-off, a voided invoice, a vendor credit, a prepayment and refund, attachments, a recurring rent template that is due, drafts, and books closed through September). It goes through the same engine functions as the screens, comes out identical every time, never overwrites a file, and refuses to finish unless it passes every health check. A test pins it.
+- **Random runs.** A harness (`packages/engine/test/fuzz-lib.ts`) acts like a hurried, sometimes wrong user: posts, overpays, voids, backdates into closed periods, applies credit to the wrong thing, reverses, imports, attaches and changes settings, in random order, at 0 to 6 decimal places. Two things must hold: the books stay healthy (all checks, trial balance, statements tie) and every mistake is refused by the engine in plain language, never first by the database ("leak"). A small run is part of every test pass; `node scripts/long-run.ts [seeds] [ops]` is the long one.
+- **Security review.** Every web address is tried as a viewer, as nobody (sign-in required) and from a foreign website, with the list of addresses read from the server's own source so a new route cannot be forgotten. Found and fixed: a viewer could call "run recurring" (it did nothing without templates, but it should be refused up front); a file password with a hidden control character would have been cut short by the encryption library (now refused); download names are encoded so a name can never break out of the header. Checked and sound: all SQL is parameterised (the only built-in text is constants or quoted), hostile text is stored as typed and never runs, the foreign-site and JSON-only rules hold on every route, the shipped dependencies have no known vulnerabilities, and the packaged app has its "run as plain Node" and outside-archive doors switched off (fuses). Unsigned builds are re-sealed with an ad hoc signature, because changing those switches otherwise makes macOS kill the app.
+- **Health screen.** A top-level Health screen: every check with what to do about a failure, plus reminders (no recent backup, file not encrypted). The program also checks when it opens and when the window is used again, and shows a warning banner and a marker on the menu if anything fails.
+- **Keyboard entry.** In the journal and in invoice, credit memo, bill and vendor credit lines: Enter moves down a row (adding one at the end), Shift+Enter up, and a block copied from a spreadsheet can be pasted (account by code or name, currency signs and thousands separators removed). The engine still checks every value.
+- **Accessibility.** One watcher gives every screen the same wiring: labels tied to boxes, boxes in tables named by column and row, problems marked invalid and tied to their message, clickable rows reachable with Tab and opened with Enter or Space, messages announced, the current page marked, a skip link, visible focus. An audit over 17 screens found every control named (after fixing the two it first missed). Not done: a test with a real screen reader, and colour contrast was reasoned about rather than measured.
+
+### Profile, menu and avatar (after M9)
+
+- **Dashboard.** You land on it after signing in (menu: Dashboard, first). `GET /api/dashboard` (any signed-in reader) returns figures the engine already worked out, using the same functions as the reports so it can never disagree with them (`dashboard.test.ts` pins every figure to the report that owns it): cash in the cash-class accounts, receivables and payables owed with the overdue part and count, net income this fiscal year, revenue and expenses for each of the last 12 months, both agings by bucket, and what needs attention (overdue items, recurring due, drafts). Each of the four figures is a click target for the report behind it (Cash & Bank: Cash flow; Owed to you: Receivables aging; You owe: Payables aging; Net income: Income statement). The screen shows four figures in a short form with the currency symbol (`formatCompact` in shared: two significant digits and a letter, $300, $1.2K, $12K, $570K, $1.5M, $3B, rounded half away from zero, the decimal mark following the number style; the exact amount is the tooltip; Cash & Bank and Net income get a muted green border and 5% tint above zero, red below, plain at exactly zero; Owed to you and You owe are red whenever there is any balance, plain at zero), a column chart of revenue against expenses by month (hover or focus for the month, a table view below, colours checked for colour-blind separation), two aging bar charts and the attention list. It refreshes when the window is shown again, once a minute, and on Refresh. The only arithmetic in the screen is scaling bars to the chart.
+- **Dashboard period.** "Period <choice>" sits left of the Refresh icon, as plain inline text (This year, Last year, This quarter, This month); `GET /api/dashboard?period=this_year|last_year|this_quarter|this_month` (default this year, anything else is a 422). Periods follow the fiscal year start in Settings: this year and this quarter (a fiscal quarter, three months from the year's start) and this month run to today, last year is the whole previous fiscal year. Everything is shown as of the period's last day: net income, revenue and expenses are the period's (the same income statement as the report), Cash & Bank is the ledger balance on that day, Owed to you and You owe and both agings are what the books said on that day (`arAging(asOf)` and `apAging(asOf)`: documents dated later do not exist yet, a void counts only from its own entry's date, and every as-of total ties to the ledger of that day, shown in the same reconciliation), and the chart is the 12 months ending with the month of that day. `dashboard-period.test.ts` lives a history forward day by day (payments, credits, deposits, write-offs, refunds, voids, unapplies), snapshots the live aging each day, and requires the as-of figures worked out afterwards to equal every snapshot exactly, for customers and for vendors. For an earlier period the tiles and Open report links are not click targets, because the reports they open show today (a known gap: the aging and income reports could take the same date).
+- **Menu.** The left menu has collapsible groups (Dashboard, Sales, Purchases, Accounting, Reports, Administration; Administration holds Overview, Health, Audit trail, Import & export, Users, Company and Settings; Administration is a single entry that opens the Overview page directly, which lists the pages this person may open, each with a line about it, like All reports; it sits at the foot of the menu above the signed-in person, under a separator line). Each report is its own item under Reports, with an "All reports" landing page that lists them by kind with a line about each. Only one group is open at a time: the one holding the current page, unless a person opens another. The menu is 264 px wide with 15 to 16.5 px text. The signed-in person is at the bottom (picture or initials, first name, and an icon that signs out and switches user). The developer panel starts collapsed.
+- **Menu details (later changes).** The menu can be collapsed with the button at the left of the breadcrumb row (the trail "Group › Page" above each page); the choice is remembered in the browser. Collapsed, it is a column of the six group icons, your picture and the switch-user icon; pointing at it opens it over the page, and choosing a page folds it back. Clicking a group icon while it is only an icon column opens the menu with that group.
+- **Settings page.** One row per setting, in sections (Company, Numbers and dates, Special accounts, Documents, Appearance): the name with its description on the left, the control on the right. There is no Save button. Text boxes save when you leave them, drop-downs when you choose; each save sends the one changed setting on top of what the engine holds, so the engine's checks (the six special accounts must differ, locks once documents exist) still run on every change, and a refused value stays in its box with the reason beside it and in an error toast. Found while writing the descriptions: "Default payment terms" was stored but used nowhere (new customers and vendors always started at 30). They now start with the setting.
+- **Messages.** Every answer to something the person just did ("Name saved.", "Settings saved.", "Imported 12 rows.") appears as a toast at the top right (`Toast.tsx`) with a title (Success, Warning or Error): a few seconds, held while pointed at or focused, announced to screen readers, dismissible. A pin (angled outline when loose, upright and filled when pinned) keeps a toast on screen until it is dismissed. Errors start pinned, so a problem is never gone unread; unpin one and it times out like the others. Errors and warnings that answer an action are toasts too (errors stay 10 seconds, warnings 9, successes 4.5; a pinned one stays), with any field details added to the text. Field messages stay beside their fields, and standing notices stay on the page: a voided document, a closed period, the forgotten-password warning, the import preview, a recurring template's last error, the health banner, and errors that stop a whole screen from loading.
+- **Shown name.** A person has an optional first and last name (both or neither). They are shown as "First Last" when both are filled in and by username otherwise. `users.name` still exists and is read everywhere (audit trail, sign-in, menu), but it is always that shown name: the engine writes it in the same statement as the parts and a trigger refuses any other value. People who existed before are shown by username (the old free-text name was dropped by the migration).
+- **Names save by themselves** when focus leaves the first/last name pair (or Enter is pressed), once both are filled in or both are empty; a half-filled pair is held back with a hint beside the empty box. There is no Save button.
+- **Picture.** Stored in the company file (so a backup carries it), PNG, JPEG or WebP only (never SVG), at most 128 KB and 1024 by 1024 pixels, checked by content and by the size in the header, with a fingerprint the health check re-reads. The screen crops it to a square and shrinks it before sending. Without a picture the initials are shown (two letters from a full name or from the username parts, one for a plain username). Only the person themselves or an owner may change, read or remove it; the picture bytes never go into the audit trail (only the fingerprint) and are not sent with the session.
+- **Enforcement (migration 11, `users_profile_valid_insert/update`).** Database: names go together, 1 to 39 characters, no padding, double spaces or control characters; picture, type and fingerprint go together; type matches the file signature; shown name rule. Engine: the same with plain-language messages, permission (self or owner, 403 before 404 so nothing leaks), pixel limits. Health check `profiles_valid`. Tests: `profile.test.ts` (13: rules at every layer, raw-SQL attacks, upgrade of an older company, permissions, pictures of each type, oversize and disguised files, audit, health check, HTTP).
+- **Where this is stored.** Per-person settings that are not part of the books (for example menu preferences) would belong in the person's own record in the company file; today the menu keeps no state, so nothing is stored.
+
+### Shipping (what only the owner can do)
+
+The build makes `Books-<version>-arm64.dmg` and `.zip` with `npm run desktop:dist` (and an unpacked app with `npm run desktop:pack`). These are **unsigned**, so macOS will warn on first launch (open with right-click, Open). To ship properly:
+
+1. **Sign and notarise (Mac).** Needs an Apple Developer ID certificate in your keychain: set `CSC_NAME` to its name (plus notarisation credentials), then run `npm run desktop:dist`. `pack.mjs` turns on signing and the hardened runtime only when `CSC_NAME` is set. Not done or tested here: no certificate exists.
+2. **Windows and Linux.** The configuration is in `packages/desktop/electron-builder.yml` (NSIS installer, AppImage and deb) and `node packages/desktop/pack.mjs win` or `linux` makes them, but they were not built or run here (this was built on a Mac). Windows signing needs a code-signing certificate (`CSC_LINK`, `CSC_KEY_PASSWORD`).
+3. **Updates.** Build with `BOOKS_UPDATE_URL` set to a folder on a web server that holds the release files. Without it the update check never runs. The update code path is written but untested (it needs a signed build and a feed). On a Mac, updates only work for signed apps.
+4. **Branding.** `BOOKS_PRODUCT_NAME` and `BOOKS_APP_ID` name the installer and app. The icon is Electron's default until an icon is supplied.
+
+## 12. How every rule is enforced (the "no single layer" principle)
+
+No rule rests on one layer. If one layer has a bug, the next must still stop the bad action.
+
+| Layer | Job |
+|-------|-----|
+| 1. Screen | Mirrors each rule it can know, using the engine's own answers (for example `checkReversal`, `hasBalance`, `inClosedYear`, `drafts`), so it never offers a button that cannot work. The screen is a convenience, never the guard. |
+| 2. Engine | Validates and re-checks everything, and gives plain-language refusals. |
+| 3. Database | Triggers and constraints enforce the same rules, even against raw SQL, `INSERT OR REPLACE` and `DELETE`. `PRAGMA recursive_triggers = ON` is mandatory on every connection. |
+| 4. Health check | "Check my books" verifies the safeguards themselves are installed and switched on, and that the data obeys the rules. |
+| 5. Tests | Every rule is tested at the engine level and by attacking the database directly (`safeguards.test.ts`). |
+
+Rules and where they are enforced (all of them in layers 2, 3 and 5; screen mirror in layer 1 where it can know):
+
+| Rule | Screen mirror |
+|------|---------------|
+| Posted entries and their lines cannot change or be deleted (including replace) | Posted entries are read-only |
+| Debits equal credits, at least two lines, numbers sequential with no gaps | Post disabled until balanced |
+| Nothing posts into a closed period | Post disabled with a reason |
+| Closed periods and fiscal-year records cannot be deleted, replaced or silently reopened | Reopen disabled inside a closed year |
+| A fiscal year closes only when all 12 months are closed and it has no drafts | Blockers listed, button disabled |
+| Reversal rules (once, not a reversal, open period, accounts active) | One shared check; buttons follow it |
+| Accounts: valid code and name, type matches normal balance, archive only at zero balance, archived accounts take no new lines, no delete with history, retained earnings account protected | Archive/Delete disabled with a reason |
+| Users: valid names, always one active owner, never deleted, automatic-sign-in user stays active | Buttons disabled with a reason |
+| Settings: valid currency, colors, formats, names; retained earnings must be an active equity account; sign-in user active | Fiscal start month locked once a year is closed |
+| Entries: real date, memo and line memo length, amount ceiling | Fields validated as you type |
+| Audit trail is append-only | No edit screen exists |
+
+Migrations: an upgrade script is never edited once it has been applied to any real file. A change always goes in a new one. (The health check caught exactly this mistake once: a safeguard added by editing an applied migration was missing from an existing company file.) A test builds a file from every migration in order and compares it with the safeguard list.
+
+Every rule above applies to the sales documents too: numbers and totals, frozen posted documents, balances that cannot be overspent, a document and its journal entry matching exactly, and delete or replace attacks on every table (`sales-safeguards.test.ts`). "Check my books" adds six sales checks: receivables equal what customers owe less unused credit memos; customer deposits equal unapplied payments; no gaps in any number sequence; each document and its entry belong together one to one; every invoice and credit memo recomputes exactly from its lines; and nothing is over-applied.
+
+Honest limit: the database safeguards stop bugs and accidental or casual direct edits. Someone with raw access to an unencrypted file can still drop a safeguard, so the health check reports any missing one, and an encrypted file keeps such a person out.
+
+## 13. Known problems to address later
+
+Recorded on purpose so they are not forgotten. Each one must be resolved before the app is offered to anyone outside your own use, and in any case before the cloud phase.
+
+### KP-1. Raw database access can defeat the safeguards
+
+**The problem.** Anyone who can open the company file directly with another tool (an unencrypted file, or an encrypted one once they have the password) can drop or rewrite a database safeguard, change posted amounts, and then restore the safeguard. The engine and the screens are bypassed completely. The books would look healthy again afterwards.
+
+**What exists today.** The health check lists any safeguard that is missing by name, and an encrypted file keeps casual readers out. Everything the engine and database enforce is tested, including direct attacks on the database.
+
+**Known gaps in today's detection (be honest about them).**
+- The health check compares safeguard *names* only. A safeguard replaced by one with the same name but a weakened body would pass. Compare the definitions too.
+- Nothing proves posted data was not changed while the safeguards were switched off and then restored.
+- Backups and exports are as trustworthy as the file they came from.
+
+**Ideas to evaluate when we address it (not decided).**
+1. A tamper-evident ledger: every posted entry and audit record stores a hash that includes the previous one, so any later change anywhere breaks the chain and is detected, even with raw access.
+2. Period seals: when a month or year is closed, store a signed fingerprint of its contents. Reports can print the seal, and "Check my books" re-verifies it.
+3. A signing key that lives outside the company file (for example in the operating system's keychain), so someone who only has the file cannot forge a valid chain or seal.
+4. Verify safeguard definitions, not just names, every time a file is opened, and refuse to open or open read-only with a clear warning if they differ.
+5. Encryption on by default for new companies, with a plain explanation of the password trade-off.
+6. Cloud phase: the engine's database account must not be allowed to drop or alter safeguards (separate migration account), and every change is attributable.
+7. Verify integrity on restore and on import, and surface the seal status in the Company screen.
+
+**One more known gap found while building sales.** A draft journal entry can be replaced by a draft with a document source such as `invoice`, and then posted without a document. The health check reports it as an entry without a document, but the database does not prevent it. Closing this properly needs the tamper-evident ledger above.
+
+**Done when.** An attempt to alter posted data by any route, including raw access, is detected the next time the books are opened, tells the owner exactly what changed, and has a test that tries it.
+
+### KP-2. Receivables already posted by hand
+
+A company file that posted to its receivables account with manual entries before M4 has a ledger balance that no customer owns. "Check my books" reports the difference and nothing breaks, but there is no way yet to move that balance onto customers. The CSV import of open invoices (M7) fixes this only for a company that has not yet posted receivables by hand: it creates real invoices, so on top of an existing hand-posted balance it would count the money twice. A file that already holds such a balance needs that balance cleared first (not possible for a controlled account without a dedicated opening-balance step, which is not built).
+
+Payables have the same limit: a file that posted to the payables account by hand before M5 shows a difference in "Check my books" (`ap_ledger`) until its open bills are imported (M7), with the same limit as KP-2: the import suits a company starting out, not one that already posted payables by hand.
+
+### KP-3. Invoice PDFs use standard fonts
+
+Customer and company text outside the Western European range will not print correctly. Fix by embedding a Unicode font.
+
+### KP-4. Bad debt is a direct write-off
+
+An uncollectible balance is written off to bad debt expense when it is known. GAAP prefers an allowance for doubtful accounts when amounts are material. Sales tax already paid on a written-off invoice is not recovered automatically.
+
+### KP-5. Aging is as of today
+
+Aging by an earlier date needs the dates applications and voids took effect. The report says "as of today" and proves it ties to the ledger.
+
+### KP-6. Not in M4
+
+Customer statements, emailing invoices, recurring invoices, line discounts, tax-inclusive prices, and several currencies. Document and payment dates follow the screen's date format only in the PDF; other screens show ISO dates.
+
+### KP-7. Not in M5
+
+Bill write-offs (a vendor forgiving a debt is entered as a vendor credit instead), recoverable input tax, recurring bills, check printing, and 1099-style vendor reporting. Bills have no PDF or attachment yet (a scanned copy cannot be stored with a bill). Payment accounts offer any active asset account, as on the sales side, not only bank and cash accounts.
+
+### KP-8. Not in M6
+
+The balance sheet and the equity and cash flow statements are accrual only; cash basis applies to the income statement. The sales tax summary is accrual only, so a cash-basis taxpayer cannot file from it yet. The cash basis follows the day an unapply was recorded (the engine stores its time, not a chosen date). No comparison columns, no budget reports, and no statements by class or project.
+
+### KP-9. Not in M7
+
+Importing open invoices and bills credits a revenue (or debits an expense or asset) account you name, so the amounts show as that period's sales and costs unless you date them before your first fiscal year and close it. There is no opening-balance equity account yet. Recurring templates do not run on a timer (M8). There is no way to attach a file at the moment a draft is first created (save the draft, then attach), no scanning or reading of attached files, no bank statement import, and no import of payments, tax rates or credit memos. The full export is one way: there is no import of a full export (restore uses the backup files).
+
+### KP-10. Not in M8
+
+No app icon, no Intel Mac build, no Windows or Linux build (configured, not run), no signing or notarisation (needs the owner's certificates), and the update path is untested. Nothing stops the web version run from the repository and the desktop app from opening the same company file at once. The window's menu is minimal (no print, no preferences). The folder name `Books` is fixed, not taken from the branding.
+
+### KP-11. Not in M9
+
+The **beta with real books** is still open: it needs someone to keep real books in it and report what is awkward. The development tools used for building (not shipped) carry known advisories. The accessibility work has not been tried with a screen reader or measured for contrast. The random runs find nothing today, but they only exercise what the harness knows to try; new features need new operations added to it. KP-1 (raw database access) is unchanged.
+
+### Optional improvement: sales tax rate lookup
+
+Researched 2026-12-05, to revisit after the core accounting is finished. Free sources give rates, not decisions:
+
+- State-published data is authoritative but covers one state each (Washington DOR rate files, California CDTFA rate-by-address API).
+- Avalara publishes free monthly ZIP-level rate tables for all states; they are approximate because a ZIP can span several jurisdictions.
+- No free address-level calculation API could be confirmed. Ziptax has a free account but its limits were not verified. TaxJar, Avalara and Stripe Tax are paid.
+
+How it would fit: an optional "suggest a rate" helper that fills a percentage for the user to confirm and saves it as an ordinary tax rate (frozen once used). It must work without internet, send only an address and never the books, and never decide tax silently. Whether a product or service is taxable at all varies by state and stays the user's call.
+
+## 14. Suggested next step
+
+M0 was started as a walking skeleton that already included the UI. A first deliverable would be a small proof of concept that runs end to end: a company settings screen in the UI (with the decimal-places preference), a journal entry form, the engine validating it again on the server side, a posted-entry rule enforced by the engine and again by a database trigger, and a developer panel that shows the result live. Tested with random sequences on SQLite, at several decimal-place settings. That shows the "never trust the input" architecture works before the larger build.
+
+"Live editing" is interpreted as: in development, UI changes show instantly (hot reload), and in the running app, users can edit drafts and master data (customers, vendors, accounts, settings) live, while posted entries stay immutable and are corrected only by reversal. If you meant something else, tell me and I will adjust.
+
+
+## Security audit
+A full attacker's-eye review is in `SECURITY-AUDIT.md` (S1 to S16, two high, six medium). All findings are fixed or consciously deferred (approvals and separation of duties; signing certificates at release time); see the status line under each one. Pinned by `security-fixes.test.ts`. The desktop shell gives the engine a per-launch secret (`x-books-secret`), so the engine answers only its own window.

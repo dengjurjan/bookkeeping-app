@@ -1,0 +1,1541 @@
+// The engine's business logic. This is the only place that computes or decides anything.
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { EXPECTED_TRIGGERS, type Db } from './db.ts';
+import { createSales } from './sales.ts';
+import { createReports, defaultCashFlow } from './reports.ts';
+import { createProductivity } from './productivity.ts';
+import { createProfile, initialsOf, shownName } from './profile.ts';
+import { createDashboard } from './dashboard.ts';
+import { createDataIo } from './dataio.ts';
+import { createPayables } from './payables.ts';
+import { z, type ZodType } from 'zod';
+import {
+  accountInput,
+  accountUpdateInput,
+  companySettingsInput,
+  createUserInput,
+  fiscalYearInput,
+  isoDate,
+  loginInput,
+  periodKey,
+  reportQuery,
+  setPasswordInput,
+  updateUserInput,
+  reopenInput,
+  journalEntryInput,
+  parseAmount,
+  toCanonical,
+  type JournalEntryInput,
+} from '../../shared/src/index.ts';
+
+export { ApiError } from './errors.ts';
+import { ApiError } from './errors.ts';
+
+/** Run a shared schema. This is the engine's own, independent re-validation of every input. */
+function validate<T>(schema: ZodType<T>, input: unknown): T {
+  const r = schema.safeParse(input);
+  if (r.success) return r.data;
+  throw new ApiError(
+    422,
+    'validation_failed',
+    'Some fields are not valid',
+    r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+  );
+}
+
+const SEED_OWNER_ID = 'user-owner';
+/** Journal entry sources that belong to a sales document. They are voided from the document, never reversed by hand. */
+export const DOC_SOURCES = ['invoice', 'payment', 'credit_memo', 'deposit_application', 'refund', 'write_off', 'bill', 'bill_payment', 'vendor_credit', 'prepayment_application', 'vendor_refund'];
+
+type Row = Record<string, any>;
+
+export type YearClosePreview = {
+  startYear: number; label: string; start: string; end: string; closed: boolean; closedAt: string | null;
+  closingEntryNumber: number | null; blockers: { code: string; message: string }[];
+  lines: { accountId: string; code: string; name: string; debit: string; credit: string }[];
+  totalRevenue: string; totalExpenses: string; netIncome: string;
+};
+
+export type StarterTemplate = 'standard' | 'empty';
+export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate };
+
+/** The starter chart of accounts for new companies. Everything here can be edited afterwards. */
+const STARTER_CHARTS: Record<StarterTemplate, [string, string, 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'][]> = {
+  standard: [
+    ['1000', 'Cash and Bank', 'asset'], ['1100', 'Accounts Receivable', 'asset'], ['1200', 'Inventory', 'asset'],
+    ['1300', 'Prepaid Expenses', 'asset'], ['1350', 'Vendor Prepayments', 'asset'], ['1500', 'Equipment', 'asset'],
+    ['2000', 'Accounts Payable', 'liability'], ['2100', 'Sales Tax Payable', 'liability'], ['2200', 'Accrued Expenses', 'liability'],
+    ['2300', 'Credit Card', 'liability'], ['2400', 'Customer Deposits', 'liability'], ['2500', 'Loans Payable', 'liability'],
+    ['3000', "Owner's Equity", 'equity'], ['3100', 'Retained Earnings', 'equity'], ['3200', "Owner's Draws", 'equity'],
+    ['4000', 'Sales Revenue', 'revenue'], ['4100', 'Service Revenue', 'revenue'], ['4900', 'Other Income', 'revenue'],
+    ['5000', 'Cost of Goods Sold', 'expense'],
+    ['6000', 'Rent Expense', 'expense'], ['6100', 'Office Supplies', 'expense'], ['6200', 'Utilities', 'expense'],
+    ['6300', 'Wages and Salaries', 'expense'], ['6400', 'Insurance', 'expense'], ['6500', 'Professional Fees', 'expense'],
+    ['6600', 'Advertising', 'expense'], ['6700', 'Bank Fees', 'expense'], ['6800', 'Travel and Meals', 'expense'],
+    ['6900', 'Depreciation Expense', 'expense'], ['6910', 'Bad Debt Expense', 'expense'], ['6950', 'Interest Expense', 'expense'], ['6990', 'Miscellaneous Expense', 'expense'],
+  ],
+  empty: [],
+};
+
+type Perm = 'read' | 'data.export' | 'entries.write' | 'sales.write' | 'accounts.write' | 'periods.manage' | 'settings.manage' | 'users.manage' | 'files.manage';
+const ROLE_PERMS: Record<string, Perm[]> = {
+  viewer: ['read'],
+  bookkeeper: ['read', 'data.export', 'entries.write', 'sales.write', 'accounts.write'],
+  owner: ['read', 'data.export', 'entries.write', 'sales.write', 'accounts.write', 'periods.manage', 'settings.manage', 'users.manage', 'files.manage'],
+};
+const SESSION_HOURS = 12;
+/** A sign-in that has not been used for this long ends by itself. */
+const IDLE_MINUTES = 120;
+const MAX_FAILED_LOGINS = 5;
+const LOCK_SECONDS = 60;
+
+function hashPassword(pw: string): string {
+  const salt = randomBytes(16);
+  const h = scryptSync(pw, salt, 32, { N: 16384, r: 8, p: 1 });
+  return `scrypt$16384$8$1$${salt.toString('hex')}$${h.toString('hex')}`;
+}
+function verifyPassword(pw: string, stored: string): boolean {
+  const [kind, n, r, p, salt, hash] = stored.split('$');
+  if (kind !== 'scrypt' || !hash) return false;
+  const h = scryptSync(pw, Buffer.from(salt, 'hex'), hash.length / 2, { N: Number(n), r: Number(r), p: Number(p) });
+  return timingSafeEqual(h, Buffer.from(hash, 'hex'));
+}
+let dummyHash: string | null = null; // used so a missing user takes as long to reject as a wrong password
+
+export function createService(
+  db: Db,
+  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit } = {},
+) {
+  const deviceId = opts.deviceId ?? 'device-local';
+  const now = () => (opts.clock ? opts.clock() : new Date()).toISOString();
+  const today = opts.today ?? (() => now().slice(0, 10));
+
+  // Who is acting. The server sets this around each request. Direct callers (tests) act as the seeded owner.
+  let actorId: string | null = null;
+  const actor = () => actorId ?? SEED_OWNER_ID;
+  function as<T>(userId: string, fn: () => T): T {
+    const prev = actorId;
+    actorId = userId;
+    try { return fn(); } finally { actorId = prev; }
+  }
+  function requirePerm(p: Perm) {
+    const u = db.prepare('SELECT role, active FROM users WHERE id = ?').get(actor()) as Row | undefined;
+    if (!u || u.active !== 1 || !(ROLE_PERMS[u.role] ?? []).includes(p))
+      throw new ApiError(403, 'forbidden', `Your role (${u?.role ?? 'unknown'}) is not allowed to do that.`);
+  }
+
+  /** A transaction. Inside another one it becomes a savepoint, so a step can fail and be undone without losing the whole job. */
+  let txDepth = 0;
+  function tx<T>(fn: () => T): T {
+    const name = `sp${txDepth}`;
+    db.exec(txDepth === 0 ? 'BEGIN' : `SAVEPOINT ${name}`);
+    txDepth++;
+    try {
+      const r = fn();
+      txDepth--;
+      db.exec(txDepth === 0 ? 'COMMIT' : `RELEASE ${name}`);
+      return r;
+    } catch (e) {
+      txDepth--;
+      db.exec(txDepth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${name}; RELEASE ${name}`);
+      throw e;
+    }
+  }
+
+  /** The fingerprint of an audit row: its own content plus the fingerprint of the row before it (empty for the first). */
+  const auditHash = (prev: string, r: { at: string; user_id: string; device_id: string; table_name: string; record_id: string; action: string; detail: string }) =>
+    createHash('sha256').update(JSON.stringify([prev, r.at, r.user_id, r.device_id, r.table_name, r.record_id, r.action, r.detail])).digest('hex');
+  function log(table: string, recordId: string, action: string, detail: unknown, asUser?: string) {
+    const row = { at: now(), user_id: asUser ?? actor(), device_id: deviceId, table_name: table, record_id: recordId, action, detail: JSON.stringify(detail) };
+    const prev = (db.prepare('SELECT hash FROM change_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get() as Row | undefined)?.hash ?? '';
+    db.prepare('INSERT INTO change_log(at, user_id, device_id, table_name, record_id, action, detail, hash) VALUES (?,?,?,?,?,?,?,?)')
+      .run(row.at, row.user_id, row.device_id, row.table_name, row.record_id, row.action, row.detail, auditHash(prev, row));
+  }
+  /** Reads the whole chain again. Returns what is wrong (the first broken row), or null; and where the chain ends. */
+  function auditChain(): { problem: string | null; rows: number; head: string } {
+    let prev = '';
+    let n = 0;
+    let seenHashed = false;
+    for (const r of db.prepare('SELECT id, at, user_id, device_id, table_name, record_id, action, detail, hash FROM change_log ORDER BY id').all() as Row[]) {
+      if (r.hash == null) { if (seenHashed) return { problem: `audit record ${r.id} has no fingerprint`, rows: n, head: prev }; continue; }
+      seenHashed = true;
+      if (auditHash(prev, r as any) !== r.hash) return { problem: `audit record ${r.id} does not match its fingerprint, or a record before it was removed or changed`, rows: n, head: prev };
+      prev = r.hash; n++;
+    }
+    return { problem: null, rows: n, head: prev };
+  }
+
+  // ---------- setup / seed ----------
+  function seedIfEmpty() {
+    const has = db.prepare('SELECT COUNT(*) AS n FROM company_settings').get() as Row;
+    if (Number(has.n) > 0) return;
+    const init = { name: 'My Company', currency: 'USD', fiscalYearStartMonth: 1, template: 'standard' as StarterTemplate, ...opts.init };
+    tx(() => {
+      db.prepare("INSERT INTO users(id, name, username, role, active, created_at) VALUES (?, 'owner', 'owner', 'owner', 1, ?)").run(SEED_OWNER_ID, now());
+      db.prepare(
+        `INSERT INTO company_settings(id, name, currency, fiscal_year_start_month, amount_decimals, unit_decimals,
+           tax_rounding, date_format, number_format, product_name, accent_color, auto_sign_in_user_id, updated_at)
+         VALUES (1, ?, ?, ?, 2, 2, 'line', 'YYYY-MM-DD', 'us', 'Books', '#2563eb', ?, ?)`,
+      ).run(init.name, init.currency, init.fiscalYearStartMonth, SEED_OWNER_ID, now());
+      for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
+    });
+  }
+
+  // ---------- settings ----------
+  const settingsFromRow = (r: Row) => ({
+    name: r.name,
+    currency: r.currency,
+    fiscalYearStartMonth: Number(r.fiscal_year_start_month),
+    amountDecimals: Number(r.amount_decimals),
+    unitDecimals: Number(r.unit_decimals),
+    taxRounding: r.tax_rounding,
+    dateFormat: r.date_format,
+    numberFormat: r.number_format,
+    productName: r.product_name,
+    accentColor: r.accent_color,
+    retainedEarningsAccountId: (r.retained_earnings_account_id ?? '') as string,
+    receivablesAccountId: (r.receivables_account_id ?? '') as string,
+    depositsAccountId: (r.deposits_account_id ?? '') as string,
+    badDebtAccountId: (r.bad_debt_account_id ?? '') as string,
+    invoicePrefix: r.invoice_prefix as string,
+    paymentPrefix: r.payment_prefix as string,
+    creditMemoPrefix: r.credit_memo_prefix as string,
+    refundPrefix: r.refund_prefix as string,
+    writeoffPrefix: r.writeoff_prefix as string,
+    defaultTermsDays: Number(r.default_terms_days),
+    payablesAccountId: (r.payables_account_id ?? '') as string,
+    prepaymentsAccountId: (r.prepayments_account_id ?? '') as string,
+    billPrefix: r.bill_prefix as string,
+    billPaymentPrefix: r.bill_payment_prefix as string,
+    vendorCreditPrefix: r.vendor_credit_prefix as string,
+    vendorRefundPrefix: r.vendor_refund_prefix as string,
+  });
+
+  function getSettings() {
+    const locked = Number((db.prepare('SELECT (SELECT COUNT(*) FROM invoices) + (SELECT COUNT(*) FROM credit_memos) + (SELECT COUNT(*) FROM payments) AS n').get() as Row).n) > 0;
+    const plocked = Number((db.prepare('SELECT (SELECT COUNT(*) FROM bills) + (SELECT COUNT(*) FROM vendor_credits) + (SELECT COUNT(*) FROM bill_payments) AS n').get() as Row).n) > 0;
+    return { ...settingsFromRow(db.prepare('SELECT * FROM company_settings WHERE id = 1').get() as Row), salesAccountsLocked: locked, payablesAccountsLocked: plocked };
+  }
+
+  function updateSettings(input: unknown) {
+    requirePerm('settings.manage');
+    const s = validate(companySettingsInput, input);
+    const before = getSettings();
+    const re = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(s.retainedEarningsAccountId) as Row | undefined;
+    if (!re || re.type !== 'equity' || re.archived === 1)
+      throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'retainedEarningsAccountId', message: 'Choose an active equity account' }]);
+    const wantType: [keyof typeof s, string, string][] = [
+      ['receivablesAccountId', 'asset', 'an active asset account'], ['depositsAccountId', 'liability', 'an active liability account'], ['badDebtAccountId', 'expense', 'an active expense account'],
+    ];
+    for (const [key, type, words] of wantType) {
+      const a = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(s[key] as string) as Row | undefined;
+      if (!a || a.type !== type || a.archived === 1)
+        throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: key, message: `Choose ${words}` }]);
+    }
+    for (const [key, type, words] of [['payablesAccountId', 'liability', 'an active liability account'], ['prepaymentsAccountId', 'asset', 'an active asset account']] as const) {
+      const a = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(s[key] as string) as Row | undefined;
+      if (!a || a.type !== type || a.archived === 1)
+        throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: key, message: `Choose ${words}` }]);
+    }
+    if (new Set([s.receivablesAccountId, s.depositsAccountId, s.badDebtAccountId, s.retainedEarningsAccountId, s.payablesAccountId, s.prepaymentsAccountId]).size !== 6)
+      throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'payablesAccountId', message: 'Receivables, customer deposits, payables, vendor prepayments, bad debt and retained earnings must be six different accounts' }]);
+    if ((before.payablesAccountId !== s.payablesAccountId || before.prepaymentsAccountId !== s.prepaymentsAccountId)
+      && (db.prepare('SELECT (SELECT COUNT(*) FROM bills) + (SELECT COUNT(*) FROM vendor_credits) + (SELECT COUNT(*) FROM bill_payments) AS n').get() as Row).n > 0)
+      throw new ApiError(409, 'payables_accounts_locked', 'The payables and vendor prepayments accounts cannot change once purchase documents exist.');
+    const sched = (before.receivablesAccountId !== s.receivablesAccountId || before.depositsAccountId !== s.depositsAccountId);
+    if (sched && (db.prepare('SELECT (SELECT COUNT(*) FROM invoices) + (SELECT COUNT(*) FROM credit_memos) + (SELECT COUNT(*) FROM payments) AS n').get() as Row).n > 0)
+      throw new ApiError(409, 'sales_accounts_locked', 'The receivables and customer deposits accounts cannot change once sales documents exist.');
+    for (const [key, label] of [['receivablesAccountId', 'Accounts receivable'], ['depositsAccountId', 'Customer deposits'], ['payablesAccountId', 'Accounts payable'], ['prepaymentsAccountId', 'Vendor prepayments']] as const) {
+      const c = db.prepare('SELECT cash_flow, code FROM accounts WHERE id = ?').get(s[key] as string) as Row;
+      if (c.cash_flow !== 'operating')
+        throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: key, message: `${label} must be an account whose cash flow class is operating. Change it on the Accounts screen first (account ${c.code}).` }]);
+    }
+    if (s.amountDecimals < before.amountDecimals) {
+      const step = 10 ** (6 - s.amountDecimals);
+      const fine = Number((db.prepare('SELECT (SELECT COUNT(*) FROM invoice_balances WHERE balance % @s <> 0) + (SELECT COUNT(*) FROM payment_remainders WHERE remainder % @s <> 0) + (SELECT COUNT(*) FROM credit_remainders WHERE remainder % @s <> 0) + (SELECT COUNT(*) FROM bill_balances WHERE balance % @s <> 0) + (SELECT COUNT(*) FROM bill_payment_remainders WHERE remainder % @s <> 0) + (SELECT COUNT(*) FROM vendor_credit_remainders WHERE remainder % @s <> 0) AS n').get({ s: step } as any) as Row).n);
+      if (fine > 0)
+        throw new ApiError(409, 'amounts_in_progress', `${fine} open invoice(s), payment(s) or credit memo(s) have amounts finer than ${s.amountDecimals} decimal places. Settle them first, or keep the current setting.`);
+    }
+    if (s.fiscalYearStartMonth !== before.fiscalYearStartMonth && (db.prepare('SELECT COUNT(*) AS n FROM fiscal_years').get() as Row).n > 0)
+      throw new ApiError(409, 'fiscal_year_locked', 'The fiscal year start month cannot change once a fiscal year has been closed.');
+    const posted = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted'").get() as Row;
+    tx(() => {
+      db.prepare(
+        `UPDATE company_settings SET name=?, currency=?, fiscal_year_start_month=?, amount_decimals=?, unit_decimals=?,
+           tax_rounding=?, date_format=?, number_format=?, product_name=?, accent_color=?, retained_earnings_account_id=?,
+           receivables_account_id=?, deposits_account_id=?, bad_debt_account_id=?, invoice_prefix=?, payment_prefix=?, credit_memo_prefix=?,
+           refund_prefix=?, writeoff_prefix=?, default_terms_days=?, payables_account_id=?, prepayments_account_id=?, bill_prefix=?, bill_payment_prefix=?,
+           vendor_credit_prefix=?, vendor_refund_prefix=?, updated_at=? WHERE id = 1`,
+      ).run(
+        s.name, s.currency, s.fiscalYearStartMonth, s.amountDecimals, s.unitDecimals, s.taxRounding,
+        s.dateFormat, s.numberFormat, s.productName, s.accentColor, s.retainedEarningsAccountId,
+        s.receivablesAccountId, s.depositsAccountId, s.badDebtAccountId, s.invoicePrefix, s.paymentPrefix, s.creditMemoPrefix,
+        s.refundPrefix, s.writeoffPrefix, s.defaultTermsDays, s.payablesAccountId, s.prepaymentsAccountId, s.billPrefix, s.billPaymentPrefix,
+        s.vendorCreditPrefix, s.vendorRefundPrefix, now(),
+      );
+      log('company_settings', '1', 'update', { before, after: s });
+    });
+    const warnings: string[] = [];
+    if (Number(posted.n) > 0 && before.amountDecimals !== s.amountDecimals)
+      warnings.push('Decimal places changed. Applies to new entries only. Posted entries keep their stored amounts.');
+    if (Number(posted.n) > 0 && before.currency !== s.currency)
+      warnings.push('Currency changed on a company that already has posted entries. Amounts were not converted.');
+    return { settings: getSettings(), warnings };
+  }
+
+  // ---------- accounts ----------
+  const accountFromRow = (r: Row) => ({
+    id: r.id, code: r.code, name: r.name, type: r.type, normalBalance: r.normal_balance, archived: r.archived === 1,
+    hasHistory: Number(r.has_history ?? 0) === 1,
+    hasBalance: Number(r.has_balance ?? 0) === 1,
+    isRetainedEarnings: Number(r.is_retained_earnings ?? 0) === 1,
+    cashFlow: (r.cash_flow ?? null) as string | null,
+    isControl: Number(r.is_control ?? 0) === 1,
+  });
+  const ACCOUNT_SQL = `SELECT a.*, EXISTS(SELECT 1 FROM journal_lines l WHERE l.account_id = a.id) AS has_history,
+    COALESCE((SELECT SUM(l.debit) - SUM(l.credit) FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted'
+              WHERE l.account_id = a.id), 0) <> 0 AS has_balance,
+    EXISTS(SELECT 1 FROM company_settings s WHERE s.retained_earnings_account_id = a.id) AS is_retained_earnings,
+    EXISTS(SELECT 1 FROM company_settings s WHERE a.id IN (s.receivables_account_id, s.deposits_account_id, s.payables_account_id, s.prepayments_account_id)) AS is_control FROM accounts a`;
+
+  function insertAccount(a: { code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense' }) {
+    const id = randomUUID();
+    const normal = a.type === 'asset' || a.type === 'expense' ? 'debit' : 'credit';
+    db.prepare('INSERT INTO accounts(id, code, name, type, normal_balance, created_at, cash_flow) VALUES (?,?,?,?,?,?,?)').run(
+      id, a.code, a.name, a.type, normal, now(), defaultCashFlow(a.type, a.name),
+    );
+    return id;
+  }
+
+  function listAccounts() {
+    return (db.prepare(`${ACCOUNT_SQL} ORDER BY a.code`).all() as Row[]).map(accountFromRow);
+  }
+
+  function createAccount(input: unknown) {
+    requirePerm('accounts.write');
+    const a = validate(accountInput, input);
+    const dup = db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(a.code);
+    if (dup) throw new ApiError(409, 'duplicate_code', `Account code ${a.code} already exists`);
+    return tx(() => {
+      const id = insertAccount(a);
+      log('accounts', id, 'create', a);
+      return accountFromRow(db.prepare(`${ACCOUNT_SQL} WHERE a.id = ?`).get(id) as Row);
+    });
+  }
+
+  // ---------- journal entries ----------
+  function loadEntry(id: string) {
+    const e = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(id) as Row | undefined;
+    if (!e) throw new ApiError(404, 'not_found', 'Journal entry not found');
+    const lines = db
+      .prepare(
+        `SELECT l.id, l.line_no, l.account_id, a.code AS account_code, a.name AS account_name,
+                CAST(l.debit AS TEXT) AS debit, CAST(l.credit AS TEXT) AS credit, l.memo
+         FROM journal_lines l JOIN accounts a ON a.id = l.account_id
+         WHERE l.entry_id = ? ORDER BY l.line_no`,
+      )
+      .all(id) as Row[];
+    const rb = db.prepare('SELECT number FROM journal_entries WHERE reversal_of = ?').get(id) as Row | undefined;
+    let d = 0n;
+    let c = 0n;
+    const outLines = lines.map((l) => {
+      d += BigInt(l.debit);
+      c += BigInt(l.credit);
+      return {
+        id: l.id, lineNo: Number(l.line_no), accountId: l.account_id, accountCode: l.account_code,
+        accountName: l.account_name, debit: toCanonical(BigInt(l.debit)), credit: toCanonical(BigInt(l.credit)), memo: l.memo,
+      };
+    });
+    return {
+      id: e.id,
+      number: e.number === null ? null : Number(e.number),
+      date: e.date,
+      memo: e.memo,
+      status: e.status as 'draft' | 'posted',
+      reversalOf: e.reversal_of as string | null,
+      reversedBy: rb ? Number(rb.number) : null,
+      source: e.source,
+      createdAt: e.created_at,
+      postedAt: e.posted_at as string | null,
+      totalDebit: toCanonical(d),
+      totalCredit: toCanonical(c),
+      lines: outLines,
+    };
+  }
+
+  function listEntries(status?: string) {
+    const rows = (status
+      ? db.prepare('SELECT id FROM journal_entries WHERE status = ? ORDER BY date DESC, COALESCE(number, 1e18) DESC, created_at DESC').all(status)
+      : db.prepare('SELECT id FROM journal_entries ORDER BY date DESC, COALESCE(number, 1e18) DESC, created_at DESC').all()) as Row[];
+    return rows.map((r) => loadEntry(r.id));
+  }
+
+  function parseEntry(input: unknown): JournalEntryInput {
+    const places = getSettings().amountDecimals;
+    const entry = validate(journalEntryInput(places), input);
+    const ids = new Set(entry.lines.map((l) => l.accountId));
+    const st = getSettings();
+    for (const id of ids) {
+      if (id === st.receivablesAccountId || id === st.depositsAccountId || id === st.payablesAccountId || id === st.prepaymentsAccountId) {
+        const a = db.prepare('SELECT code, name FROM accounts WHERE id = ?').get(id) as Row;
+        throw new ApiError(422, 'control_account', `${a.code} ${a.name} is maintained by sales and purchase documents. Use those instead of a manual entry.`, [{ path: 'lines', message: `${a.name} cannot be used in a manual entry` }]);
+      }
+      const acc = db.prepare('SELECT archived FROM accounts WHERE id = ?').get(id) as Row | undefined;
+      if (!acc) throw new ApiError(422, 'validation_failed', 'Unknown account', [{ path: 'lines', message: `Account ${id} does not exist` }]);
+      if (acc.archived === 1)
+        throw new ApiError(422, 'validation_failed', 'Archived account', [{ path: 'lines', message: 'An archived account cannot be used in new entries' }]);
+    }
+    return entry;
+  }
+
+  /** Totals for a form, computed by the engine so the UI never does accounting math. */
+  function previewEntry(input: unknown) {
+    const places = getSettings().amountDecimals;
+    const parsed = journalEntryInput(places).safeParse(input);
+    if (!parsed.success)
+      return {
+        valid: false,
+        issues: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+        totalDebit: null, totalCredit: null, difference: null, balanced: false, periodClosed: false,
+      };
+    let d = 0n;
+    let c = 0n;
+    for (const l of parsed.data.lines) {
+      d += parseAmount(l.debit);
+      c += parseAmount(l.credit);
+    }
+    return {
+      valid: true, issues: [], totalDebit: toCanonical(d), totalCredit: toCanonical(c),
+      difference: toCanonical(d - c), balanced: d === c, periodClosed: isPeriodClosed(parsed.data.date),
+    };
+  }
+
+  function writeLines(entryId: string, entry: JournalEntryInput) {
+    const ins = db.prepare(
+      'INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo) VALUES (?,?,?,?,?,?,?)',
+    );
+    entry.lines.forEach((l, i) => {
+      ins.run(randomUUID(), entryId, i + 1, l.accountId, parseAmount(l.debit), parseAmount(l.credit), l.memo);
+    });
+  }
+
+  function createDraft(input: unknown) {
+    requirePerm('entries.write');
+    const entry = parseEntry(input);
+    return tx(() => {
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO journal_entries(id, date, memo, status, created_by, device_id, created_at)
+         VALUES (?,?,?, 'draft', ?, ?, ?)`,
+      ).run(id, entry.date, entry.memo, actor(), deviceId, now());
+      writeLines(id, entry);
+      log('journal_entries', id, 'create_draft', entry);
+      return loadEntry(id);
+    });
+  }
+
+  function requireDraft(id: string) {
+    const e = loadEntry(id);
+    if (e.status !== 'draft')
+      throw new ApiError(409, 'entry_posted', 'This entry is posted and locked. To correct it, reverse it and enter a new one.');
+    return e;
+  }
+
+  function updateDraft(id: string, input: unknown) {
+    requirePerm('entries.write');
+    requireDraft(id);
+    const entry = parseEntry(input);
+    return tx(() => {
+      db.prepare('UPDATE journal_entries SET date = ?, memo = ? WHERE id = ?').run(entry.date, entry.memo, id);
+      db.prepare('DELETE FROM journal_lines WHERE entry_id = ?').run(id);
+      writeLines(id, entry);
+      log('journal_entries', id, 'update_draft', entry);
+      return loadEntry(id);
+    });
+  }
+
+  function deleteDraft(id: string) {
+    requirePerm('entries.write');
+    requireDraft(id);
+    tx(() => {
+      db.prepare('DELETE FROM journal_entries WHERE id = ?').run(id);
+      log('journal_entries', id, 'delete_draft', {});
+    });
+    return { deleted: true };
+  }
+
+  function postEntry(id: string) {
+    requirePerm('entries.write');
+    const e = requireDraft(id);
+    if (e.lines.length < 2) throw new ApiError(422, 'cannot_post', 'An entry needs at least two lines');
+    requireOpenPeriod(e.date);
+    if (e.totalDebit !== e.totalCredit)
+      throw new ApiError(422, 'not_balanced', `Entry is not balanced: debits ${e.totalDebit} and credits ${e.totalCredit} must be equal`);
+    return tx(() => {
+      postCore(id);
+      return loadEntry(id);
+    });
+  }
+
+  /** Gives the draft its next number and posts it. Runs inside the caller's transaction. */
+  function postCore(id: string) {
+    const max = db.prepare('SELECT COALESCE(MAX(number), 0) AS m FROM journal_entries').get() as Row;
+    const number = Number(max.m) + 1;
+    db.prepare('UPDATE journal_entries SET number = ?, status = ?, posted_at = ?, posted_by = ? WHERE id = ?').run(
+      number, 'posted', now(), actor(), id,
+    );
+    log('journal_entries', id, 'post', { number });
+  }
+
+  // ---------- periods ----------
+  const keyOf = (date: string) => date.slice(0, 7);
+
+  function isPeriodClosed(date: string): boolean {
+    const r = db.prepare("SELECT 1 FROM periods WHERE key = ? AND status = 'closed'").get(keyOf(date));
+    return !!r;
+  }
+  function requireOpenPeriod(date: string) {
+    if (isPeriodClosed(date))
+      throw new ApiError(422, 'period_closed', `Period ${keyOf(date)} is closed. Post in an open period, or reopen this one first.`);
+  }
+  const lastDay = (key: string) => {
+    const [y, m] = key.split('-').map(Number);
+    return `${key}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+  };
+
+  /** Twelve monthly periods of a fiscal year, following the company's fiscal-year start month. */
+  function listPeriods(fyStartYear?: number) {
+    const startMonth = getSettings().fiscalYearStartMonth;
+    const t = today();
+    const ty = Number(t.slice(0, 4));
+    const tm = Number(t.slice(5, 7));
+    const year = fyStartYear ?? (tm >= startMonth ? ty : ty - 1);
+    const periods = [];
+    for (let i = 0; i < 12; i++) {
+      const m0 = startMonth - 1 + i;
+      const y = year + Math.floor(m0 / 12);
+      const m = (m0 % 12) + 1;
+      const key = `${y}-${String(m).padStart(2, '0')}`;
+      const row = db.prepare('SELECT * FROM periods WHERE key = ?').get(key) as Row | undefined;
+      const cnt = db
+        .prepare(
+          `SELECT SUM(status = 'posted') AS posted, SUM(status = 'draft') AS drafts
+           FROM journal_entries WHERE substr(date, 1, 7) = ?`,
+        )
+        .get(key) as Row;
+      const fyRow = db.prepare('SELECT 1 FROM fiscal_years WHERE substr(start_date, 1, 7) <= ? AND ? <= substr(end_date, 1, 7)').get(key, key);
+      periods.push({
+        key, start: `${key}-01`, end: lastDay(key), inClosedYear: !!fyRow,
+        status: (row?.status ?? 'open') as 'open' | 'closed',
+        closedAt: (row?.closed_at ?? null) as string | null,
+        reopenedAt: (row?.reopened_at ?? null) as string | null,
+        reopenReason: (row?.reopen_reason ?? null) as string | null,
+        posted: Number(cnt.posted ?? 0), drafts: Number(cnt.drafts ?? 0),
+        ended: t > lastDay(key),
+      });
+    }
+    return {
+      fiscalYearStart: year, startMonth,
+      label: startMonth === 1 ? String(year) : `${year}-${year + 1}`,
+      periods,
+    };
+  }
+
+  function closePeriod(rawKey: string) {
+    requirePerm('periods.manage');
+    const key = validate(periodKey, rawKey);
+    const existing = db.prepare('SELECT status FROM periods WHERE key = ?').get(key) as Row | undefined;
+    if (existing?.status === 'closed') throw new ApiError(409, 'already_closed', `Period ${key} is already closed`);
+    if (today() <= lastDay(key)) throw new ApiError(422, 'period_not_ended', `Period ${key} has not ended yet, so it cannot be closed`);
+    const drafts = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'draft' AND substr(date, 1, 7) = ?").get(key) as Row;
+    if (Number(drafts.n) > 0)
+      throw new ApiError(422, 'has_drafts', `${drafts.n} draft entr${Number(drafts.n) === 1 ? 'y is' : 'ies are'} dated in ${key}. Post or delete them before closing.`);
+    tx(() => {
+      db.prepare(
+        `INSERT INTO periods(key, status, closed_at, closed_by) VALUES (?, 'closed', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET status = 'closed', closed_at = excluded.closed_at, closed_by = excluded.closed_by`,
+      ).run(key, now(), actor());
+      log('periods', key, 'close', {});
+    });
+    return listPeriods().periods.find((p) => p.key === key) ?? { key, status: 'closed' };
+  }
+
+  function reopenPeriod(rawKey: string, input: unknown) {
+    requirePerm('periods.manage');
+    const key = validate(periodKey, rawKey);
+    const { reason } = validate(reopenInput, input);
+    const existing = db.prepare('SELECT status FROM periods WHERE key = ?').get(key) as Row | undefined;
+    if (existing?.status !== 'closed') throw new ApiError(409, 'not_closed', `Period ${key} is not closed`);
+    const inClosedYear = db.prepare('SELECT start_year FROM fiscal_years WHERE substr(start_date, 1, 7) <= ? AND ? <= substr(end_date, 1, 7)').get(key, key) as Row | undefined;
+    if (inClosedYear) throw new ApiError(409, 'year_closed', `Period ${key} belongs to a closed fiscal year. Reopen the fiscal year first.`);
+    tx(() => {
+      db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), reason, key);
+      log('periods', key, 'reopen', { reason });
+    });
+    return { key, status: 'open' };
+  }
+
+  // ---------- reversal ----------
+  type Orig = ReturnType<typeof loadEntry>;
+  /** Why an entry cannot be reversed on a date, or null if it can. Used by the reversal itself AND by the screen. */
+  function reversalProblem(orig: Orig, date: string, o: { allowClosing?: boolean } = {}): ApiError | null {
+    if (orig.source === 'year_end_close' && !o.allowClosing)
+      return new ApiError(409, 'closing_entry', 'This is a year-end closing entry. Reopen the fiscal year instead of reversing it.');
+    if (DOC_SOURCES.includes(orig.source)) return new ApiError(409, 'document_entry', 'This entry belongs to a sales document. Void the document instead.');
+    if (orig.source === 'void') return new ApiError(409, 'document_entry', 'This entry voids a sales document and cannot be reversed. Create the document again instead.');
+    if (orig.status !== 'posted') return new ApiError(409, 'not_posted', 'Only posted entries can be reversed. Drafts can simply be edited or deleted.');
+    const already = db.prepare('SELECT number FROM journal_entries WHERE reversal_of = ?').get(orig.id) as Row | undefined;
+    if (already) return new ApiError(409, 'already_reversed', `Entry ${orig.number} was already reversed by entry ${already.number}`);
+    if (orig.reversalOf) return new ApiError(409, 'is_reversal', 'A reversing entry cannot itself be reversed');
+    if (!isoDate.safeParse(date).success) return new ApiError(422, 'validation_failed', 'Invalid date', [{ path: 'date', message: 'Use a real date written YYYY-MM-DD' }]);
+    if (isPeriodClosed(date)) return new ApiError(422, 'period_closed', `Period ${keyOf(date)} is closed. Post in an open period, or reopen this one first.`);
+    if (orig.source !== 'year_end_close') {
+      const archived = db
+        .prepare(`SELECT a.code FROM journal_lines l JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = ? AND a.archived = 1 LIMIT 1`)
+        .get(orig.id) as Row | undefined;
+      if (archived) return new ApiError(422, 'archived_account', `Account ${archived.code} is archived. Restore it before reversing this entry.`);
+    }
+    return null;
+  }
+
+  /** The screen asks this before offering the buttons, so it never offers what the engine would refuse. */
+  function checkReversal(id: string, input: { date?: string } = {}) {
+    const orig = loadEntry(id);
+    const p = reversalProblem(orig, input.date ?? orig.date);
+    return p ? { ok: false as const, code: p.code, message: p.message } : { ok: true as const };
+  }
+
+  /** Adds a new posted entry with debits and credits swapped. Runs inside the caller's transaction. */
+  function reverseCore(id: string, date: string | undefined, o: { allowClosing?: boolean } = {}) {
+    const orig = loadEntry(id);
+    const useDate = date ?? orig.date;
+    const problem = reversalProblem(orig, useDate, o);
+    if (problem) throw problem;
+    const newId = randomUUID();
+    db.prepare(
+      `INSERT INTO journal_entries(id, date, memo, status, reversal_of, source, created_by, device_id, created_at)
+       VALUES (?,?,?, 'draft', ?, ?, ?, ?, ?)`,
+    ).run(newId, useDate, `Reversal of entry ${orig.number}`, id, orig.source === 'year_end_close' ? 'year_end_close' : 'reversal', actor(), deviceId, now());
+    const ins = db.prepare(
+      'INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo) VALUES (?,?,?,?,?,?,?)',
+    );
+    for (const l of orig.lines) ins.run(randomUUID(), newId, l.lineNo, l.accountId, parseAmount(l.credit), parseAmount(l.debit), l.memo);
+    postCore(newId);
+    log('journal_entries', newId, 'reverse', { of: id, date: useDate });
+    log('journal_entries', id, 'reversed_by', { by: newId });
+    return { orig, newId };
+  }
+
+  function reverseEntry(id: string, input: { date?: string } = {}) {
+    requirePerm('entries.write');
+    return tx(() => loadEntry(reverseCore(id, input.date).newId));
+  }
+
+  /** One click: reverse the entry, then open a draft copy of the original to correct and post. */
+  function reverseAndReenter(id: string, input: { date?: string } = {}) {
+    requirePerm('entries.write');
+    return tx(() => {
+      const { orig, newId } = reverseCore(id, input.date);
+      const reversal = loadEntry(newId);
+      const draftId = randomUUID();
+      db.prepare(
+        `INSERT INTO journal_entries(id, date, memo, status, source, created_by, device_id, created_at)
+         VALUES (?,?,?, 'draft', 'manual', ?, ?, ?)`,
+      ).run(draftId, reversal.date, orig.memo, actor(), deviceId, now());
+      // Copied as stored. Amounts keep their original precision; editing re-checks the current setting.
+      db.prepare(
+        `INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo)
+         SELECT lower(hex(randomblob(16))), ?, line_no, account_id, debit, credit, memo FROM journal_lines WHERE entry_id = ?`,
+      ).run(draftId, id);
+      log('journal_entries', draftId, 'create_draft', { copiedFrom: id });
+      return { reversal, draft: loadEntry(draftId) };
+    });
+  }
+
+  // ---------- account maintenance ----------
+  function accountBalance(id: string): bigint {
+    const r = db
+      .prepare(
+        `SELECT CAST(COALESCE(SUM(l.debit) - SUM(l.credit), 0) AS TEXT) AS bal
+         FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' WHERE l.account_id = ?`,
+      )
+      .get(id) as Row;
+    return BigInt(r.bal);
+  }
+  function requireAccount(id: string) {
+    const r = db.prepare(`${ACCOUNT_SQL} WHERE a.id = ?`).get(id) as Row | undefined;
+    if (!r) throw new ApiError(404, 'not_found', 'Account not found');
+    return accountFromRow(r);
+  }
+
+  function updateAccount(id: string, input: unknown) {
+    requirePerm('accounts.write');
+    const before = requireAccount(id);
+    const a = validate(accountUpdateInput, input);
+    const dup = db.prepare('SELECT 1 FROM accounts WHERE code = ? AND id <> ?').get(a.code, id);
+    if (dup) throw new ApiError(409, 'duplicate_code', `Account code ${a.code} already exists`);
+    return tx(() => {
+      db.prepare('UPDATE accounts SET code = ?, name = ? WHERE id = ?').run(a.code, a.name, id);
+      log('accounts', id, 'update', { before: { code: before.code, name: before.name }, after: a });
+      return requireAccount(id);
+    });
+  }
+
+  function setCashFlow(id: string, input: unknown) {
+    requirePerm('accounts.write');
+    const a = requireAccount(id);
+    const value = String((input as { cashFlow?: unknown } | null)?.cashFlow ?? '');
+    const problem = reports.api.cashFlowProblem(id, value);
+    if (problem) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'cashFlow', message: problem }]);
+    return tx(() => {
+      db.prepare('UPDATE accounts SET cash_flow = ? WHERE id = ?').run(value, id);
+      log('accounts', id, 'set_cash_flow', { before: a.cashFlow, after: value });
+      return requireAccount(id);
+    });
+  }
+
+  function setArchived(id: string, archived: boolean) {
+    requirePerm('accounts.write');
+    const a = requireAccount(id);
+    if (a.archived === archived) return a;
+    if (archived && a.isRetainedEarnings)
+      throw new ApiError(409, 'retained_earnings_account', 'This is the retained earnings account. Choose another one in Settings before archiving it.');
+    if (archived && accountBalance(id) !== 0n)
+      throw new ApiError(409, 'nonzero_balance', `Account ${a.code} still has a balance of ${toCanonical(accountBalance(id))}. Clear it before archiving.`);
+    return tx(() => {
+      db.prepare('UPDATE accounts SET archived = ? WHERE id = ?').run(archived ? 1 : 0, id);
+      log('accounts', id, archived ? 'archive' : 'unarchive', {});
+      return requireAccount(id);
+    });
+  }
+
+  function deleteAccount(id: string) {
+    requirePerm('accounts.write');
+    const a = requireAccount(id);
+    if (a.isRetainedEarnings) throw new ApiError(409, 'retained_earnings_account', 'This is the retained earnings account. Choose another one in Settings before deleting it.');
+    if (a.hasHistory) throw new ApiError(409, 'has_history', `Account ${a.code} has transactions. It can be archived but not deleted.`);
+    tx(() => {
+      db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+      log('accounts', id, 'delete', { code: a.code, name: a.name });
+    });
+    return { deleted: true };
+  }
+
+  // ---------- audit trail ----------
+  function listAudit(opts: { recordId?: string; limit?: number } = {}) {
+    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
+    const base = `SELECT c.*, COALESCE(u.name, c.user_id) AS user_name FROM change_log c LEFT JOIN users u ON u.id = c.user_id`;
+    const rows = (opts.recordId
+      ? db.prepare(`${base} WHERE c.record_id = ? ORDER BY c.id DESC LIMIT ?`).all(opts.recordId, limit)
+      : db.prepare(`${base} ORDER BY c.id DESC LIMIT ?`).all(limit)) as Row[];
+    return rows.map((r) => ({
+      id: Number(r.id), at: r.at, user: r.user_name as string, deviceId: r.device_id,
+      table: r.table_name, recordId: r.record_id, action: r.action, detail: JSON.parse(r.detail),
+    }));
+  }
+
+  /** Records an action on the company file itself (backup, restore, password change). Never include secrets. */
+  function logFileEvent(action: string, detail: unknown) {
+    requirePerm('files.manage');
+    log('company_file', '1', action, detail);
+  }
+
+  // ---------- users and sign-in ----------
+  type PublicUser = {
+    id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string;
+    /** Changes whenever the picture does, so screens know when to fetch it again. Null when there is no picture. */
+    avatarVersion: string | null;
+    role: string; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean;
+  };
+  const autoId = () => (db.prepare('SELECT auto_sign_in_user_id AS id FROM company_settings WHERE id = 1').get() as Row | undefined)?.id as string | null | undefined;
+  const publicUser = (r: Row): PublicUser => ({
+    id: r.id, username: r.username, name: r.name, firstName: r.first_name ?? null, lastName: r.last_name ?? null,
+    initials: initialsOf(r.first_name ?? null, r.last_name ?? null, r.username), avatarVersion: r.avatar_sha256 ? String(r.avatar_sha256).slice(0, 16) : null,
+    role: r.role, active: r.active === 1,
+    hasPassword: !!r.password_hash, createdAt: r.created_at ?? null, autoSignIn: r.id === (autoId() ?? null),
+  });
+  const userById = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  const addSeconds = (sec: number) => new Date((opts.clock ? opts.clock() : new Date()).getTime() + sec * 1000).toISOString();
+
+  /** The user who is signed in automatically, if the company allows it. */
+  function autoSignInUser(): PublicUser | null {
+    const id = autoId();
+    const u = id ? userById(id) : undefined;
+    return u && u.active === 1 ? publicUser(u) : null;
+  }
+
+  function userForToken(token: string): PublicUser | null {
+    const r = db
+      .prepare(
+        `SELECT u.*, s.id AS session_id, s.last_seen_at AS seen, s.created_at AS session_created FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ? AND COALESCE(s.last_seen_at, s.created_at) > ? AND u.active = 1`,
+      )
+      .get(sha(token), now(), addSeconds(-IDLE_MINUTES * 60)) as Row | undefined;
+    if (!r) return null;
+    // note use at most once a minute, so reading is not a write every time
+    if (!r.seen || r.seen < addSeconds(-60)) db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(now(), r.session_id);
+    return publicUser(r);
+  }
+
+  // Sign-in guessing is slowed the same way for a name that exists and one that does not, so the answers never say which names are real:
+  // five wrong tries lock that name, each lock longer than the last (a minute, two, four... up to a quarter of an hour), and a
+  // program-wide limit stops guessing across many names at once. While locked, nothing is hashed, so guessing cannot use up the processor.
+  const ghosts = new Map<string, { fails: number; until: number }>();
+  const lockRounds = new Map<string, number>();
+  let recentFails: number[] = [];
+  const GLOBAL_FAILS_PER_MINUTE = 30;
+  const nowMs = () => (opts.clock ? opts.clock() : new Date()).getTime();
+  const lockedError = (secs: number) => new ApiError(429, 'locked', `Too many wrong passwords. Try again in ${Math.max(1, Math.ceil(secs))} seconds.`);
+  const lockLength = (key: string) => Math.min(LOCK_SECONDS * 2 ** (lockRounds.get(key) ?? 0), 900);
+
+  function login(input: unknown) {
+    const { username, password } = validate(loginInput, input);
+    const u = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as Row | undefined;
+    const bad = () => new ApiError(401, 'bad_credentials', 'Wrong username or password');
+    const t = nowMs();
+    recentFails = recentFails.filter((x) => t - x < 60_000);
+    if (recentFails.length >= GLOBAL_FAILS_PER_MINUTE) throw lockedError((recentFails[0] + 60_000 - t) / 1000);
+    const real = !!u && !!u.password_hash && u.active === 1;
+    const key = real ? u!.id : `name:${username}`;
+    // is this name locked?
+    if (real) {
+      if (u!.locked_until && u!.locked_until > now()) throw lockedError((new Date(u!.locked_until).getTime() - new Date(now()).getTime()) / 1000);
+    } else {
+      const g = ghosts.get(key);
+      if (g && g.until > t) throw lockedError((g.until - t) / 1000);
+    }
+    const fail = () => {
+      recentFails.push(t);
+      if (real) {
+        const failed = Number(u!.failed_logins) + 1;
+        if (failed >= MAX_FAILED_LOGINS) {
+          const secs = lockLength(key);
+          lockRounds.set(key, (lockRounds.get(key) ?? 0) + 1);
+          db.prepare('UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ?').run(addSeconds(secs), u!.id);
+          log('users', u!.id, 'login_locked', { afterFailures: failed, seconds: secs }, u!.id);
+        } else {
+          db.prepare('UPDATE users SET failed_logins = ? WHERE id = ?').run(failed, u!.id);
+          log('users', u!.id, 'login_failed', { failures: failed }, u!.id);
+        }
+      } else {
+        const g = ghosts.get(key) ?? { fails: 0, until: 0 };
+        g.fails += 1;
+        if (g.fails >= MAX_FAILED_LOGINS) { g.until = t + lockLength(key) * 1000; g.fails = 0; lockRounds.set(key, (lockRounds.get(key) ?? 0) + 1); }
+        ghosts.set(key, g);
+        if (ghosts.size > 1000) ghosts.delete(ghosts.keys().next().value as string); // an attacker inventing names cannot grow this without end
+      }
+      return bad();
+    };
+    if (!real) {
+      verifyPassword(password, (dummyHash ??= hashPassword('not-a-real-password')));
+      throw fail();
+    }
+    if (!verifyPassword(password, u!.password_hash)) throw fail();
+    lockRounds.delete(key);
+    const token = randomBytes(32).toString('hex');
+    tx(() => {
+      db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR COALESCE(last_seen_at, created_at) <= ?').run(now(), addSeconds(-IDLE_MINUTES * 60));
+      db.prepare('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?').run(u!.id);
+      db.prepare('INSERT INTO sessions(id, user_id, token_hash, created_at, expires_at, last_seen_at) VALUES (?,?,?,?,?,?)')
+        .run(randomUUID(), u!.id, sha(token), now(), addSeconds(SESSION_HOURS * 3600), now());
+      log('users', u!.id, 'login', {}, u!.id);
+    });
+    return { token, user: publicUser(userById(u!.id)!) };
+  }
+
+  function logout(token: string) {
+    const s = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(sha(token)) as Row | undefined;
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(token));
+    if (s) log('users', s.user_id, 'logout', {}, s.user_id);
+    return { signedOut: true };
+  }
+
+  /** The places this person is signed in (the one asking is marked), so a forgotten one can be ended. */
+  function listSessions(token: string | null) {
+    const me = actor();
+    const mine = token ? sha(token) : null;
+    return (db.prepare('SELECT token_hash, created_at, last_seen_at, expires_at FROM sessions WHERE user_id = ? AND expires_at > ? AND COALESCE(last_seen_at, created_at) > ? ORDER BY created_at DESC')
+      .all(me, now(), addSeconds(-IDLE_MINUTES * 60)) as Row[]).map((r) => ({ createdAt: r.created_at as string, lastSeenAt: (r.last_seen_at ?? r.created_at) as string, expiresAt: r.expires_at as string, current: r.token_hash === mine }));
+  }
+  /** Ends every other sign-in of this person ("sign out everywhere else"). */
+  function signOutOthers(token: string | null) {
+    const me = actor();
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND token_hash <> ?').get(me, token ? sha(token) : '') as Row).n;
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(me, token ? sha(token) : '');
+    log('users', me, 'sign_out_others', { ended: Number(n) });
+    return { ended: Number(n) };
+  }
+  /** An owner ends every sign-in of anyone (a lost laptop). */
+  function endSessionsOf(userId: string) {
+    requirePerm('users.manage');
+    if (!userById(userId)) throw new ApiError(404, 'not_found', 'User not found');
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(userId) as Row).n;
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    log('users', userId, 'sessions_ended', { ended: Number(n), by: actor() });
+    return { ended: Number(n) };
+  }
+  /** A refused request is recorded (who, what), so a person probing for what they may do leaves a trace. */
+  function logDenied(userId: string, method: string, path: string) {
+    log('users', userId, 'denied', { method, path: path.slice(0, 200) }, userId);
+  }
+
+  /** Who is signed in, what they may do, and how the company signs people in. */
+  function sessionFor(user: PublicUser | null) {
+    return {
+      user, loginRequired: !user, autoSignInEnabled: !!autoSignInUser(),
+      permissions: user ? ROLE_PERMS[user.role] : [], companyName: getSettings().name,
+    };
+  }
+
+  function listUsers() {
+    requirePerm('users.manage');
+    return (db.prepare('SELECT * FROM users ORDER BY created_at, username').all() as Row[]).map(publicUser);
+  }
+
+  /** A password that contains the person's own username is guessed in the first minute. */
+  function refuseUsernameInPassword(username: string, password: string | undefined | null) {
+    if (password && username.length >= 3 && password.toLowerCase().includes(username.toLowerCase()))
+      throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'password', message: 'The password must not contain the username.' }]);
+  }
+
+  function createUser(input: unknown) {
+    requirePerm('users.manage');
+    const u = validate(createUserInput, input);
+    refuseUsernameInPassword(u.username, u.password);
+    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(u.username))
+      throw new ApiError(409, 'duplicate_username', `The username ${u.username} is already taken`);
+    return tx(() => {
+      const id = randomUUID();
+      const shown = shownName(u.firstName, u.lastName, u.username);
+      db.prepare('INSERT INTO users(id, name, first_name, last_name, username, role, active, password_hash, created_at) VALUES (?,?,?,?,?,?,1,?,?)')
+        .run(id, shown, u.firstName, u.lastName, u.username, u.role, u.password ? hashPassword(u.password) : null, now());
+      log('users', id, 'create', { username: u.username, name: shown, firstName: u.firstName, lastName: u.lastName, role: u.role, passwordSet: !!u.password });
+      return publicUser(userById(id)!);
+    });
+  }
+
+  function updateUser(id: string, input: unknown) {
+    requirePerm('users.manage');
+    const before = userById(id);
+    if (!before) throw new ApiError(404, 'not_found', 'User not found');
+    const patch = validate(updateUserInput, input);
+    const role = patch.role ?? before.role;
+    const active = patch.active ?? before.active === 1;
+    if (before.role === 'owner' && before.active === 1 && (role !== 'owner' || !active)) {
+      const others = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1 AND id <> ?").get(id) as Row;
+      if (Number(others.n) === 0) throw new ApiError(409, 'last_owner', 'There must always be at least one active owner.');
+    }
+    if (!active && id === autoId())
+      throw new ApiError(409, 'auto_sign_in_user', 'This user is signed in automatically. Choose another automatic user or turn automatic sign-in off first.');
+    return tx(() => {
+      db.prepare('UPDATE users SET role = ?, active = ? WHERE id = ?').run(role, active ? 1 : 0, id);
+      if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      if (role !== before.role) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      log('users', id, 'update', { before: { name: before.name, role: before.role, active: before.active === 1 }, after: { name: before.name, role, active } });
+      return publicUser(userById(id)!);
+    });
+  }
+
+  /** Owners can set anyone's password. Everyone else can change only their own, with the current password. */
+  function setPassword(id: string, input: unknown) {
+    const target = userById(id);
+    if (!target) throw new ApiError(404, 'not_found', 'User not found');
+    const { newPassword, currentPassword } = validate(setPasswordInput, input);
+    refuseUsernameInPassword(String(target.username), newPassword);
+    const self = id === actor();
+    const isOwner = (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage');
+    if (!isOwner && !self) throw new ApiError(403, 'forbidden', 'You can only change your own password.');
+    if (self && target.password_hash) {
+      if (!currentPassword || !verifyPassword(currentPassword, target.password_hash))
+        throw new ApiError(401, 'bad_credentials', 'The current password is not right.');
+    }
+    tx(() => {
+      db.prepare('UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?').run(hashPassword(newPassword), id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      log('users', id, 'password_changed', { by: actor() });
+    });
+    return publicUser(userById(id)!);
+  }
+
+  /** Automatic sign-in for the desktop app. Turn it off to require a login. */
+  function setAutoSignIn(userId: string | null) {
+    requirePerm('users.manage');
+    if (userId !== null) {
+      const u = userById(userId);
+      if (!u || u.active !== 1) throw new ApiError(422, 'validation_failed', 'Choose an active user', [{ path: 'userId', message: 'Choose an active user' }]);
+    } else {
+      const me = userById(actor());
+      if (!me?.password_hash)
+        throw new ApiError(409, 'no_password', 'Set a password for your own account before turning off automatic sign-in, or you would be locked out.');
+    }
+    tx(() => {
+      db.prepare('UPDATE company_settings SET auto_sign_in_user_id = ?, updated_at = ? WHERE id = 1').run(userId, now());
+      log('company_settings', '1', 'auto_sign_in', { userId });
+    });
+    return sessionFor(userId ? autoSignInUser() : null);
+  }
+
+  // ---------- journal entries made on behalf of sales documents ----------
+  type SysLine = { accountId: string; debit: bigint; credit: bigint; memo?: string };
+  /** Creates and posts the journal entry behind a document. Only the sales code calls this. */
+  function createSystemEntry(p: { date: string; memo: string; source: string; lines: SysLine[]; reversalOf?: string }): string {
+    const id = randomUUID();
+    db.prepare(
+      `INSERT INTO journal_entries(id, date, memo, status, reversal_of, source, created_by, device_id, created_at)
+       VALUES (?,?,?, 'draft', ?, ?, ?, ?, ?)`,
+    ).run(id, p.date, p.memo.slice(0, 500), p.reversalOf ?? null, p.source, actor(), deviceId, now());
+    const ins = db.prepare('INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo) VALUES (?,?,?,?,?,?,?)');
+    p.lines.filter((l) => l.debit > 0n || l.credit > 0n).forEach((l, i) => ins.run(randomUUID(), id, i + 1, l.accountId, l.debit, l.credit, (l.memo ?? '').slice(0, 200)));
+    postCore(id);
+    return id;
+  }
+  /** A void is the exact mirror of a document's entry, marked as a void so it is never confused with a manual reversal. */
+  function createVoidEntry(origEntryId: string, date: string, memo: string): string {
+    const rows = db.prepare('SELECT account_id, CAST(debit AS TEXT) AS debit, CAST(credit AS TEXT) AS credit, memo FROM journal_lines WHERE entry_id = ? ORDER BY line_no').all(origEntryId) as Row[];
+    return createSystemEntry({
+      date, memo, source: 'void', reversalOf: origEntryId,
+      lines: rows.map((r) => ({ accountId: r.account_id, debit: BigInt(r.credit), credit: BigInt(r.debit), memo: r.memo })),
+    });
+  }
+
+  /** The accounts the sales features depend on. Found by name in older files, created if missing. */
+  function ensureSalesAccounts() {
+    const cur = db.prepare('SELECT receivables_account_id AS ar, deposits_account_id AS dep, bad_debt_account_id AS bad FROM company_settings WHERE id = 1').get() as Row | undefined;
+    if (!cur || (cur.ar && cur.dep && cur.bad)) return;
+    const find = (name: string, type: string) =>
+      (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
+    const make = (name: string, type: 'asset' | 'liability' | 'expense', startCode: number) => {
+      let code = startCode;
+      while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
+      const id = insertAccount({ code: String(code), name, type });
+      log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the sales features' });
+      return id;
+    };
+    tx(() => {
+      const ar = cur.ar ?? find('Accounts Receivable', 'asset') ?? make('Accounts Receivable', 'asset', 1100);
+      const dep = cur.dep ?? find('Customer Deposits', 'liability') ?? make('Customer Deposits', 'liability', 2400);
+      const bad = cur.bad ?? find('Bad Debt Expense', 'expense') ?? make('Bad Debt Expense', 'expense', 6910);
+      db.prepare('UPDATE company_settings SET receivables_account_id = ?, deposits_account_id = ?, bad_debt_account_id = ?, updated_at = ? WHERE id = 1').run(ar, dep, bad, now());
+      log('company_settings', '1', 'set_sales_accounts', { receivables: ar, deposits: dep, badDebt: bad });
+    });
+  }
+
+  /** The accounts payables depend on: found by name in older files, created if missing. */
+  function ensurePayablesAccounts() {
+    const cur = db.prepare('SELECT payables_account_id AS ap, prepayments_account_id AS pre FROM company_settings WHERE id = 1').get() as Row | undefined;
+    if (!cur || (cur.ap && cur.pre)) return;
+    const find = (name: string, type: string) =>
+      (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
+    const make = (name: string, type: 'asset' | 'liability', startCode: number) => {
+      let code = startCode;
+      while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
+      const id = insertAccount({ code: String(code), name, type });
+      log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the payables features' });
+      return id;
+    };
+    tx(() => {
+      const ap = cur.ap ?? find('Accounts Payable', 'liability') ?? make('Accounts Payable', 'liability', 2000);
+      const pre = cur.pre ?? find('Vendor Prepayments', 'asset') ?? make('Vendor Prepayments', 'asset', 1350);
+      db.prepare('UPDATE company_settings SET payables_account_id = ?, prepayments_account_id = ?, updated_at = ? WHERE id = 1').run(ap, pre, now());
+      log('company_settings', '1', 'set_payables_accounts', { payables: ap, prepayments: pre });
+    });
+  }
+
+  const sales = createSales({
+    db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod, isPeriodClosed,
+  });
+
+  const reports = createReports({ db, today, balances, period: reportPeriod, accrualIncome: (i) => incomeStatementAccrual(i) });
+
+  const productivity = createProductivity({
+    db, tx, validate, log, actor, requirePerm, now, today,
+    ops: () => ({
+      previewEntry, createDraft, postEntry: (id: string) => postEntry(id),
+      previewInvoice: sales.api.previewInvoice, createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice,
+      previewBill: payables.api.previewBill, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill,
+    }) as any,
+  });
+
+  const dataio = createDataIo({
+    db, tx, requirePerm, today, now, getSettings: () => getSettings() as any,
+    ops: () => ({
+      createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
+      createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, previewEntry,
+      trialBalance, incomeStatement, balanceSheet, cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary,
+      arAging: sales.api.arAging, apAging: payables.api.apAging,
+    }) as any,
+  });
+
+  const dashboard = createDashboard({
+    db, requirePerm: () => requirePerm('read'), today, balances: (f) => balances(f),
+    incomeStatement: (q) => incomeStatementAccrual(q) as any,
+    arAging: (asOf) => sales.api.arAging(asOf), apAging: (asOf) => payables.api.apAging(asOf),
+    period: (key) => dashboardPeriod(key),
+    recurringDue: () => (productivity.api.listRecurring() as { due: number }[]).reduce((a, t) => a + t.due, 0),
+  });
+
+  const profile = createProfile({
+    db, tx, validate, log, actor, requirePerm: () => requirePerm('read'),
+    canManageUsers: () => (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage'),
+    userDto: (id) => publicUser(userById(id)!),
+  });
+
+  const payables = createPayables({
+    db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod, isPeriodClosed,
+  });
+
+  // ---------- reports ----------
+  type Bal = { id: string; code: string; name: string; type: string; normal: string; archived: boolean; debit: bigint; credit: bigint; balance: bigint };
+
+  /** Posted activity per account, optionally limited by dates. The base of every report. */
+  function balances(f: { from?: string; to?: string; excludeClosing?: boolean; before?: string }): Bal[] {
+    const conds = ["e.status = 'posted'"];
+    const params: string[] = [];
+    if (f.from) { conds.push('e.date >= ?'); params.push(f.from); }
+    if (f.to) { conds.push('e.date <= ?'); params.push(f.to); }
+    if (f.before) { conds.push('e.date < ?'); params.push(f.before); }
+    if (f.excludeClosing) conds.push("e.source <> 'year_end_close'");
+    const rows = db
+      .prepare(
+        `SELECT a.id, a.code, a.name, a.type, a.normal_balance, a.archived,
+                CAST(COALESCE(SUM(l.debit), 0) AS TEXT) AS debit, CAST(COALESCE(SUM(l.credit), 0) AS TEXT) AS credit
+         FROM accounts a
+         LEFT JOIN (SELECT l.* FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id WHERE ${conds.join(' AND ')}) l
+           ON l.account_id = a.id
+         GROUP BY a.id ORDER BY a.code`,
+      )
+      .all(...params) as Row[];
+    return rows.map((r) => {
+      const debit = BigInt(r.debit);
+      const credit = BigInt(r.credit);
+      return {
+        id: r.id, code: r.code, name: r.name, type: r.type, normal: r.normal_balance, archived: r.archived === 1,
+        debit, credit, balance: r.normal_balance === 'debit' ? debit - credit : credit - debit,
+      };
+    });
+  }
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const fiscalYearOf = (date: string) => {
+    const s = getSettings().fiscalYearStartMonth;
+    const y = Number(date.slice(0, 4));
+    return Number(date.slice(5, 7)) >= s ? y : y - 1;
+  };
+  function fyRange(startYear: number) {
+    const s = getSettings().fiscalYearStartMonth;
+    const keys: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const m0 = s - 1 + i;
+      keys.push(`${startYear + Math.floor(m0 / 12)}-${pad2((m0 % 12) + 1)}`);
+    }
+    return { start: `${keys[0]}-01`, end: lastDay(keys[11]), keys, label: s === 1 ? String(startYear) : `${startYear}-${startYear + 1}` };
+  }
+  function parseQuery(input: unknown) {
+    return validate(reportQuery, input ?? {});
+  }
+
+  function trialBalance(input: unknown = {}) {
+    const q = parseQuery(input);
+    const rows = balances({ to: q.asOf, excludeClosing: q.preClosing });
+    let td = 0n;
+    let tc = 0n;
+    const accounts = rows.map((r) => {
+      td += r.debit;
+      tc += r.credit;
+      return {
+        accountId: r.id, code: r.code, name: r.name, type: r.type,
+        debit: toCanonical(r.debit), credit: toCanonical(r.credit), balance: toCanonical(r.balance),
+      };
+    });
+    return { asOf: q.asOf ?? null, preClosing: !!q.preClosing, accounts, totalDebit: toCanonical(td), totalCredit: toCanonical(tc), balanced: td === tc };
+  }
+
+  /** Revenue and expenses over a date range. Year-end closing entries are never included. */
+  /** The dates a period report covers: the query's, or this fiscal year up to today. */
+  function reportPeriod(input: unknown) {
+    const q = parseQuery(input);
+    const t = today();
+    const from = q.from ?? fyRange(fiscalYearOf(t)).start;
+    const to = q.to ?? t;
+    if (from > to) throw new ApiError(422, 'validation_failed', 'The start date is after the end date', [{ path: 'from', message: 'Must not be after the end date' }]);
+    return { from, to };
+  }
+
+  /** The dates behind the dashboard's period choices, by the fiscal year in the settings. */
+  function dashboardPeriod(key: 'this_year' | 'last_year' | 'this_quarter' | 'this_month') {
+    const t = today();
+    const cur = fiscalYearOf(t);
+    if (key === 'last_year') { const r = fyRange(cur - 1); return { from: r.start, to: r.end }; }
+    if (key === 'this_month') return { from: `${t.slice(0, 7)}-01`, to: t };
+    const keys = fyRange(cur).keys;
+    if (key === 'this_quarter') return { from: `${keys[Math.floor(keys.indexOf(t.slice(0, 7)) / 3) * 3]}-01`, to: t };
+    return { from: keys[0] + '-01', to: t };
+  }
+
+  function incomeStatement(input: unknown = {}) {
+    if (parseQuery(input).basis === 'cash') return reports.api.cashIncome(input);
+    return { basis: 'accrual' as const, ...incomeStatementAccrual(input) };
+  }
+
+  function incomeStatementAccrual(input: unknown = {}) {
+    const { from, to } = reportPeriod(input);
+    const rows = balances({ from, to, excludeClosing: true });
+    const pick = (type: string) => rows.filter((r) => r.type === type && r.balance !== 0n);
+    const rev = pick('revenue');
+    const exp = pick('expense');
+    const sum = (xs: Bal[]) => xs.reduce((a, r) => a + r.balance, 0n);
+    const line = (r: Bal) => ({ accountId: r.id, code: r.code, name: r.name, amount: toCanonical(r.balance) });
+    return {
+      from, to, revenue: rev.map(line), expenses: exp.map(line),
+      totalRevenue: toCanonical(sum(rev)), totalExpenses: toCanonical(sum(exp)), netIncome: toCanonical(sum(rev) - sum(exp)),
+    };
+  }
+
+  /** Assets, liabilities and equity as of a date. Earnings not yet closed to equity appear on their own line. */
+  function balanceSheet(input: unknown = {}) {
+    const q = parseQuery(input);
+    const asOf = q.asOf ?? today();
+    const rows = balances({ to: asOf });
+    const pick = (type: string) => rows.filter((r) => r.type === type && r.balance !== 0n);
+    const sum = (xs: Bal[]) => xs.reduce((a, r) => a + r.balance, 0n);
+    const line = (r: Bal) => ({ accountId: r.id, code: r.code, name: r.name, amount: toCanonical(r.balance) });
+    const assets = pick('asset');
+    const liabilities = pick('liability');
+    const equity = pick('equity');
+    const unclosed = rows.filter((r) => r.type === 'revenue').reduce((a, r) => a + r.balance, 0n)
+      - rows.filter((r) => r.type === 'expense').reduce((a, r) => a + r.balance, 0n);
+    const totalEquity = sum(equity) + unclosed;
+    const diff = sum(assets) - (sum(liabilities) + totalEquity);
+    return {
+      asOf, assets: assets.map(line), liabilities: liabilities.map(line), equity: equity.map(line),
+      unclosedEarnings: toCanonical(unclosed),
+      totalAssets: toCanonical(sum(assets)), totalLiabilities: toCanonical(sum(liabilities)),
+      totalEquity: toCanonical(totalEquity), totalLiabilitiesAndEquity: toCanonical(sum(liabilities) + totalEquity),
+      balanced: diff === 0n, difference: toCanonical(diff),
+    };
+  }
+
+  /** Every posted line of an account in a date range, with opening, running and closing balances. */
+  function generalLedger(input: unknown = {}) {
+    const q = parseQuery(input);
+    const t = today();
+    const from = q.from ?? fyRange(fiscalYearOf(t)).start;
+    const to = q.to ?? t;
+    if (from > to) throw new ApiError(422, 'validation_failed', 'The start date is after the end date', [{ path: 'from', message: 'Must not be after the end date' }]);
+    if (q.accountId && !db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(q.accountId))
+      throw new ApiError(404, 'not_found', 'Account not found');
+    const opening = new Map(balances({ before: from }).map((r) => [r.id, r.balance]));
+    const accounts = [];
+    for (const a of balances({}).filter((r) => !q.accountId || r.id === q.accountId)) {
+      const lines = db
+        .prepare(
+          `SELECT e.date, e.number, e.id AS entry_id, e.memo, e.source, l.memo AS line_memo,
+                  CAST(l.debit AS TEXT) AS debit, CAST(l.credit AS TEXT) AS credit
+           FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted'
+           WHERE l.account_id = ? AND e.date >= ? AND e.date <= ? ORDER BY e.date, e.number, l.line_no`,
+        )
+        .all(a.id, from, to) as Row[];
+      const open = opening.get(a.id) ?? 0n;
+      if (!q.accountId && lines.length === 0 && open === 0n) continue;
+      let running = open;
+      let td = 0n;
+      let tc = 0n;
+      const out = lines.map((l) => {
+        const d = BigInt(l.debit);
+        const c = BigInt(l.credit);
+        td += d; tc += c;
+        running += a.normal === 'debit' ? d - c : c - d;
+        return {
+          date: l.date, entryNumber: Number(l.number), entryId: l.entry_id, memo: l.memo, lineMemo: l.line_memo,
+          source: l.source, debit: toCanonical(d), credit: toCanonical(c), balance: toCanonical(running),
+        };
+      });
+      accounts.push({
+        accountId: a.id, code: a.code, name: a.name, type: a.type, normalBalance: a.normal,
+        openingBalance: toCanonical(open), lines: out,
+        totalDebit: toCanonical(td), totalCredit: toCanonical(tc), closingBalance: toCanonical(running),
+      });
+    }
+    return { from, to, accounts };
+  }
+
+  // ---------- fiscal years ----------
+  function ensureRetainedEarnings() {
+    const cur = db.prepare('SELECT retained_earnings_account_id AS id FROM company_settings WHERE id = 1').get() as Row | undefined;
+    if (!cur || cur.id) return;
+    tx(() => {
+      let acc = db.prepare("SELECT id FROM accounts WHERE type = 'equity' AND archived = 0 AND lower(name) = 'retained earnings'").get() as Row | undefined;
+      if (!acc) {
+        let code = 3100;
+        while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
+        const id = insertAccount({ code: String(code), name: 'Retained Earnings', type: 'equity' });
+        log('accounts', id, 'create', { code: String(code), name: 'Retained Earnings', reason: 'default retained earnings account' });
+        acc = { id };
+      }
+      db.prepare('UPDATE company_settings SET retained_earnings_account_id = ?, updated_at = ? WHERE id = 1').run(acc.id, now());
+      log('company_settings', '1', 'set_retained_earnings_account', { accountId: acc.id });
+    });
+  }
+
+  /** Works out what closing a fiscal year would do, and what stands in the way. Changes nothing. */
+  function planYearClose(rawYear: number) {
+    const y = validate(fiscalYearInput, rawYear);
+    const r = fyRange(y);
+    const blockers: { code: string; message: string }[] = [];
+    const fy = db.prepare('SELECT *, CAST(net_income AS TEXT) AS net_income_text FROM fiscal_years WHERE start_year = ?').get(y) as Row | undefined;
+    if (fy) {
+      const ce = fy.closing_entry_id ? (db.prepare('SELECT number FROM journal_entries WHERE id = ?').get(fy.closing_entry_id) as Row) : null;
+      return { startYear: y, label: r.label, start: r.start, end: r.end, closed: true, closedAt: fy.closed_at as string,
+        closingEntryNumber: ce ? Number(ce.number) : null, blockers, lines: [], totalRevenue: '0', totalExpenses: '0', netIncome: toCanonical(BigInt(fy.net_income_text)) };
+    }
+    if (today() <= r.end) blockers.push({ code: 'not_ended', message: `The fiscal year ${r.label} has not ended yet (it ends ${r.end}).` });
+    const first = db.prepare("SELECT MIN(date) AS d FROM journal_entries WHERE status = 'posted'").get() as Row;
+    if (first.d) {
+      for (let k = fiscalYearOf(first.d); k < y; k++) {
+        if (!db.prepare('SELECT 1 FROM fiscal_years WHERE start_year = ?').get(k)) {
+          blockers.push({ code: 'previous_year_open', message: `Close the earlier fiscal year ${fyRange(k).label} first.` });
+          break;
+        }
+      }
+    }
+    const drafts = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'draft' AND date >= ? AND date <= ?").get(r.start, r.end) as Row;
+    if (Number(drafts.n) > 0) blockers.push({ code: 'has_drafts', message: `${drafts.n} draft entr${Number(drafts.n) === 1 ? 'y is' : 'ies are'} dated in this fiscal year. Post or delete them first.` });
+    const openMonths = r.keys.slice(0, 11).filter((k) => !isPeriodClosed(`${k}-01`));
+    if (openMonths.length) blockers.push({ code: 'months_open', message: `Close these months first: ${openMonths.join(', ')}. The last month is closed automatically with the year.` });
+    const re = db.prepare('SELECT a.id, a.type, a.archived FROM company_settings s JOIN accounts a ON a.id = s.retained_earnings_account_id').get() as Row | undefined;
+    if (!re || re.type !== 'equity' || re.archived === 1) blockers.push({ code: 'no_retained_earnings', message: 'Choose a retained earnings account in Settings.' });
+
+    const rows = balances({ from: r.start, to: r.end, excludeClosing: true });
+    const lines: { accountId: string; code: string; name: string; debit: bigint; credit: bigint }[] = [];
+    let rev = 0n;
+    let exp = 0n;
+    for (const a of rows) {
+      if (a.balance === 0n || (a.type !== 'revenue' && a.type !== 'expense')) continue;
+      if (a.type === 'revenue') rev += a.balance; else exp += a.balance;
+      // Revenue has a credit balance, so it is debited to zero. Expenses are credited to zero.
+      const closeWithDebit = (a.type === 'revenue') === (a.balance > 0n);
+      const amt = a.balance < 0n ? -a.balance : a.balance;
+      lines.push({ accountId: a.id, code: a.code, name: a.name, debit: closeWithDebit ? amt : 0n, credit: closeWithDebit ? 0n : amt });
+    }
+    const net = rev - exp;
+    if (net !== 0n && re) {
+      const reAcc = rows.find((a) => a.id === re.id) ?? balances({}).find((a) => a.id === re.id)!;
+      lines.push({ accountId: reAcc.id, code: reAcc.code, name: reAcc.name, debit: net < 0n ? -net : 0n, credit: net > 0n ? net : 0n });
+    }
+    const out = lines.map((l) => ({ accountId: l.accountId, code: l.code, name: l.name, debit: toCanonical(l.debit), credit: toCanonical(l.credit) }));
+    return {
+      startYear: y, label: r.label, start: r.start, end: r.end, closed: false, closedAt: null as string | null, closingEntryNumber: null as number | null,
+      blockers, lines: out, totalRevenue: toCanonical(rev), totalExpenses: toCanonical(exp), netIncome: toCanonical(net),
+      raw: lines, netRaw: net, lastKey: r.keys[11],
+    };
+  }
+
+  function listFiscalYears() {
+    const t = today();
+    const first = db.prepare("SELECT MIN(date) AS d FROM journal_entries WHERE status = 'posted'").get() as Row;
+    const closed = (db.prepare('SELECT start_year FROM fiscal_years').all() as Row[]).map((x) => Number(x.start_year));
+    const cur = fiscalYearOf(t);
+    const lo = Math.min(cur, first.d ? fiscalYearOf(first.d) : cur, ...closed);
+    const out: YearClosePreview[] = [];
+    for (let y = cur; y >= lo; y--) out.push(previewYearClose(y));
+    return out;
+  }
+
+  function previewYearClose(year: number): YearClosePreview {
+    const { raw, netRaw, lastKey, ...p } = planYearClose(year) as any;
+    return p as YearClosePreview;
+  }
+
+  /** Posts the closing entry (revenue and expenses to retained earnings), closes the last month, and locks the year. */
+  function closeFiscalYear(year: number) {
+    requirePerm('periods.manage');
+    const plan = planYearClose(year) as any;
+    if (plan.closed) throw new ApiError(409, 'already_closed', `Fiscal year ${plan.label} is already closed`);
+    if (plan.blockers.length)
+      throw new ApiError(422, 'cannot_close_year', plan.blockers[0].message, plan.blockers.map((b: any) => ({ path: b.code, message: b.message })));
+    tx(() => {
+      const lastKey: string = plan.lastKey;
+      if (isPeriodClosed(`${lastKey}-01`)) {
+        db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), 'Year-end close', lastKey);
+        log('periods', lastKey, 'reopen', { reason: 'Year-end close' });
+      }
+      let closingId: string | null = null;
+      if (plan.raw.length > 0) {
+        closingId = randomUUID();
+        db.prepare(
+          `INSERT INTO journal_entries(id, date, memo, status, source, created_by, device_id, created_at)
+           VALUES (?,?,?, 'draft', 'year_end_close', ?, ?, ?)`,
+        ).run(closingId, plan.end, `Year-end close ${plan.label}`, actor(), deviceId, now());
+        const ins = db.prepare('INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo) VALUES (?,?,?,?,?,?,?)');
+        plan.raw.forEach((l: any, i: number) => ins.run(randomUUID(), closingId, i + 1, l.accountId, l.debit, l.credit, ''));
+        postCore(closingId);
+      }
+      db.prepare(
+        `INSERT INTO periods(key, status, closed_at, closed_by) VALUES (?, 'closed', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET status = 'closed', closed_at = excluded.closed_at, closed_by = excluded.closed_by`,
+      ).run(lastKey, now(), actor());
+      log('periods', lastKey, 'close', { reason: 'Year-end close' });
+      db.prepare('INSERT INTO fiscal_years(start_year, start_date, end_date, closed_at, closed_by, closing_entry_id, net_income) VALUES (?,?,?,?,?,?,?)')
+        .run(plan.startYear, plan.start, plan.end, now(), actor(), closingId, plan.netRaw);
+      log('fiscal_years', String(plan.startYear), 'close', { netIncome: toCanonical(plan.netRaw), closingEntry: closingId });
+    });
+    return previewYearClose(year);
+  }
+
+  /** Undoes a year-end close: reverses the closing entry and reopens the last month. Months 1 to 11 stay closed. */
+  function reopenFiscalYear(year: number, input: unknown) {
+    requirePerm('periods.manage');
+    const y = validate(fiscalYearInput, year);
+    const { reason } = validate(reopenInput, input);
+    const fy = db.prepare('SELECT * FROM fiscal_years WHERE start_year = ?').get(y) as Row | undefined;
+    if (!fy) throw new ApiError(409, 'not_closed', 'That fiscal year is not closed');
+    const later = db.prepare('SELECT start_year FROM fiscal_years WHERE start_year > ? ORDER BY start_year LIMIT 1').get(y) as Row | undefined;
+    if (later) throw new ApiError(409, 'later_year_closed', `A later fiscal year (${fyRange(Number(later.start_year)).label}) is closed. Reopen that one first.`);
+    tx(() => {
+      const lastKey = fyRange(y).keys[11];
+      // The database only lets a closed-year record go while this deliberate unlock row exists, and it is gone again before we finish.
+      db.prepare('INSERT INTO fiscal_year_unlocks(start_year) VALUES (?)').run(y);
+      db.prepare('DELETE FROM fiscal_years WHERE start_year = ?').run(y);
+      db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), reason, lastKey);
+      log('periods', lastKey, 'reopen', { reason });
+      if (fy.closing_entry_id) reverseCore(fy.closing_entry_id as string, fy.end_date as string, { allowClosing: true });
+      db.prepare('DELETE FROM fiscal_year_unlocks WHERE start_year = ?').run(y);
+      log('fiscal_years', String(y), 'reopen', { reason });
+    });
+    return previewYearClose(y);
+  }
+
+  /** The "check my books" health check. Also run after every automated test. */
+  function checkBooks() {
+    const checks: { id: string; name: string; ok: boolean; detail: string }[] = [];
+    const add = (id: string, name: string, ok: boolean, detail: string) => checks.push({ id, name, ok, detail });
+
+    const unbalanced = db
+      .prepare(
+        `SELECT e.number FROM journal_entries e WHERE e.status = 'posted' AND
+           (SELECT COALESCE(SUM(debit),0) FROM journal_lines WHERE entry_id = e.id)
+        <> (SELECT COALESCE(SUM(credit),0) FROM journal_lines WHERE entry_id = e.id)`,
+      )
+      .all() as Row[];
+    add('entries_balanced', 'Every posted entry has debits equal to credits', unbalanced.length === 0,
+      unbalanced.length ? `Unbalanced entries: ${unbalanced.map((r) => r.number).join(', ')}` : 'All posted entries balance');
+
+    const tb = trialBalance();
+    add('trial_balance', 'Trial balance debits equal credits', tb.balanced, `Debits ${tb.totalDebit}, credits ${tb.totalCredit}`);
+
+    const sums: Record<string, bigint> = {};
+    for (const a of tb.accounts) sums[a.type] = (sums[a.type] ?? 0n) + parseAmount(a.balance);
+    const assets = sums.asset ?? 0n;
+    const right = (sums.liability ?? 0n) + (sums.equity ?? 0n) + (sums.revenue ?? 0n) - (sums.expense ?? 0n);
+    add('accounting_equation', 'Assets = liabilities + equity + (revenue - expenses)', assets === right,
+      `Assets ${toCanonical(assets)}, other side ${toCanonical(right)}`);
+
+    const nums = db.prepare("SELECT COUNT(*) AS n, MIN(number) AS lo, MAX(number) AS hi FROM journal_entries WHERE status = 'posted'").get() as Row;
+    const n = Number(nums.n);
+    const contiguous = n === 0 || (Number(nums.lo) === 1 && Number(nums.hi) === n);
+    add('numbering', 'Entry numbers are sequential with no gaps', contiguous, n === 0 ? 'No posted entries yet' : `${n} posted, numbered ${nums.lo} to ${nums.hi}`);
+
+    const badRev = db
+      .prepare(
+        `SELECT e.number FROM journal_entries e LEFT JOIN journal_entries o ON o.id = e.reversal_of
+         WHERE e.reversal_of IS NOT NULL AND (o.status IS NULL OR o.status <> 'posted')`,
+      )
+      .all() as Row[];
+    add('reversals', 'Every reversing entry points to a posted entry', badRev.length === 0, badRev.length ? `Problem entries: ${badRev.map((r) => r.number).join(', ')}` : 'OK');
+
+    const lateInClosed = db
+      .prepare(
+        `SELECT e.number FROM journal_entries e JOIN periods p ON p.key = substr(e.date, 1, 7)
+         WHERE e.status = 'posted' AND p.status = 'closed' AND e.posted_at > p.closed_at`,
+      )
+      .all() as Row[];
+    add('closed_periods', 'Nothing was posted into a period after it was closed', lateInClosed.length === 0,
+      lateInClosed.length ? `Entries posted after close: ${lateInClosed.map((r) => r.number).join(', ')}` : 'Closed periods are intact');
+
+    const unlogged = db
+      .prepare(
+        `SELECT e.number FROM journal_entries e WHERE e.status = 'posted' AND NOT EXISTS (
+           SELECT 1 FROM change_log c WHERE c.table_name = 'journal_entries' AND c.record_id = e.id AND c.action IN ('post', 'reverse'))`,
+      )
+      .all() as Row[];
+    add('audit_trail', 'Every posted entry has an audit trail record', unlogged.length === 0,
+      unlogged.length ? `Entries without a record: ${unlogged.map((r) => r.number).join(', ')}` : 'Audit trail is complete');
+
+    const chain = auditChain();
+    add('audit_chain', 'The audit trail is unbroken: no record was removed, changed or slipped in', chain.problem === null,
+      chain.problem ?? `${chain.rows} chained record${chain.rows === 1 ? '' : 's'}${chain.rows ? `, ending ${chain.head.slice(0, 12)}` : ''}`);
+
+    const badYears: number[] = [];
+    for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
+      const nonZero = balances({ to: fy.end_date as string }).some((r) => (r.type === 'revenue' || r.type === 'expense') && r.balance !== 0n);
+      if (nonZero) badYears.push(Number(fy.start_year));
+    }
+    add('year_end', 'Closed fiscal years have no revenue or expense left open', badYears.length === 0,
+      badYears.length ? `Fiscal years with leftover balances: ${badYears.join(', ')}` : 'Closing entries leave revenue and expenses at zero');
+
+    sales.addChecks(add);
+    payables.addChecks(add);
+    reports.addChecks(add);
+    productivity.addChecks(add);
+    profile.addChecks(add);
+
+    const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Row[]).map((r) => r.name as string));
+    const missing = EXPECTED_TRIGGERS.filter((t) => !present.has(t));
+    const recursive = Number((db.prepare('PRAGMA recursive_triggers').get() as Row).recursive_triggers) === 1;
+    const fkeys = Number((db.prepare('PRAGMA foreign_keys').get() as Row).foreign_keys) === 1;
+    add('safeguards', 'All database safeguards are installed and switched on', missing.length === 0 && recursive && fkeys,
+      missing.length ? `Missing safeguards: ${missing.join(', ')}`
+        : !recursive ? 'The setting that makes delete safeguards fire for replace statements is off'
+        : !fkeys ? 'Foreign key checking is off' : `${EXPECTED_TRIGGERS.length} safeguards present`);
+
+    const owners = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1").get() as Row;
+    const auto = autoId();
+    const autoOk = !auto || !!db.prepare('SELECT 1 FROM users WHERE id = ? AND active = 1').get(auto);
+    const reRow = db.prepare('SELECT a.type, a.archived FROM company_settings s JOIN accounts a ON a.id = s.retained_earnings_account_id').get() as Row | undefined;
+    const reOk = !!reRow && reRow.type === 'equity' && reRow.archived === 0;
+    add('access', 'There is an active owner, and sign-in and retained earnings settings are valid', Number(owners.n) > 0 && autoOk && reOk,
+      Number(owners.n) === 0 ? 'No active owner' : !autoOk ? 'The automatic sign-in user is inactive' : !reOk ? 'The retained earnings account is missing, archived or not equity' : `${owners.n} active owner(s)`);
+
+    const sound: string[] = [];
+    for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
+      const closed = db.prepare("SELECT COUNT(*) AS n FROM periods WHERE status = 'closed' AND key >= substr(?, 1, 7) AND key <= substr(?, 1, 7)").get(fy.start_date, fy.end_date) as Row;
+      if (Number(closed.n) !== 12) sound.push(`${fy.start_year} has ${closed.n} closed months instead of 12`);
+    }
+    const orphans = db.prepare(
+      `SELECT e.number FROM journal_entries e WHERE e.status = 'posted' AND e.source = 'year_end_close' AND e.reversal_of IS NULL
+         AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)
+         AND NOT EXISTS (SELECT 1 FROM fiscal_years f WHERE f.closing_entry_id = e.id)`).all() as Row[];
+    if (orphans.length) sound.push(`closing entries without a fiscal year: ${orphans.map((r) => r.number).join(', ')}`);
+    add('fiscal_years', 'Closed fiscal years are complete and each closing entry belongs to one', sound.length === 0, sound.length ? sound.join('; ') : 'Fiscal years are consistent');
+
+    const drafts = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'draft'").get() as Row;
+    add('drafts', 'Draft entries (not yet in the books)', true, `${drafts.n} draft(s). Drafts are not included in any report`);
+
+    return { ok: checks.every((c) => c.ok), checks };
+  }
+
+  seedIfEmpty();
+  ensureRetainedEarnings();
+  ensureSalesAccounts();
+  ensurePayablesAccounts();
+
+  return {
+    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setArchived, deleteAccount,
+    listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, reverseEntry, reverseAndReenter, checkReversal,
+    listPeriods, closePeriod, reopenPeriod, listAudit,
+    trialBalance, incomeStatement, balanceSheet, generalLedger,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, auditChain, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
+    checkBooks,
+    ...sales.api,
+    ...payables.api,
+    ...productivity.api,
+    ...profile.api,
+    ...dashboard.api,
+    ...dataio.api,
+    cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary, setCashFlow,
+  };
+}
+
+export type Service = ReturnType<typeof createService>;

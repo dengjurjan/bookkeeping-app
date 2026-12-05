@@ -1,0 +1,1142 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatAmount, formatCompact } from '@shared';
+import {
+  api, ApiFailure, getToken, setToken, SHOW_DEV_PANEL,
+  type Account, type AuditRow, type BalanceSheet, type BookCheck, type CompanyInfo, type DevLog, type Entry, type GeneralLedger, type IncomeStatement, type Issue,
+  type PeriodsResult, type PublicUser, type Preview, type ReversalCheck, type SessionInfo, type Settings, type TrialBalance, type YearClose,
+} from './api.ts';
+import { CanContext, Login, Users, useCan } from './Auth.tsx';
+import { Avatar } from './Avatar.tsx';
+import { Dashboard } from './Dashboard.tsx';
+import { Notify, toast } from './Toast.tsx';
+import { ProfileScreen } from './Profile.tsx';
+import { ChooseCompany, CompanyScreen } from './Company.tsx';
+import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
+import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
+import { HealthScreen, useHealth } from './Health.tsx';
+import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
+import { useAccessibilityFixes } from './Accessibility.tsx';
+import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
+import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
+
+type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'company' | 'settings' | 'profile';
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+type Boot =
+  | { phase: 'loading' }
+  | { phase: 'company' }
+  | { phase: 'login'; company: string; autoUserName?: string }
+  | { phase: 'ready'; session: SessionInfo }
+  | { phase: 'error'; message: string };
+
+/** Decides what to show first: choose a company, sign in, or the app itself. */
+export function App() {
+  const [boot, setBoot] = useState<Boot>({ phase: 'loading' });
+  const [epoch, setEpoch] = useState(0);
+  const forceLogin = useRef(false);
+
+  const start = useCallback(async (retry = true): Promise<void> => {
+    try {
+      const c = await api<CompanyInfo>('GET', '/api/company');
+      if (!c.open) { setBoot({ phase: 'company' }); return; }
+      const s = await api<SessionInfo>('GET', '/api/session');
+      if (s.loginRequired || forceLogin.current) setBoot({ phase: 'login', company: s.companyName, autoUserName: s.autoSignInEnabled ? s.user?.name : undefined });
+      else { setBoot({ phase: 'ready', session: s }); setEpoch((e) => e + 1); }
+    } catch (e) {
+      if (retry && e instanceof ApiFailure && e.code === 'session_expired') return start(false);
+      setBoot({ phase: 'error', message: e instanceof Error ? e.message : 'Unknown error' });
+    }
+  }, []);
+
+  useEffect(() => {
+    void start();
+    const again = () => { void start(); };
+    window.addEventListener('books:auth', again);
+    window.addEventListener('books:company', again);
+    return () => { window.removeEventListener('books:auth', again); window.removeEventListener('books:company', again); };
+  }, [start]);
+
+  if (boot.phase === 'loading') return <main className="muted">Loading…</main>;
+  if (boot.phase === 'error') return <main><div className="banner err">{boot.message}</div><button className="btn" onClick={() => { void start(); }}>Try again</button></main>;
+  if (boot.phase === 'company') return <ChooseCompany onOpened={() => { forceLogin.current = false; setToken(null); void start(); }} />;
+  if (boot.phase === 'login')
+    return <Login companyName={boot.company} autoUserName={boot.autoUserName} onDone={() => { forceLogin.current = false; void start(); }}
+      onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} onChangeCompany={() => setBoot({ phase: 'company' })} />;
+  return (
+    <Main key={epoch} session={boot.session}
+      onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
+      onSignedOut={() => { setToken(null); void start(); }}
+      onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} />
+  );
+}
+
+function CompanyTab({ onSwitched }: { onSwitched: () => void }) {
+  const [info, setInfo] = useState<CompanyInfo | null>(null);
+  useEffect(() => { api<CompanyInfo>('GET', '/api/company').then(setInfo).catch(() => {}); }, []);
+  if (!info || !info.open) return <span className="muted">Loading…</span>;
+  return <CompanyScreen info={info} onSwitched={onSwitched} />;
+}
+
+/** The small picture in front of each top-level menu entry. */
+const NAV_ICONS: Record<string, React.ReactNode> = {
+  Dashboard: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
+  Sales: <><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" /><path d="M9 8h6M9 12h6" /></>,
+  Purchases: <><path d="M3 4h2.2l2.3 11h10.2l2-8H6.3" /><circle cx="9.5" cy="19.5" r="1.2" /><circle cx="16.5" cy="19.5" r="1.2" /></>,
+  Accounting: <><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z" /><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3" /><path d="M9 8h6" /></>,
+  Reports: <><path d="M4 20V11M10 20V4M16 20v-6M22 20H2" /></>,
+  Administration: <><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" /><circle cx="15" cy="6" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="18" r="2" /></>,
+};
+function NavIcon({ name }: { name: string }) {
+  return <svg className="navicon" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{NAV_ICONS[name]}</svg>;
+}
+
+function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: SessionInfo; onSwitchUser: () => void; onSignedOut: () => void; onReboot: () => void }) {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [tab, setTab] = useState<Tab>('dashboard'); // you land on the dashboard when you sign in
+  const [params, setParams] = useState<any>(null);
+  const go = useCallback((t: string, p?: unknown) => { setTab(t as Tab); setParams(p ?? null); }, []);
+  const [devOpen, setDevOpen] = useState(false); // collapsed until someone opens it
+  // The menu can be hidden to give the page the whole width. The choice is a convenience of this device, so it lives in the browser.
+  const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem('menuOpen') !== 'no'; } catch { return true; } });
+  const setMenu = (open: boolean) => { setMenuOpen(open); try { localStorage.setItem('menuOpen', open ? 'yes' : 'no'); } catch { /* the choice just is not remembered */ } };
+  const toggleMenu = () => { setPeek(false); setMenu(!menuOpen); };
+  // While the menu is folded to icons, pointing at it (or tabbing into it) opens it over the page for as long as it is needed; choosing a page folds it back.
+  const [peek, setPeekNow] = useState(false);
+  const peekTimer = useRef<number | undefined>(undefined);
+  const setPeek = (on: boolean, delay = 0) => { window.clearTimeout(peekTimer.current); if (delay) peekTimer.current = window.setTimeout(() => setPeekNow(on), delay); else setPeekNow(on); };
+  const expanded = menuOpen || peek;
+  const [recurringDue, setRecurringDue] = useState(0);
+  // Only one menu group is open at a time. By default it is the group of the page you are on;
+  // clicking another group's title shows that one instead. Going to a page resets to its group.
+  const [pickedGroup, setPickedGroup] = useState<string | undefined>(undefined);
+  useEffect(() => { setPickedGroup(undefined); }, [tab]);
+  const health = useHealth();
+  useAccessibilityFixes();
+  const [fatal, setFatal] = useState<string | null>(null);
+  const can = useCallback((p: string) => session.permissions.includes(p), [session]);
+  // your own profile can change while you are using the app (name, picture), so the menu follows it
+  const [meNow, setMeNow] = useState<PublicUser | null>(null);
+  const me = meNow ?? session.user!;
+
+  const reload = useCallback(async () => {
+    try {
+      const [s, a] = await Promise.all([api<Settings>('GET', '/api/settings'), api<Account[]>('GET', '/api/accounts')]);
+      setSettings(s);
+      setAccounts(a);
+      setFatal(null);
+    } catch (e) {
+      setFatal(e instanceof Error ? e.message : 'Unknown error');
+    }
+  }, []);
+  useEffect(() => { void reload(); }, [reload]);
+  // Nothing runs by itself, so say when recurring items are waiting. Checked now, when the window is used again, and after Recurring changes.
+  const checkDue = useCallback(() => { api<{ due: number }[]>('GET', '/api/recurring').then((t) => setRecurringDue(t.reduce((a, x) => a + x.due, 0))).catch(() => {}); }, []);
+  useEffect(() => { checkDue(); window.addEventListener('focus', checkDue); return () => window.removeEventListener('focus', checkDue); }, [checkDue]);
+  useEffect(() => { checkDue(); }, [tab, checkDue]);
+
+  // Branding comes from settings, not from code.
+  useEffect(() => {
+    if (!settings) return;
+    document.documentElement.style.setProperty('--accent', settings.accentColor);
+    document.title = settings.productName;
+  }, [settings]);
+
+  if (fatal) return <main><div className="banner err">{fatal}</div><button className="btn" onClick={reload}>Try again</button></main>;
+  if (!settings) return <main className="muted">Loading…</main>;
+
+  const fmt = (v: string) => formatAmount(v, settings.amountDecimals, settings.numberFormat);
+  const compact = (v: string) => formatCompact(v, settings.numberFormat); // dashboard headline figures: 1.2K, 12.5M …
+  /** Headline figures: short form with the currency symbol in front ("$1.2K", "-$300"); the code itself when the browser knows no symbol. */
+  const symbol = (() => { try { return new Intl.NumberFormat('en', { style: 'currency', currency: settings.currency, currencyDisplay: 'narrowSymbol' }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? settings.currency; } catch { return settings.currency; } })();
+  const headline = (v: string) => { const n = compact(v); return n.startsWith('-') ? `-${symbol}${n.slice(1)}` : `${symbol}${n}`; };
+  const label: Record<string, string> = {
+    recurring: recurringDue > 0 ? `Recurring (${recurringDue})` : 'Recurring',
+    health: health && !health.ok ? 'Health ⚠' : 'Health',
+  };
+  // [page, label, params]: every report is its own menu item and opens the Reports page on that report
+  type NavItem = [Tab, string, { report: ReportTab }?];
+  const groups: { title: string; items: NavItem[] }[] = [
+    { title: 'Dashboard', items: [['dashboard', 'Dashboard']] },
+    { title: 'Sales', items: [['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']] },
+    { title: 'Purchases', items: [['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']] },
+    { title: 'Accounting', items: [['journal', 'Journal'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']] },
+    { title: 'Reports', items: [['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])] },
+    { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
+  ];
+
+  const isCurrent = ([t, , p]: NavItem) => t === tab && (!p || (params?.report ?? 'home') === p.report);
+  // Where you are, as a trail: the menu group, then the page. Plain page names, without the counts and warnings the menu adds.
+  const plain: Record<string, string> = { recurring: 'Recurring', health: 'Health' };
+  const crumbTrail: string[] = (() => {
+    if (tab === 'profile') return ['My profile'];
+    const g = groups.find((x) => x.items.some(isCurrent));
+    const it = g?.items.find(isCurrent);
+    if (!g || !it) return [];
+    const name = plain[it[0]] ?? it[1];
+    return g.items.length === 1 ? [name] : [g.title, name];
+  })();
+
+  return (
+    <CanContext.Provider value={can}>
+      <div className={'app' + (devOpen ? ' dev-open' : '') + (menuOpen ? '' : ' menu-closed') + (!menuOpen && peek ? ' peek' : '')}>
+        <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to the page</a>
+        <nav id="mainmenu" aria-label="Main"
+          onMouseEnter={() => { if (!menuOpen) setPeek(true, 120); }} onMouseLeave={() => setPeek(false, 180)}
+          onFocus={() => { if (!menuOpen) setPeek(true); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPeek(false); }}
+          onClick={(e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.classList.contains('navtitle')) { setPeek(false); (document.activeElement as HTMLElement | null)?.blur(); } }}>
+          <div className="company">{settings.name} · {settings.currency}</div>
+          {groups.map((g) => {
+            if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
+              const here = g.items.some(isCurrent);
+              return <div key={g.title} className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div>;
+            }
+            if (g.items.length === 1) { const [t, text, p] = g.items[0]; return <button key={g.title} title={g.title} className={'navtop' + (isCurrent(g.items[0]) ? ' on' : '')} aria-current={isCurrent(g.items[0]) ? 'page' : undefined} onClick={() => go(t, p)}><NavIcon name={g.title} /><span>{text}</span></button>; }
+            const hasCurrent = g.items.some(isCurrent);
+            const currentGroup = groups.find((x) => x.items.some(isCurrent))?.title;
+            const open = (pickedGroup ?? currentGroup) === g.title;
+            return (
+              <div key={g.title} className={'navgroup' + (g.title === 'Administration' ? ' bottom' : '')}>
+                <button className={'navtitle' + (hasCurrent ? ' has-current' : '')} aria-expanded={open && expanded} title={g.title}
+                  onClick={() => { if (!expanded) { setMenu(true); setPickedGroup(g.title); } else if (!open) setPickedGroup(g.title); else if (!hasCurrent) setPickedGroup(''); }}>
+                  <span className="navlabel"><NavIcon name={g.title} /><span>{g.title}</span></span><svg className={'chev' + (open ? ' open' : '')} aria-hidden="true" viewBox="0 0 12 12" width="14" height="14"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                {open && expanded && <div role="group" aria-label={g.title} className="navitems">
+                  {g.items.map((it) => <button key={it[0] + (it[2]?.report ?? '')} className={isCurrent(it) ? 'on' : ''} aria-current={isCurrent(it) ? 'page' : undefined} onClick={() => go(it[0], it[2])}>{it[1]}</button>)}
+                </div>}
+              </div>
+            );
+          })}
+          <div className="who">
+            <button className={'whoname' + (tab === 'profile' ? ' on' : '')} title={`${me.name} · ${me.role}. Open my profile`} aria-label={`${me.name}, ${me.role}. Open my profile`} aria-current={tab === 'profile' ? 'page' : undefined} onClick={() => go('profile')}>
+              <Avatar user={me} size={28} /><span className="whotext">{me.firstName ?? me.username}</span>
+            </button>
+            <button className="whoswitch" title="Switch user" aria-label={`Signed in as ${me.name}. Switch user`}
+              onClick={async () => { if (getToken()) { try { await api('POST', '/api/session/logout', {}); } catch { /* the token is dropped locally either way */ } } onSwitchUser(); }}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6" /><path d="M10 5 13 8l-3 3" /><path d="M13 8H6.5" /></svg>
+            </button>
+          </div>
+        </nav>
+        <main id="main" tabIndex={-1}>
+          <div className="crumbs">
+            <button className="menutoggle" onClick={toggleMenu} aria-expanded={menuOpen} aria-controls="mainmenu" title={menuOpen ? 'Collapse menu' : 'Expand menu'} aria-label={menuOpen ? 'Collapse menu' : 'Expand menu'}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
+            </button>
+            <div role="navigation" aria-label="You are here">
+              <ol>{crumbTrail.map((c, i) => <li key={i} aria-current={i === crumbTrail.length - 1 ? 'page' : undefined}>{c}</li>)}</ol>
+            </div>
+          </div>
+          {tab === 'dashboard' && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
+          {tab === 'customers' && <Customers key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} />}
+          {tab === 'invoices' && <Documents key={'i' + JSON.stringify(params)} kind="invoice" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'payments' && <Payments key={'p' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'creditmemos' && <Documents key={'c' + JSON.stringify(params)} kind="credit_memo" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'vendors' && <Vendors key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} />}
+          {tab === 'bills' && <PurchaseDocuments key={'b' + JSON.stringify(params)} kind="bill" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'billpayments' && <BillPayments key={'bp' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'vendorcredits' && <PurchaseDocuments key={'vc' + JSON.stringify(params)} kind="vendor_credit" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {health && !health.ok && tab !== 'health' && (
+            <div className="banner err" role="alert" style={{ marginBottom: 14 }}>
+              “Check my books” found {health.failing.length} problem{health.failing.length === 1 ? '' : 's'}: {health.failing.slice(0, 3).join('; ')}{health.failing.length > 3 ? '…' : ''}. <button className="btn" onClick={() => go('health')}>See what to do</button>
+            </div>
+          )}
+          {tab === 'health' && <HealthScreen go={go} />}
+          {tab === 'recurring' && <Recurring accounts={accounts} go={go} />}
+          {tab === 'data' && <DataScreen fmt={fmt} />}
+          {tab === 'journal' && <Journal accounts={accounts} settings={settings} fmt={fmt} />}
+          {tab === 'accounts' && <Accounts accounts={accounts} onChanged={reload} />}
+          {tab === 'periods' && <Periods fmt={fmt} />}
+          {tab === 'reports' && <Reports key={params?.report ?? 'home'} report={(params?.report ?? 'home') as ReportTab} fmt={fmt} accounts={accounts} go={go} />}
+          {tab === 'admin' && <AdminHome go={go} healthBad={!!health && !health.ok} />}
+          {tab === 'audit' && <Audit />}
+          {tab === 'users' && <Users me={me} onChanged={() => { void reload(); }} onProfile={(u) => { if (u.id === me.id) setMeNow(u); }} />}
+          {tab === 'profile' && <ProfileScreen me={me} onChanged={setMeNow} />}
+          {tab === 'company' && <CompanyTab onSwitched={onReboot} />}
+          {tab === 'settings' && <SettingsScreen settings={settings} accounts={accounts} onSaved={(s) => setSettings(s)} />}
+        </main>
+        {SHOW_DEV_PANEL && <button className="btn devtoggle" onClick={() => setDevOpen(!devOpen)}>{devOpen ? 'Hide' : 'Show'} developer panel</button>}
+        {SHOW_DEV_PANEL && devOpen && <DevPanel />}
+      </div>
+    </CanContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------- Journal
+
+function Journal({ accounts, settings, fmt }: { accounts: Account[]; settings: Settings; fmt: (v: string) => string }) {
+  const can = useCan();
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [open, setOpen] = useState<string | 'new' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try { setEntries(await api<Entry[]>('GET', '/api/entries')); setError(null); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Failed to load'); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  if (open) {
+    const existing = open === 'new' ? undefined : entries.find((e) => e.id === open);
+    return <EntryEditor key={open} accounts={accounts} settings={settings} fmt={fmt} entry={existing}
+      onClose={() => { setOpen(null); void load(); }}
+      onOpen={async (id) => { await load(); setOpen(id); }} />;
+  }
+
+  return (
+    <>
+      <div className="row"><h1>Journal</h1><span className="spacer" /><button className="btn primary" disabled={!can('entries.write')} title={can('entries.write') ? '' : 'Your role cannot enter transactions'} onClick={() => setOpen('new')}>New entry</button></div>
+      <p className="sub">Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.</p>
+      <Notify kind="err" message={error} />
+      <div className="card">
+        {entries.length === 0 ? <span className="muted">No entries yet. Create your first one.</span> : (
+          <table>
+            <thead><tr><th>No.</th><th>Date</th><th>Memo</th><th>Status</th><th className="num">Amount</th></tr></thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.id} className="click" onClick={() => setOpen(e.id)}>
+                  <td>{e.number ?? '—'}</td><td>{e.date}</td><td>{e.memo || <span className="muted">(no memo)</span>}</td>
+                  <td>
+                    <span className={'chip ' + e.status}>{e.status}</span>{' '}
+                    {e.reversalOf && <span className="chip rev">reversal</span>}
+                    {e.reversedBy !== null && <span className="chip rev">reversed by {e.reversedBy}</span>}
+                  </td>
+                  <td className="num">{fmt(e.totalDebit)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  );
+}
+
+type DraftLine = { accountId: string; debit: string; credit: string; memo: string };
+const blankLine = (): DraftLine => ({ accountId: '', debit: '', credit: '', memo: '' });
+
+function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
+  accounts: Account[]; settings: Settings; fmt: (v: string) => string; entry?: Entry; onClose: () => void; onOpen: (id: string) => void;
+}) {
+  // Accounts that only sales and purchase documents may touch; the engine refuses manual entries to them, so do not offer them.
+  const controlIds = new Set([settings.receivablesAccountId, settings.depositsAccountId, settings.payablesAccountId, settings.prepaymentsAccountId]);
+  const canWrite = useCan()('entries.write');
+  const posted = entry?.status === 'posted';
+  const locked = posted || !canWrite;
+  const [date, setDate] = useState(entry?.date ?? todayIso());
+  const [memo, setMemo] = useState(entry?.memo ?? '');
+  const [lines, setLines] = useState<DraftLine[]>(
+    entry ? entry.lines.map((l) => ({ accountId: l.accountId, debit: l.debit === '0' ? '' : l.debit, credit: l.credit === '0' ? '' : l.credit, memo: l.memo })) : [blankLine(), blankLine()],
+  );
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [reverseDate, setReverseDate] = useState(todayIso());
+  const [reversal, setReversal] = useState<ReversalCheck | null>(null);
+
+  const body = useMemo(() => ({
+    date, memo,
+    lines: lines.map((l) => ({ accountId: l.accountId, debit: l.debit.trim() || '0', credit: l.credit.trim() || '0', memo: l.memo })),
+  }), [date, memo, lines]);
+
+  // Old save errors no longer apply once the user edits anything.
+  useEffect(() => { setIssues([]); setError(null); }, [body]);
+
+  // Live totals come from the engine. The UI does no accounting math.
+  useEffect(() => {
+    if (locked) return;
+    const t = setTimeout(() => { api<Preview>('POST', '/api/entries/preview', body).then(setPreview).catch(() => setPreview(null)); }, 250);
+    return () => clearTimeout(t);
+  }, [body, locked]);
+
+  const setLine = (i: number, patch: Partial<DraftLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const issueFor = (path: string) => issues.find((x) => x.path === path)?.message;
+
+  // The buttons mirror what the engine will accept, using the engine's own answers (never rules copied into the screen).
+  const canSave = !!preview?.valid;
+  const postBlock = !preview ? 'Checking the entry…' : !preview.valid ? 'Complete every line first' : !preview.balanced ? 'Debits and credits must be equal' : preview.periodClosed ? 'This date is in a closed period' : null;
+  useEffect(() => {
+    if (!posted || !canWrite || !entry) { setReversal(null); return; }
+    const t = setTimeout(() => { api<ReversalCheck>('POST', `/api/entries/${entry.id}/reverse-check`, { date: reverseDate }).then(setReversal).catch(() => setReversal(null)); }, 150);
+    return () => clearTimeout(t);
+  }, [posted, canWrite, entry?.id, reverseDate]);
+  const cannotReverse = !reversal || !reversal.ok;
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true); setError(null); setIssues([]);
+    try { await action(); return true; }
+    catch (e) {
+      if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error');
+      return false;
+    } finally { setBusy(false); }
+  }
+
+  const save = async (andPost: boolean) => {
+    const ok = await run(async () => {
+      const saved = entry
+        ? await api<Entry>('PUT', `/api/entries/${entry.id}`, body)
+        : await api<Entry>('POST', '/api/entries', body);
+      if (andPost) await api<Entry>('POST', `/api/entries/${saved.id}/post`);
+    });
+    if (ok) onClose();
+  };
+  const del = async () => { if (entry && confirm('Delete this draft?') && await run(() => api('DELETE', `/api/entries/${entry.id}`))) onClose(); };
+  const reverse = async () => {
+    if (entry && confirm(`Reverse entry ${entry.number} on ${reverseDate}? A new posted entry with debits and credits swapped will be added.`)
+      && await run(() => api('POST', `/api/entries/${entry.id}/reverse`, { date: reverseDate }))) onClose();
+  };
+  const reverseAndReenter = async () => {
+    if (!entry) return;
+    if (!confirm(`Reverse entry ${entry.number} on ${reverseDate} and open a copy to correct?`)) return;
+    let draftId = '';
+    const ok = await run(async () => { draftId = (await api<{ draft: Entry }>('POST', `/api/entries/${entry.id}/reverse-and-reenter`, { date: reverseDate })).draft.id; });
+    if (ok) onOpen(draftId);
+  };
+
+  /** Cells pasted from a spreadsheet: account (code or name), debit, credit, line memo. */
+  const pasteLines = (row: number, col: number, data: string[][]) => setLines((ls) => {
+    const out = [...ls];
+    data.forEach((cells, r) => {
+      const at = row + r;
+      while (out.length <= at) out.push(blankLine());
+      const l = { ...out[at] };
+      cells.forEach((raw, k) => {
+        const v = raw.trim();
+        const c = col + k;
+        if (c === 0) {
+          const a = accounts.find((x) => !x.archived && !controlIds.has(x.id) && (x.code === v || x.name.toLowerCase() === v.toLowerCase() || `${x.code} · ${x.name}`.toLowerCase() === v.toLowerCase()));
+          if (a) l.accountId = a.id;
+        } else if (c === 1) { l.debit = pastedNumber(v); if (l.debit) l.credit = ''; }
+        else if (c === 2) { l.credit = pastedNumber(v); if (l.credit) l.debit = ''; }
+        else if (c === 3) l.memo = v.slice(0, 200);
+      });
+      out[at] = l;
+    });
+    return out;
+  });
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !locked && !postBlock) { e.preventDefault(); void save(true); }
+  };
+
+  return (
+    <div onKeyDown={onKey}>
+      <div className="row">
+        <h1>{entry ? (posted ? `Entry ${entry.number}` : 'Edit draft') : 'New journal entry'}</h1>
+        {entry && <span className={'chip ' + entry.status}>{entry.status}</span>}
+        {entry?.reversalOf && <span className="chip rev">reversal</span>}
+        <span className="spacer" /><button className="btn" onClick={onClose}>Back</button>
+      </div>
+      <p className="sub">{posted ? 'This entry is posted and locked.' : !canWrite ? 'You can look at this entry but your role cannot change it.' : 'Ctrl or Cmd + Enter saves and posts. Totals below are calculated by the engine.'}</p>
+      <Notify kind="err" message={error} />
+      {!locked && preview?.periodClosed && <div className="banner warn">This date is in a closed period. You can save a draft, but it cannot be posted until the period is reopened or the date is changed.</div>}
+      <div className="card">
+        <div className="grid2">
+          <div><label className="f">Date</label>
+            <input type="date" value={date} disabled={locked} onChange={(e) => setDate(e.target.value)} className={issueFor('date') ? 'bad' : ''} />
+            {issueFor('date') && <div className="fielderr">{issueFor('date')}</div>}</div>
+          <div><label className="f">Memo</label>
+            <input style={{ width: '100%' }} value={memo} maxLength={500} disabled={locked} onChange={(e) => setMemo(e.target.value)} /></div>
+        </div>
+      </div>
+      <div className="card">
+        <table>
+          <thead><tr><th style={{ width: '34%' }}>Account</th><th className="num">Debit</th><th className="num">Credit</th><th style={{ minWidth: 160 }}>Line memo</th><th /></tr></thead>
+          <tbody onKeyDown={(e) => { if (!locked) gridEnter(e, () => setLines((ls) => [...ls, blankLine()])); }} onPaste={(e) => { if (!locked) gridPaste(e, pasteLines); }}>
+            {lines.map((l, i) => (
+              <tr key={i}>
+                <td>
+                  <select value={l.accountId} disabled={locked} style={{ width: '100%' }} className={issueFor(`lines.${i}.accountId`) ? 'bad' : ''} onChange={(e) => setLine(i, { accountId: e.target.value })}>
+                    <option value="">Choose account…</option>
+                    {accounts.filter((a) => (!a.archived || a.id === l.accountId) && (!controlIds.has(a.id) || a.id === l.accountId)).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
+                  </select>
+                </td>
+                <td className="num"><input className={'amt' + (issueFor(`lines.${i}.debit`) ? ' bad' : '')} inputMode="decimal" value={l.debit} disabled={locked}
+                  onChange={(e) => setLine(i, { debit: e.target.value, credit: e.target.value ? '' : l.credit })} />
+                  {issueFor(`lines.${i}.debit`) && <div className="fielderr">{issueFor(`lines.${i}.debit`)}</div>}</td>
+                <td className="num"><input className={'amt' + (issueFor(`lines.${i}.credit`) ? ' bad' : '')} inputMode="decimal" value={l.credit} disabled={locked}
+                  onChange={(e) => setLine(i, { credit: e.target.value, debit: e.target.value ? '' : l.debit })} />
+                  {issueFor(`lines.${i}.credit`) && <div className="fielderr">{issueFor(`lines.${i}.credit`)}</div>}</td>
+                <td><input style={{ width: '100%' }} value={l.memo} maxLength={200} disabled={locked} onChange={(e) => setLine(i, { memo: e.target.value })} /></td>
+                <td>{!locked && lines.length > 2 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!locked && <div style={{ paddingTop: 10 }}><button className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>Add line</button></div>}
+        <div className="totals">
+          {locked && entry ? (<><span>Debits<b>{fmt(entry.totalDebit)}</b></span><span>Credits<b>{fmt(entry.totalCredit)}</b></span></>) :
+            preview?.valid ? (<>
+              <span>Debits<b>{fmt(preview.totalDebit!)}</b></span><span>Credits<b>{fmt(preview.totalCredit!)}</b></span>
+              <span style={{ color: preview.balanced ? 'var(--ok)' : 'var(--bad)' }}>{preview.balanced ? 'Balanced' : `Out of balance by ${fmt(preview.difference!.replace('-', ''))}`}</span>
+            </>) : <span className="muted">Fill in the lines to see totals{preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}</span>}
+        </div>
+      </div>
+      <div className="row">
+        {!locked && <>
+          <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
+          <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
+          {postBlock && <span className="muted">{postBlock}</span>}
+          {entry && <button className="btn danger" disabled={busy} onClick={del}>Delete draft</button>}
+        </>}
+        <span className="spacer" /><span className="muted">{settings.amountDecimals} decimal places · {settings.currency}</span>
+      </div>
+      {posted && canWrite && entry && !entry.reversalOf && entry.reversedBy === null && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <b>Correct this entry</b>
+          <p className="muted" style={{ margin: '4px 0 10px' }}>Posted entries are never edited. A reversing entry cancels this one, and you can enter the corrected version. Pick a date in an open period.</p>
+          <div className="row">
+            <input type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />
+            <button className="btn primary" disabled={busy || cannotReverse} onClick={reverseAndReenter}>Reverse and re-enter</button>
+            <button className="btn danger" disabled={busy || cannotReverse} onClick={reverse}>Reverse only</button>
+          </div>
+          {reversal && !reversal.ok && <div className="fielderr" style={{ marginTop: 8 }}>{reversal.message}</div>}
+        </div>
+      )}
+      {posted && entry?.reversedBy !== null && entry?.reversedBy !== undefined && <div className="banner warn" style={{ marginTop: 16 }}>This entry was reversed by entry {entry.reversedBy}.</div>}
+      {entry && <Attachments kind="journal_entry" id={entry.id} perm="entries.write" />}
+      {entry && <EntryHistory id={entry.id} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Accounts
+
+function Accounts({ accounts, onChanged }: { accounts: Account[]; onChanged: () => void }) {
+  const w = useCan()('accounts.write');
+  const [form, setForm] = useState({ code: '', name: '', type: 'expense' });
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [editing, setEditing] = useState<{ id: string; code: string; name: string } | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
+  const add = async () => {
+    setError(null); setIssues([]);
+    try { await api('POST', '/api/accounts', form); setForm({ ...form, code: '', name: '' }); onChanged(); } catch (e) { fail(e); }
+  };
+  const act = async (fn: () => Promise<unknown>) => { setError(null); setIssues([]); try { await fn(); setEditing(null); onChanged(); } catch (e) { fail(e); } };
+  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  const shown = accounts.filter((a) => showArchived || !a.archived);
+  return (
+    <>
+      <div className="row"><h1>Accounts</h1><span className="spacer" />
+        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
+      <p className="sub">Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.</p>
+      <Notify kind="err" message={error} />
+      <div className="card">
+        <table>
+          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th /></tr></thead>
+          <tbody>{shown.map((a) => (
+            <tr key={a.id}>
+              {editing?.id === a.id ? (<>
+                <td><input style={{ width: 90 }} value={editing.code} onChange={(e) => setEditing({ ...editing, code: e.target.value })} className={iss('code') ? 'bad' : ''} /></td>
+                <td><input style={{ width: '100%' }} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} className={iss('name') ? 'bad' : ''} /></td>
+                <td>{a.type}</td><td /><td />
+                <td className="num"><button className="btn primary" onClick={() => act(() => api('PUT', `/api/accounts/${a.id}`, { code: editing.code, name: editing.name }))}>Save</button>{' '}
+                  <button className="btn" onClick={() => setEditing(null)}>Cancel</button></td>
+              </>) : (<>
+                <td>{a.code}</td><td>{a.name}</td><td>{a.type}</td>
+                <td>{a.cashFlow === null ? <span className="muted">—</span> : (
+                  <select value={a.cashFlow} disabled={!w || a.isControl} title={a.isControl ? 'Receivables, deposits, payables and vendor prepayments are always operating' : 'Where its movements appear on the cash flow statement'}
+                    onChange={(e) => act(() => api('PUT', `/api/accounts/${a.id}/cash-flow`, { cashFlow: e.target.value }))}>
+                    {(a.type === 'asset' ? ['cash', 'operating', 'investing'] : a.type === 'liability' ? ['operating', 'financing'] : ['financing']).map((c) => <option key={c}>{c}</option>)}
+                  </select>)}</td>
+                <td>{a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span>}</td>
+                <td className="num">
+                  {w && <>
+                  <button className="btn" onClick={() => setEditing({ id: a.id, code: a.code, name: a.name })}>Edit</button>{' '}
+                  {a.archived
+                    ? <button className="btn" onClick={() => act(() => api('POST', `/api/accounts/${a.id}/unarchive`))}>Restore</button>
+                    : <button className="btn" disabled={a.isRetainedEarnings || a.hasBalance}
+                        title={a.isRetainedEarnings ? 'This is the retained earnings account. Choose another in Settings first.' : a.hasBalance ? 'The balance must be zero before archiving' : ''}
+                        onClick={() => act(() => api('POST', `/api/accounts/${a.id}/archive`))}>Archive</button>}{' '}
+                  {!a.hasHistory && !a.isRetainedEarnings && <button className="btn danger" onClick={() => { if (confirm(`Delete account ${a.code} ${a.name}?`)) void act(() => api('DELETE', `/api/accounts/${a.id}`)); }}>Delete</button>}
+                  </>}
+                </td>
+              </>)}
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+      {w && <div className="card">
+        <b>Add account</b>
+        <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+          <div><label className="f">Code</label><input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} className={iss('code') ? 'bad' : ''} style={{ width: 100 }} />{iss('code') && <div className="fielderr">{iss('code')}</div>}</div>
+          <div><label className="f">Name</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={iss('name') ? 'bad' : ''} style={{ width: 260 }} />{iss('name') && <div className="fielderr">{iss('name')}</div>}</div>
+          <div><label className="f">Type</label>
+            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
+              {['asset', 'liability', 'equity', 'revenue', 'expense'].map((t) => <option key={t}>{t}</option>)}
+            </select></div>
+          <div style={{ paddingTop: 18 }}><button className="btn primary" onClick={add}>Add</button></div>
+        </div>
+      </div>}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Reports
+
+type ReportTab = 'home' | 'tb' | 'is' | 'bs' | 'cf' | 'eq' | 'tax' | 'gl' | 'ar' | 'ap';
+
+/** Loads a report from the engine whenever its query changes. */
+function useReport<T>(path: string | null) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!path) { setData(null); return; }
+    let live = true;
+    api<T>('GET', path).then((d) => { if (live) { setData(d); setError(null); } }).catch((e) => { if (live) { setError(e instanceof Error ? e.message : 'Failed'); setData(null); } });
+    return () => { live = false; };
+  }, [path, tick]);
+  return { data, error, refresh: () => setTick((t) => t + 1) };
+}
+const qs = (o: Record<string, string | undefined>) => {
+  const p = Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join('&');
+  return p ? '?' + p : '';
+};
+
+const REPORT_SECTIONS: { title: string; items: [ReportTab, string, string][] }[] = [
+  { title: 'Financial statements', items: [
+    ['is', 'Income statement', 'Revenue and expenses for a period, on the accrual or the cash basis.'],
+    ['bs', 'Balance sheet', 'What the company owns, owes and is worth on a date.'],
+    ['cf', 'Cash flow', 'Where cash came from and where it went: operating, investing and financing.'],
+    ['eq', 'Equity statement', 'How the owners\' equity changed over a period.'],
+  ] },
+  { title: 'Ledgers', items: [
+    ['tb', 'Trial balance', 'Every account\'s balance, with debits and credits side by side.'],
+    ['gl', 'General ledger', 'Every posted line of one account, in order, with a running balance.'],
+  ] },
+  { title: 'Receivables and payables', items: [
+    ['ar', 'Receivables aging', 'What customers owe, by how long it has been due.'],
+    ['ap', 'Payables aging', 'What the company owes vendors, by how long it has been due.'],
+  ] },
+  { title: 'Tax', items: [
+    ['tax', 'Sales tax', 'Taxable sales and tax charged by rate, net of credit memos, proven against the tax accounts.'],
+  ] },
+];
+const REPORTS: [ReportTab, string][] = REPORT_SECTIONS.flatMap((s) => s.items.map(([r, t]): [ReportTab, string] => [r, t]));
+
+/** One report at a time; the menu or the landing page chooses which. */
+function Reports({ report: tab, fmt, accounts, go }: { report: ReportTab; fmt: (v: string) => string; accounts: Account[]; go: (t: string, p?: unknown) => void }) {
+  if (tab === 'home') {
+    return (
+      <>
+        <h1>Reports</h1>
+        <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
+        {REPORT_SECTIONS.map((sec) => (
+          <section key={sec.title} className="reportsec" aria-label={sec.title}>
+            <h2>{sec.title}</h2>
+            <div className="reportcards">
+              {sec.items.map(([r, title, text]) => (
+                <button key={r} className="reportcard" onClick={() => go('reports', { report: r })}>
+                  <b>{title}</b><span className="muted">{text}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </>
+    );
+  }
+  return (
+    <>
+      <h1>{REPORTS.find(([r]) => r === tab)?.[1] ?? 'Reports'}</h1>
+      <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
+      {tab === 'is' && <IncomeStatementView fmt={fmt} />}
+      {tab === 'bs' && <BalanceSheetView fmt={fmt} />}
+      {tab === 'cf' && <CashFlowView fmt={fmt} />}
+      {tab === 'eq' && <EquityStatementView fmt={fmt} />}
+      {tab === 'tax' && <SalesTaxView fmt={fmt} />}
+      {tab === 'tb' && <TrialBalanceView fmt={fmt} />}
+      {tab === 'gl' && <GeneralLedgerView fmt={fmt} accounts={accounts} />}
+      {tab === 'ar' && <AgingView fmt={fmt} />}
+      {tab === 'ap' && <ApAgingView fmt={fmt} />}
+    </>
+  );
+}
+
+const Err = ({ msg }: { msg: string | null }) => <Notify kind="err" message={msg} />;
+const Section = ({ title, rows, total, totalLabel, fmt }: { title: string; rows: { accountId: string; code: string; name: string; amount: string }[]; total?: string; totalLabel?: string; fmt: (v: string) => string }) => (
+  <>
+    <tr><td colSpan={3} style={{ paddingTop: 14 }}><b>{title}</b></td></tr>
+    {rows.length === 0 && <tr><td colSpan={3} className="muted">None</td></tr>}
+    {rows.map((r) => <tr key={r.accountId}><td style={{ width: 70 }}>{r.code}</td><td>{r.name}</td><td className="num">{fmt(r.amount)}</td></tr>)}
+    {total !== undefined && <tr><td /><td><b>{totalLabel ?? `Total ${title.toLowerCase()}`}</b></td><td className="num"><b>{fmt(total)}</b></td></tr>}
+  </>
+);
+
+function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
+  const [r, setR] = useState<{ from?: string; to?: string; basis?: string }>({});
+  const { data, error, refresh } = useReport<IncomeStatement>('/api/reports/income-statement' + qs(r));
+  const cash = r.basis === 'cash';
+  return (
+    <div className="card">
+      <div className="row">
+        <b>Income statement</b>
+        <button className={'btn' + (!cash ? ' primary' : '')} onClick={() => setR({ ...r, basis: undefined })}>Accrual</button>
+        <button className={'btn' + (cash ? ' primary' : '')} onClick={() => setR({ ...r, basis: 'cash' })}>Cash basis</button>
+        <span className="spacer" />
+        <label className="muted">From <input type="date" value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
+        <label className="muted">To <input type="date" value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
+        <button className="btn" onClick={refresh}>Refresh</button>
+      </div>
+      <Err msg={error} />
+      {data && <table style={{ marginTop: 8 }}><tbody>
+        <Section title="Revenue" rows={data.revenue} total={data.totalRevenue} fmt={fmt} />
+        <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} fmt={fmt} />
+        <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
+        <tr><td /><td><b>{data.netIncome.startsWith('-') ? 'Net loss' : 'Net income'}</b></td><td className="num"><b>{fmt(data.netIncome)}</b></td></tr>
+      </tbody></table>}
+      {cash && data?.bridge && (
+        <div style={{ marginTop: 14 }}>
+          <b>What changed from the accrual figures</b>
+          <p className="muted" style={{ margin: '4px 0 6px' }}>Cash basis counts revenue and expenses when money moves. Net income is {data.timingDifference && !data.timingDifference.startsWith('-') && data.timingDifference !== '0' ? `${fmt(data.timingDifference)} higher` : data.timingDifference === '0' ? 'the same' : `${fmt(data.timingDifference!.slice(1))} lower`} than the accrual figure of {fmt(data.accrualNetIncome!)}.</p>
+          {data.bridge.length > 0 && <table><thead><tr><th>Account</th><th className="num">Accrual</th><th className="num">Cash basis</th><th className="num">Difference</th></tr></thead>
+            <tbody>{data.bridge.map((b) => <tr key={b.accountId}><td>{b.code} · {b.name}</td><td className="num">{fmt(b.accrual)}</td><td className="num">{fmt(b.cash)}</td><td className="num">{fmt(b.difference)}</td></tr>)}</tbody></table>}
+        </div>
+      )}
+      <p className="muted" style={{ marginBottom: 0 }}>Year-end closing entries are not included, so a closed year still shows its full results.
+        {cash && ' Cash basis recognises each payment in proportion to what it settles (tax is never revenue). Money held as a deposit or prepayment counts only once it is applied. Manual entries count as posted.'}</p>
+    </div>
+  );
+}
+
+function BalanceSheetView({ fmt }: { fmt: (v: string) => string }) {
+  const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf }));
+  return (
+    <div className="card">
+      <div className="row">
+        <b>Balance sheet</b><span className="spacer" />
+        <label className="muted">As of <input type="date" value={asOf ?? data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value)} /></label>
+        <button className="btn" onClick={refresh}>Refresh</button>
+      </div>
+      <Err msg={error} />
+      {data && <table style={{ marginTop: 8 }}><tbody>
+        <Section title="Assets" rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
+        <Section title="Liabilities" rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
+        <Section title="Equity" rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
+        <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
+        <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
+        <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>
+      </tbody></table>}
+    </div>
+  );
+}
+
+function TrialBalanceView({ fmt }: { fmt: (v: string) => string }) {
+  const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const [pre, setPre] = useState(false);
+  const { data, error, refresh } = useReport<TrialBalance>('/api/reports/trial-balance' + qs({ asOf, preClosing: pre ? '1' : undefined }));
+  return (
+    <div className="card">
+      <div className="row">
+        <b>Trial balance</b><span className="spacer" />
+        <label className="muted"><input type="checkbox" checked={pre} onChange={(e) => setPre(e.target.checked)} /> Before year-end closing</label>
+        <label className="muted">As of <input type="date" value={asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>
+        <button className="btn" onClick={refresh}>Refresh</button>
+      </div>
+      <Err msg={error} />
+      {data && <table style={{ marginTop: 8 }}>
+        <thead><tr><th>Code</th><th>Account</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
+        <tbody>
+          {data.accounts.map((a) => <tr key={a.accountId}><td>{a.code}</td><td>{a.name}</td><td className="num">{fmt(a.debit)}</td><td className="num">{fmt(a.credit)}</td><td className="num">{fmt(a.balance)}</td></tr>)}
+          <tr><td /><td><b>Total</b></td><td className="num"><b>{fmt(data.totalDebit)}</b></td><td className="num"><b>{fmt(data.totalCredit)}</b></td>
+            <td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance</span>}</td></tr>
+        </tbody></table>}
+    </div>
+  );
+}
+
+function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; accounts: Account[] }) {
+  const [accountId, setAccountId] = useState<string>(accounts.find((a) => a.hasHistory)?.id ?? accounts[0]?.id ?? '');
+  const [r, setR] = useState<{ from?: string; to?: string }>({});
+  const { data, error, refresh } = useReport<GeneralLedger>(accountId ? '/api/reports/general-ledger' + qs({ accountId, ...r }) : null);
+  const acc = data?.accounts[0];
+  return (
+    <div className="card">
+      <div className="row">
+        <b>General ledger</b><span className="spacer" />
+        <select value={accountId} onChange={(e) => setAccountId(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}{a.archived ? ' (archived)' : ''}</option>)}</select>
+        <label className="muted">From <input type="date" value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
+        <label className="muted">To <input type="date" value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
+        <button className="btn" onClick={refresh}>Refresh</button>
+      </div>
+      <Err msg={error} />
+      {acc && <table style={{ marginTop: 8 }}>
+        <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
+        <tbody>
+          <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>
+          {acc.lines.map((l, i) => (
+            <tr key={i}><td>{l.date}</td><td>{l.entryNumber}</td>
+              <td>{l.lineMemo || l.memo}{l.source === 'year_end_close' && <> <span className="chip draft">year-end close</span></>}</td>
+              <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
+          ))}
+          <tr><td colSpan={3}><b>Totals and closing balance</b></td><td className="num"><b>{fmt(acc.totalDebit)}</b></td><td className="num"><b>{fmt(acc.totalCredit)}</b></td><td className="num"><b>{fmt(acc.closingBalance)}</b></td></tr>
+        </tbody></table>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Admin overview
+
+/** The landing page of the Administration group: every admin page this person may open, each with a line about what it is for. */
+function AdminHome({ go, healthBad }: { go: (t: string, p?: unknown) => void; healthBad: boolean }) {
+  const can = useCan();
+  const pages: [Tab, string, string, boolean][] = [
+    ['health', 'Health', 'Runs “Check my books”: proof that the books agree with themselves, and what to do about any problem.', true],
+    ['audit', 'Audit trail', 'Every change made to these books, newest first: who did it, when, and what it was. It cannot be edited.', true],
+    ['data', 'Import & export', 'Take your books out in open formats, or bring customers, vendors and balances in from a spreadsheet.', true],
+    ['users', 'Users', 'Who can sign in, what each person may do, passwords, names and pictures.', can('users.manage')],
+    ['company', 'Company', 'The company file these books live in: back it up, or open or start another company.', can('files.manage')],
+    ['settings', 'Settings', 'Company name, currency, fiscal year, number formats, document numbering and the special accounts.', true],
+  ];
+  return (
+    <>
+      <h1>Administration</h1>
+      <p className="sub">Looking after the books themselves: their health, history, people and preferences.</p>
+      <div className="reportcards">
+        {pages.filter(([, , , show]) => show).map(([t, title, text]) => (
+          <button key={t} className="reportcard" onClick={() => go(t)}>
+            <b>{title}{t === 'health' && healthBad ? ' ⚠' : ''}</b><span className="muted">{text}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Settings
+
+/** One setting: the name above its description on the left, the control for the value on the right. */
+function SettingRow({ id, title, description, error, children }: { id: string; title: string; description: React.ReactNode; error?: string; children: React.ReactNode }) {
+  return (
+    <div className="setrow">
+      <div className="settext">
+        <label className="settitle" htmlFor={id}>{title}</label>
+        <div className="setdesc" id={`${id}-d`}>{description}</div>
+        {error && <div className="fielderr" role="alert">{error}</div>}
+      </div>
+      <div className="setinput">{children}</div>
+    </div>
+  );
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DECIMALS = [0, 1, 2, 3, 4, 5, 6];
+
+function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; accounts: Account[]; onSaved: (s: Settings) => void }) {
+  const canEdit = useCan()('settings.manage');
+  const [fyLocked, setFyLocked] = useState(false);
+  useEffect(() => { api<YearClose[]>('GET', '/api/fiscal-years').then((y) => setFyLocked(y.some((x) => x.closed))).catch(() => {}); }, []);
+  const [saved, setSaved] = useState<Settings>(settings); // what the engine holds
+  const [form, setForm] = useState<Settings>(settings);   // what is on the screen
+  const [terms, setTerms] = useState(String(settings.defaultTermsDays));
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [failed, setFailed] = useState<Issue[]>([]); // the complaints of the latest failed save, for its message
+  // The lock flags change whenever a document is posted, so read them fresh instead of trusting what loaded at start-up.
+  useEffect(() => {
+    api<Settings>('GET', '/api/settings').then((f) => {
+      setSaved((cur) => ({ ...cur, salesAccountsLocked: f.salesAccountsLocked, payablesAccountsLocked: f.payablesAccountsLocked }));
+      setForm((cur) => ({ ...cur, salesAccountsLocked: f.salesAccountsLocked, payablesAccountsLocked: f.payablesAccountsLocked }));
+    }).catch(() => {});
+  }, []);
+  const iss = (k: string) => issues.find((i) => i.path === k)?.message;
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => { setForm((cur) => ({ ...cur, [k]: v })); setIssues((cur) => cur.filter((i) => i.path !== k)); };
+  /** Sends one changed setting to the engine, which checks it against all the others and answers with the settings it now holds. */
+  const commit = async <K extends keyof Settings>(key: K, title: string, value: Settings[K] = form[key]) => {
+    if (!canEdit || JSON.stringify(value) === JSON.stringify(saved[key])) return;
+    setError(null); setFailed([]); setIssues((cur) => cur.filter((i) => i.path !== key)); // another field's complaint stays until that field is edited
+    try {
+      const r = await api<{ settings: Settings; warnings: string[] }>('PUT', '/api/settings', { ...saved, [key]: value });
+      onSaved(r.settings); setSaved(r.settings);
+      setForm((cur) => ({ ...cur, [key]: r.settings[key], salesAccountsLocked: r.settings.salesAccountsLocked, payablesAccountsLocked: r.settings.payablesAccountsLocked }));
+      if (key === 'defaultTermsDays') setTerms(String(r.settings.defaultTermsDays));
+      for (const w of r.warnings) toast(w, 'warn');
+      toast(`${title} saved.`);
+    } catch (e) {
+      if (e instanceof ApiFailure) { setError(`${title} was not saved. ${e.message}`); setFailed(e.issues); setIssues((cur) => [...cur.filter((i) => !e.issues.some((n) => n.path === i.path)), ...e.issues]); }
+      else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
+    }
+  };
+  const enterSaves = (e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter') (e.currentTarget as HTMLElement).blur(); };
+  const props = (k: keyof Settings) => ({ id: `set-${k}`, 'aria-describedby': `set-${k}-d`, disabled: !canEdit, className: iss(k) ? 'bad' : '' });
+
+  const text = (key: 'name' | 'productName' | 'invoicePrefix' | 'paymentPrefix' | 'creditMemoPrefix' | 'refundPrefix' | 'writeoffPrefix' | 'billPrefix' | 'billPaymentPrefix' | 'vendorCreditPrefix' | 'vendorRefundPrefix', title: string, description: React.ReactNode, maxLength?: number) => (
+    <SettingRow id={`set-${key}`} title={title} description={description} error={iss(key)}>
+      <input {...props(key)} value={form[key]} maxLength={maxLength} onChange={(e) => set(key, e.target.value)} onBlur={() => commit(key, title)} onKeyDown={enterSaves} />
+    </SettingRow>
+  );
+  const decimals = (key: 'amountDecimals' | 'unitDecimals', title: string, description: React.ReactNode) => (
+    <SettingRow id={`set-${key}`} title={title} description={description} error={iss(key)}>
+      <select {...props(key)} value={form[key]} onChange={(e) => { const n = Number(e.target.value); set(key, n); void commit(key, title, n); }}>{DECIMALS.map((n) => <option key={n}>{n}</option>)}</select>
+    </SettingRow>
+  );
+  const account = (key: 'retainedEarningsAccountId' | 'receivablesAccountId' | 'depositsAccountId' | 'payablesAccountId' | 'prepaymentsAccountId' | 'badDebtAccountId', title: string, type: string, description: React.ReactNode, locked?: boolean, lockedBy?: string) => (
+    <SettingRow id={`set-${key}`} title={title} description={<>{description}{locked ? <> <b>Locked now: {lockedBy}</b></> : null}</>} error={iss(key)}>
+      <select {...props(key)} disabled={!canEdit || !!locked} value={form[key]} onChange={(e) => { set(key, e.target.value); void commit(key, title, e.target.value); }}>
+        {accounts.filter((a) => a.type === type && (!a.archived || a.id === form[key])).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
+      </select>
+    </SettingRow>
+  );
+  const preview = (() => { try { return formatAmount('1234567.891234', form.amountDecimals, form.numberFormat); } catch { return '—'; } })();
+
+  return (
+    <>
+      <h1>Settings</h1>
+      <p className="sub">{canEdit ? 'Each setting saves by itself when you leave it. The engine checks every change against the others.' : 'Only an owner can change settings.'}</p>
+      <Notify kind="err" message={error} issues={failed} />
+
+      <h2 className="setsection">Company</h2>
+      <div className="card setlist">
+        {text('name', 'Company name', 'Printed on every document you send and shown in the menu.')}
+        <SettingRow id="set-currency" title="Currency" description="The currency every amount in these books is kept in: three capital letters, such as USD or EUR. It also decides the symbol shown on the dashboard." error={iss('currency')}>
+          <input {...props('currency')} value={form.currency} maxLength={3} onChange={(e) => set('currency', e.target.value.toUpperCase())} onBlur={() => commit('currency', 'Currency')} onKeyDown={enterSaves} />
+        </SettingRow>
+        <SettingRow id="set-fiscalYearStartMonth" title="Fiscal year starts in" description={<>The month your fiscal year begins. It decides what “this year” means on the dashboard and in the reports. {fyLocked ? <b>Locked now: a fiscal year has been closed.</b> : 'It cannot be changed once a fiscal year has been closed.'}</>} error={iss('fiscalYearStartMonth')}>
+          <select {...props('fiscalYearStartMonth')} disabled={!canEdit || fyLocked} value={form.fiscalYearStartMonth} onChange={(e) => { const n = Number(e.target.value); set('fiscalYearStartMonth', n); void commit('fiscalYearStartMonth', 'Fiscal year start', n); }}>
+            {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+          </select>
+        </SettingRow>
+      </div>
+
+      <h2 className="setsection">Numbers and dates</h2>
+      <div className="card setlist">
+        <SettingRow id="set-taxRounding" title="Tax rounding" description="Whether tax is rounded on every line of a document or once on the document's total. Documents already posted keep the tax they were posted with." error={iss('taxRounding')}>
+          <select {...props('taxRounding')} value={form.taxRounding} onChange={(e) => { const v = e.target.value as Settings['taxRounding']; set('taxRounding', v); void commit('taxRounding', 'Tax rounding', v); }}>
+            <option value="line">Round on each line</option><option value="document">Round once per document</option></select>
+        </SettingRow>
+        {decimals('amountDecimals', 'Decimal places for amounts', 'How many decimals money amounts are rounded to and shown with, from 0 to 6. Use 2 for dollars and cents.')}
+        {decimals('unitDecimals', 'Decimal places for prices and quantities', 'How many decimals a unit price or a quantity on a document line can have, from 0 to 6.')}
+        <SettingRow id="set-numberFormat" title="Number format" description="How numbers are written: with commas and a decimal point, the European way, or with no grouping at all." error={iss('numberFormat')}>
+          <select {...props('numberFormat')} value={form.numberFormat} onChange={(e) => { const v = e.target.value as Settings['numberFormat']; set('numberFormat', v); void commit('numberFormat', 'Number format', v); }}>
+            <option value="us">1,234.56</option><option value="eu">1.234,56</option><option value="plain">1234.56</option></select>
+        </SettingRow>
+        <SettingRow id="set-dateFormat" title="Date format" description="How dates are shown on screen. Dates are stored the same way whichever you choose." error={iss('dateFormat')}>
+          <select {...props('dateFormat')} value={form.dateFormat} onChange={(e) => { set('dateFormat', e.target.value); void commit('dateFormat', 'Date format', e.target.value); }}><option>YYYY-MM-DD</option><option>MM/DD/YYYY</option><option>DD/MM/YYYY</option></select>
+        </SettingRow>
+        <div className="setrow"><div className="settext"><div className="settitle">Preview</div><div className="setdesc">How 1234567.891234 looks with the settings above.</div></div><div className="setinput"><b>{preview}</b></div></div>
+      </div>
+
+      <h2 className="setsection">Special accounts</h2>
+      <p className="muted setintro">The engine posts to these automatically. All six must be different accounts.</p>
+      <div className="card setlist">
+        {account('retainedEarningsAccountId', 'Retained earnings account', 'equity', 'Where each closed year’s profit or loss is carried into equity. An active equity account.')}
+        {account('receivablesAccountId', 'Accounts receivable account', 'asset', 'Holds what customers owe you. An active asset account. It locks once sales documents exist.', !!form.salesAccountsLocked, 'sales documents exist.')}
+        {account('depositsAccountId', 'Customer deposits account', 'liability', 'Holds customer payments you have not yet applied to an invoice. An active liability account. It locks once sales documents exist.', !!form.salesAccountsLocked, 'sales documents exist.')}
+        {account('payablesAccountId', 'Accounts payable account', 'liability', 'Holds what you owe vendors. An active liability account. It locks once purchase documents exist.', !!form.payablesAccountsLocked, 'purchase documents exist.')}
+        {account('prepaymentsAccountId', 'Vendor prepayments account', 'asset', 'Holds money you paid a vendor before their bill arrived. An active asset account. It locks once purchase documents exist.', !!form.payablesAccountsLocked, 'purchase documents exist.')}
+        {account('badDebtAccountId', 'Bad debt expense account', 'expense', 'Where invoices you write off are recorded as an expense. An active expense account.')}
+      </div>
+
+      <h2 className="setsection">Documents</h2>
+      <div className="card setlist">
+        <SettingRow id="set-defaultTermsDays" title="Default payment terms" description="Days allowed to pay. A new customer or vendor starts with this; you can change it on each one." error={iss('defaultTermsDays')}>
+          <input {...props('defaultTermsDays')} inputMode="numeric" value={terms} onChange={(e) => { const d = e.target.value.replace(/\D/g, '').slice(0, 3); setTerms(d); set('defaultTermsDays', Number(d) || 0); }}
+            onBlur={() => commit('defaultTermsDays', 'Default payment terms', Number(terms) || 0)} onKeyDown={enterSaves} />
+        </SettingRow>
+        {text('invoicePrefix', 'Invoice number prefix', 'Printed in front of every invoice number, as in INV-0042. Up to 10 characters.', 10)}
+        {text('paymentPrefix', 'Payment number prefix', 'In front of every customer payment number. Up to 10 characters.', 10)}
+        {text('creditMemoPrefix', 'Credit memo number prefix', 'In front of every credit memo number. Up to 10 characters.', 10)}
+        {text('refundPrefix', 'Refund number prefix', 'In front of every refund to a customer. Up to 10 characters.', 10)}
+        {text('writeoffPrefix', 'Write-off number prefix', 'In front of every write-off of an unpaid invoice. Up to 10 characters.', 10)}
+        {text('billPrefix', 'Bill number prefix', 'In front of every vendor bill number. Up to 10 characters.', 10)}
+        {text('billPaymentPrefix', 'Bill payment number prefix', 'In front of every payment you make to a vendor. Up to 10 characters.', 10)}
+        {text('vendorCreditPrefix', 'Vendor credit number prefix', 'In front of every credit a vendor gives you. Up to 10 characters.', 10)}
+        {text('vendorRefundPrefix', 'Vendor refund number prefix', 'In front of every refund a vendor pays you. Up to 10 characters.', 10)}
+      </div>
+
+      <h2 className="setsection">Appearance</h2>
+      <div className="card setlist">
+        {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
+        <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor')}>
+          <div className="row" style={{ gap: 8 }}>
+            <input type="color" aria-label="Pick the accent color" disabled={!canEdit} value={/^#[0-9a-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#2563eb'} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} />
+            <input {...props('accentColor')} style={{ flex: 1, minWidth: 0 }} value={form.accentColor} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} onKeyDown={enterSaves} />
+          </div>
+        </SettingRow>
+      </div>
+
+      <div style={{ marginTop: 24 }}><TaxRates accounts={accounts} /></div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Developer panel
+
+function DevPanel() {
+  const [log, setLog] = useState<DevLog[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  pausedRef.current = paused;
+  useEffect(() => {
+    const tick = () => { if (!pausedRef.current) api<DevLog[]>('GET', '/api/dev/log').then(setLog).catch(() => {}); };
+    tick();
+    const t = setInterval(tick, 1200);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="dev">
+      <header><b>Developer panel</b><span>live engine API log</span><span className="spacer" style={{ flex: 1 }} />
+        <button onClick={() => setPaused(!paused)}>{paused ? 'Resume' : 'Pause'}</button></header>
+      <div className="body">
+        {log.length === 0 && <div className="req">No calls yet.</div>}
+        {log.map((l) => (
+          <div className="req" key={l.id} onClick={() => setOpen(open === l.id ? null : l.id)}>
+            <span className={'s' + String(l.status)[0]}>{l.status}</span> {l.method} {l.path} <span style={{ opacity: .5 }}>{l.ms}ms · {l.at.slice(11, 19)}</span>
+            {open === l.id && <>
+              {l.request !== undefined && <pre>request: {JSON.stringify(l.request, null, 2)}</pre>}
+              <pre>response: {JSON.stringify(l.response, null, 2)}</pre></>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+
+function EntryHistory({ id }: { id: string }) {
+  const [rows, setRows] = useState<AuditRow[]>([]);
+  useEffect(() => { api<AuditRow[]>('GET', `/api/audit?recordId=${encodeURIComponent(id)}`).then(setRows).catch(() => {}); }, [id]);
+  if (rows.length === 0) return null;
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <b>History</b>
+      <table style={{ marginTop: 6 }}><tbody>
+        {rows.map((r) => <tr key={r.id}><td>{r.at.slice(0, 19).replace('T', ' ')}</td><td>{r.user}</td><td>{r.action.replace(/_/g, ' ')}</td></tr>)}
+      </tbody></table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Periods
+
+function Periods({ fmt }: { fmt: (v: string) => string }) {
+  const m = useCan()('periods.manage');
+  const [data, setData] = useState<PeriodsResult | null>(null);
+  const [fy, setFy] = useState<number | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async (year?: number) => {
+    try { setData(await api<PeriodsResult>('GET', '/api/periods' + (year ? `?fy=${year}` : ''))); setError(null); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
+  }, []);
+  useEffect(() => { void load(fy); }, [load, fy]);
+  const act = async (fn: () => Promise<unknown>) => {
+    try { await fn(); await load(fy); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
+  };
+  if (!data) return <>{error ? <div className="banner err">{error}</div> : <span className="muted">Loading…</span>}</>;
+  const year = fy ?? data.fiscalYearStart;
+  return (
+    <>
+      <div className="row"><h1>Periods</h1><span className="spacer" />
+        <button className="btn" onClick={() => setFy(year - 1)}>←</button><b>Fiscal year {data.label}</b><button className="btn" onClick={() => setFy(year + 1)}>→</button></div>
+      <p className="sub">Closing a month locks it: nothing can be posted into it. Reopening needs a reason, which is written to the audit trail.</p>
+      <Notify kind="err" message={error} />
+      <div className="card">
+        <table>
+          <thead><tr><th>Period</th><th>Dates</th><th>Status</th><th className="num">Posted</th><th className="num">Drafts</th><th /></tr></thead>
+          <tbody>
+            {data.periods.map((p) => (
+              <tr key={p.key}>
+                <td>{p.key}</td><td className="muted">{p.start} to {p.end}</td>
+                <td><span className={'chip ' + (p.status === 'closed' ? 'rev' : 'posted')}>{p.status}</span>{p.reopenReason && p.status === 'open' && <span className="muted" title={p.reopenReason}> reopened</span>}</td>
+                <td className="num">{p.posted}</td><td className="num">{p.drafts}</td>
+                <td className="num">
+                  {p.status === 'open'
+                    ? <button className="btn" disabled={!p.ended || !m || p.drafts > 0}
+                      title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={() => act(() => api('POST', `/api/periods/${p.key}/close`))}>Close</button>
+                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={() => { const reason = prompt(`Why reopen ${p.key}?`); if (reason !== null) void act(() => api('POST', `/api/periods/${p.key}/reopen`, { reason })); }}>Reopen…</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <FiscalYears fmt={fmt} onChanged={() => load(fy)} />
+    </>
+  );
+}
+
+function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged: () => void }) {
+  const m = useCan()('periods.manage');
+  const [years, setYears] = useState<YearClose[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setYears(await api<YearClose[]>('GET', '/api/fiscal-years')); setError(null); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const act = async (fn: () => Promise<unknown>) => { try { await fn(); await load(); onChanged(); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); } };
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <b>Fiscal years</b>
+      <p className="muted" style={{ margin: '4px 0 10px' }}>The year-end close moves the year's revenue and expenses into retained earnings with one closing entry, closes the last month, and locks the whole year.</p>
+      <Notify kind="err" message={error} />
+      <table>
+        <thead><tr><th>Fiscal year</th><th>Dates</th><th>Status</th><th className="num">Net income</th><th /></tr></thead>
+        <tbody>
+          {years.map((y) => (
+            <Fragment key={y.startYear}>
+              <tr>
+                <td>{y.label}</td><td className="muted">{y.start} to {y.end}</td>
+                <td><span className={'chip ' + (y.closed ? 'rev' : 'posted')}>{y.closed ? 'closed' : 'open'}</span></td>
+                <td className="num">{fmt(y.netIncome)}</td>
+                <td className="num">
+                  {y.closed
+                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={() => { const reason = prompt(`Why reopen fiscal year ${y.label}?`); if (reason !== null) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/reopen`, { reason })); }}>Reopen…</button>
+                    : <button className="btn" onClick={() => setOpen(open === y.startYear ? null : y.startYear)}>{open === y.startYear ? 'Hide' : 'Year-end close…'}</button>}
+                </td>
+              </tr>
+              {open === y.startYear && !y.closed && (
+                <tr><td colSpan={5}>
+                  {y.blockers.length > 0 && <div className="banner warn">{y.blockers.map((b) => <div key={b.code}>{b.message}</div>)}</div>}
+                  <p style={{ margin: '6px 0' }}>Closing entry dated {y.end}: revenue {fmt(y.totalRevenue)}, expenses {fmt(y.totalExpenses)}, net {fmt(y.netIncome)}.</p>
+                  {y.lines.length === 0 ? <p className="muted">No revenue or expense activity. The year will be locked without a closing entry.</p> : (
+                    <table><thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
+                      <tbody>{y.lines.map((l) => <tr key={l.accountId}><td>{l.code} · {l.name}</td><td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td></tr>)}</tbody></table>
+                  )}
+                  <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={() => { if (confirm(`Close fiscal year ${y.label}? This posts the closing entry and locks the year.`)) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
+                </td></tr>
+              )}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Audit trail
+
+function Audit() {
+  const [rows, setRows] = useState<AuditRow[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => { api<AuditRow[]>('GET', '/api/audit?limit=200').then(setRows).catch((e) => setError(e.message)); }, []);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <>
+      <div className="row"><h1>Audit trail</h1><span className="spacer" /><button className="btn" onClick={load}>Refresh</button></div>
+      <p className="sub">Every change, newest first. This record is append-only: it cannot be edited or deleted.</p>
+      <Notify kind="err" message={error} />
+      <div className="card">
+        <table>
+          <thead><tr><th>When</th><th>Who</th><th>What</th><th>Record</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <Fragment key={r.id}>
+                <tr className="click" onClick={() => setOpen(open === r.id ? null : r.id)}>
+                  <td>{r.at.slice(0, 19).replace('T', ' ')}</td><td>{r.user}</td><td>{r.table.replace(/_/g, ' ')} · {r.action.replace(/_/g, ' ')}</td><td className="muted">{r.recordId.slice(0, 8)}</td>
+                </tr>
+                {open === r.id && <tr><td colSpan={4}><pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(r.detail, null, 2)}</pre></td></tr>}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
