@@ -31,3 +31,13 @@ npm run typecheck
 - The desktop app signs in automatically as the owner. Turn that off under Users to require logins.
 - Company files (`*.books`) and their backups live in `data/`. Create, open, back up, restore and encrypt them from the Company screen.
 - To run a second, separate engine (for example to experiment): `node packages/engine/src/server.ts --port 4001 --dir /some/other/folder`.
+
+## Keeping secrets out of the code
+
+Three layers stop keys, passwords, tokens and credential files from being committed:
+
+1. **Ignore rules** in `.gitignore` for `.env*`, certificates, keys and company files.
+2. **A commit hook** that runs `scripts/check-secrets.ts` on what is staged. Turn it on once per clone: `git config core.hooksPath .githooks`
+3. **CI** runs the same check on every file on every push (`.github/workflows/test.yml`).
+
+Secrets are read from the environment (for example signing certificates through `CSC_LINK`), never written into files. A deliberate fake, such as an example value in documentation, carries the marker `secret-scan:allow` on its line. Test folders may hold fake passwords but are still checked for real key shapes.

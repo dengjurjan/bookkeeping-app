@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs the secret check on what is about to be committed. Turn on once per clone:  git config core.hooksPath .githooks
+PATH="$(git rev-parse --show-toplevel)/.tools/node/bin:$PATH"
+exec node "$(git rev-parse --show-toplevel)/scripts/check-secrets.ts"

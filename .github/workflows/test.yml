@@ -19,5 +19,7 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: No keys, passwords or secrets in the code
+        run: node scripts/check-secrets.ts --all
       - run: npm run typecheck
       - run: npm test
