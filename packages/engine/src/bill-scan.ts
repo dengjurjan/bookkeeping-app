@@ -22,6 +22,7 @@ import { parseAmount, toCanonical } from '../../shared/src/index.ts';
 type Row = Record<string, any>;
 const MAX_BYTES = 10 * 1024 * 1024;
 const MODEL_TIME_MS = 90_000;
+const MAX_MODEL_TEXT = 30_000;
 const here = dirname(fileURLToPath(import.meta.url));
 const SOURCE = join(here, '..', 'native', 'books-bill.swift');
 const DEV_BUILD = join(here, '..', '..', '..', '.build', 'books-bill');
@@ -134,22 +135,28 @@ const lastAmountOn = (line: string): bigint | null => {
 };
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-export type Facts = { vendor: string; number: string; date: string | null; due: string | null; total: bigint | null; lines: { d: string; qty: bigint; price: bigint }[]; by: 'apple' | 'rules' };
+export type Facts = {
+  vendor: string; number: string; date: string | null; due: string | null; total: bigint | null; lines: { d: string; qty: bigint; price: bigint }[]; by: 'apple' | 'rules';
+  /** the total came from a line labelled as the amount due, not from the largest number on the page */
+  totalLabelled?: boolean;
+  /** things the person should be told about how the facts were settled */
+  notes?: string[];
+};
 
 /** The plain-rules reading: used on its own when the model is not available, and to fill whatever the model could not support. */
 export function readByRules(text: string): Facts {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   // total: an "amount due" line first, then a "total" line that is not a subtotal, else the largest amount
   const pick = (re: RegExp, skip?: RegExp) => { for (let i = lines.length - 1; i >= 0; i--) if (re.test(lines[i]!) && !(skip && skip.test(lines[i]!))) { const a = lastAmountOn(lines[i]!); if (a !== null && a > 0n) return a; } return null; };
-  const total = pick(/\b(amount due|balance due|total due|grand total|pay this amount)\b/i) ?? pick(/\btotal\b/i, /sub\s*-?total|total (tax|before)/i)
-    ?? (() => { const all = amountsOnLine(text); return all.length ? all.reduce((a, b) => (b > a ? b : a)) : null; })();
+  const labelled = pick(/\b(amount due|balance due|total due|grand total|pay this amount)\b/i) ?? pick(/\btotal\b/i, /sub\s*-?total|total (tax|before)/i);
+  const total = labelled ?? (() => { const all = amountsOnLine(text); return all.length ? all.reduce((a, b) => (b > a ? b : a)) : null; })();
   const dates = datesIn(text);
   const lineOf = (at: number) => text.slice(text.lastIndexOf('\n', at) + 1, text.indexOf('\n', at) < 0 ? undefined : text.indexOf('\n', at));
   const due = dates.find((d) => /due|pay by|payable by/i.test(lineOf(d.at)))?.iso ?? null;
   const date = dates.find((d) => /invoice date|bill date|date issued|issued|date/i.test(lineOf(d.at)) && !/due/i.test(lineOf(d.at)))?.iso ?? dates.find((d) => d.iso !== due)?.iso ?? null;
   const number = [...text.matchAll(/(?:invoice|inv\.?|bill)[ \t]*(?:no\.?|number|num|#)?[ \t]*[:#]?[ \t]*([A-Z0-9][A-Z0-9\-/]{2,24})/gi)].map((m) => m[1]!).find((c) => /\d/.test(c)) ?? '';
   const vendor = lines.find((l) => /[A-Za-z]{3}/.test(l) && !/^(invoice|bill|statement|receipt|tax invoice|page|date|total)\b/i.test(l) && l.length <= 80 && !/^\d/.test(l))?.replace(/\s{2,}.*$/, '') ?? '';
-  return { vendor, number, date, due, total, lines: [], by: 'rules' };
+  return { vendor, number, date, due, total, lines: [], by: 'rules', totalLabelled: labelled !== null };
 }
 
 const lineAround = (text: string, at: number) => text.slice(text.lastIndexOf('\n', at) + 1, text.indexOf('\n', at) < 0 ? undefined : text.indexOf('\n', at));
@@ -185,12 +192,22 @@ export function checkModelFacts(text: string, m: ModelBill | null): Facts {
     }
     if (qty !== null) lines.push({ d, qty, price });
   }
+  // The model may only choose a total that is printed on the bill, but a bill can print anything, including a sentence written to steer the
+  // reader. When the plain rules found a line labelled as the amount due and the model names another number, the labelled line wins.
+  const modelTotal = total !== null && total > 0n && nums.has(total) ? total : null;
+  const notes: string[] = [];
+  let finalTotal = modelTotal ?? rules.total;
+  if (modelTotal !== null && rules.totalLabelled && rules.total !== null && modelTotal !== rules.total) {
+    finalTotal = rules.total;
+    notes.push(`The model read a total of ${toCanonical(modelTotal)} but the line labelled as the amount due says ${toCanonical(rules.total)}, so that one was used. Check it.`);
+  }
   return {
+    notes,
     vendor: vendor && squash(text).includes(squash(vendor)) ? vendor : rules.vendor,
     number: number && text.toLowerCase().includes(number.toLowerCase()) ? number : rules.number,
     date: iso(m.date) ?? rules.date,
     due: (() => { const t = iso(m.due); return t && datesIn(text).some((x) => x.iso === t && /due|pay by|payable|terms|net\s*\d/i.test(lineAround(text, x.at))) ? t : rules.due; })(),
-    total: total !== null && total > 0n && nums.has(total) ? total : rules.total,
+    total: finalTotal,
     lines, by: 'apple',
   };
 }
@@ -250,7 +267,8 @@ async function askModel<T>(request: { task?: string; text: string }): Promise<T 
   if (process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return null;
   const bin = helperPath();
   if (!bin || !(await helperReady(bin, env()))) return null;
-  const r = await inSlot(() => runHelper(bin, [], { input: JSON.stringify(request), timeoutMs: MODEL_TIME_MS, maxBuffer: 200_000, env: env() }));
+  // a bill never needs more than this; a huge file must not become a huge question
+  const r = await inSlot(() => runHelper(bin, [], { input: JSON.stringify({ ...request, text: request.text.slice(0, MAX_MODEL_TEXT) }), timeoutMs: MODEL_TIME_MS, maxBuffer: 200_000, env: env() }));
   const out = r.stdout.toString('utf8');
   const s = out.indexOf('{'), e = out.lastIndexOf('}');
   try { return s >= 0 && e > s ? (JSON.parse(out.slice(s, e + 1)) as T) : null; } catch { return null; }
@@ -316,12 +334,13 @@ export function createBillScan(ctx: BillScanCtx) {
     const facts = checkModelFacts(read.text, await askAboutBill(read.text));
     if (facts.total === null || facts.total <= 0n) return fail(filename, 'Could not find the total amount on this bill, so no draft was made. Enter it by hand.');
     if (!facts.vendor) return fail(filename, 'Could not tell who this bill is from, so no draft was made. Enter it by hand.');
-    const warnings: string[] = [];
+    const warnings: string[] = [...(facts.notes ?? [])];
     if (facts.by === 'rules') warnings.push('Apple’s on-device model was not available, so the bill was read with plain rules. Check everything.');
 
     // vendor: an existing one, or a new one
     const vendors = db.prepare('SELECT id, name FROM vendors WHERE archived = 0').all() as { id: string; name: string }[];
     const existing = matchVendor(facts.vendor, vendors);
+    if (existing && norm(existing.name) !== norm(facts.vendor)) warnings.push(`The bill says “${facts.vendor}” and was put under your vendor “${existing.name}”, which looked like the same one. Check that it is.`);
     if (!existing) {
       const archived = db.prepare('SELECT 1 FROM vendors WHERE lower(name) = lower(?)').get(facts.vendor);
       if (archived) return fail(filename, `The vendor “${facts.vendor}” is archived. Restore it, then drop the bill again.`);
@@ -348,14 +367,21 @@ export function createBillScan(ctx: BillScanCtx) {
     const expenses = charge.filter((a) => a.type === 'expense');
     if (!usual && expenses.length) {
       const asked = lines.map((l, i) => ({ id: String(i), date: '', description: l.d, amount: -1n, accountId: '' }));
-      const out = await askModelLive(asked, expenses, () => {});
+      const out = await inSlot(() => askModelLive(asked, expenses, () => {}));
       for (const [id, p] of out.picks) picks.set(id, p.accountId);
     }
 
     // The reading above took time and ran after the request ended: the draft is made as the person who dropped the file, and only if they
     // may still do it (a role changed or an account switched off in the meantime stops it here).
     return ctx.as(starter, () => { requirePerm('sales.write'); return tx(() => {
-      let vendor = existing;
+      // Another drop of the same file or the same bill may have finished while this one was being read: look again, right where it counts.
+      const sameFile = db.prepare("SELECT b.id FROM attachments a JOIN bills b ON b.id = a.parent_id WHERE a.parent_kind = 'bill' AND a.sha256 = ?").get(sha) as Row | undefined;
+      if (sameFile) return { ...fail(filename, 'This exact file is already attached to a bill.'), status: 'duplicate' as const, billId: sameFile.id };
+      let vendor = existing ?? matchVendor(facts.vendor, db.prepare('SELECT id, name FROM vendors WHERE archived = 0').all() as { id: string; name: string }[]); // it may have been made a moment ago by the other drop
+      if (vendor && facts.number) {
+        const twin = db.prepare("SELECT id FROM bills WHERE vendor_id = ? AND lower(vendor_ref) = lower(?) AND status <> 'voided'").get(vendor.id, facts.number) as Row | undefined;
+        if (twin) return { ...fail(filename, `${vendor.name}’s bill ${facts.number} is already in your books.`), status: 'duplicate' as const, billId: twin.id, vendorName: vendor.name };
+      }
       let created = false;
       if (!vendor) {
         const v = ctx.ops().createVendor({ name: facts.vendor, termsDays: Number(st.defaultTermsDays ?? 30) });
