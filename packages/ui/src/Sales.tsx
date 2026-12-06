@@ -2,6 +2,7 @@
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
+import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   api, ApiFailure, openFile,
@@ -47,16 +48,16 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
   const [view, setView] = useState<string | null>(params?.customerId ?? (params?.create ? 'new' : null));
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Customer[]>('/api/customers');
+  const [q, setQ] = useSearch();
   if (view) return <CustomerView id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
-  const rows = (list.data ?? []).filter((c) => showArchived || !c.archived);
+  const rows = (list.data ?? []).filter((c) => (showArchived || !c.archived) && matches(q, c.name, c.email, c.phone, `${c.termsDays} days`, fmt(c.owes), c.owes));
   return (
     <>
-      <div className="row"><h1 className="sronly">Customers</h1><span className="spacer" />
-        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
-      <p className="sub">Who you sell to, what they owe, and any credit they hold with you.</p>
+      <h1 className="sronly">Customers</h1>
+      <ListBar query={q} onQuery={setQ} what="customers" tip="Who you sell to, what they owe, and any credit they hold with you."><label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></ListBar>
       <Err msg={list.error} />
       <FitCard>
-        {rows.length === 0 ? <span className="muted">No customers yet. Add your first one.</span> : (
+        {rows.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No customers yet. Add your first one.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>Customer</th><th>Terms</th><th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th><th /></tr></thead>
             <tbody>{rows.map((c) => (
@@ -162,19 +163,21 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const [filter, setFilter] = useState('all');
   const list = useGet<(Invoice | CreditMemo)[]>(`/api/${base}?status=${filter}`);
+  const [q, setQ] = useSearch();
+  const shown = (list.data ?? []).filter((d) => matches(q, d.label, d.customerName, d.date, (d as Invoice).dueDate, d.displayStatus, fmt(d.total), d.total));
   const filters = kind === 'invoice' ? ['all', 'draft', 'open', 'overdue', 'paid', 'voided'] : ['all', 'draft', 'available', 'used', 'voided'];
   if (view) return <DocView kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   return (
     <>
       <h1 className="sronly">{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1>
-      <p className="sub">{kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'}</p>
+      <ListBar query={q} onQuery={setQ} what={kind === 'invoice' ? 'invoices' : 'credit memos'} tip={kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'} />
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
       <Err msg={list.error} />
       <FitCard>
-        {(list.data ?? []).length === 0 ? <span className="muted">Nothing here yet.</span> : (
+        {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">Nothing here yet.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th>{kind === 'invoice' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'invoice' ? 'Balance' : 'Unused'}</th></tr></thead>
-            <tbody>{(list.data ?? []).map((d) => (
+            <tbody>{shown.map((d) => (
               <tr key={d.id} className="click" onClick={() => setView(d.id)}>
                 <td>{d.label}</td><td>{d.customerName}</td><td>{d.date}</td>{kind === 'invoice' && <td>{(d as Invoice).dueDate}</td>}
                 <td><Chip s={d.displayStatus} />{kind === 'invoice' && (d as Invoice).daysOverdue > 0 && <span className="muted"> {(d as Invoice).daysOverdue}d late</span>}</td>
@@ -505,18 +508,20 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const list = useGet<Payment[]>('/api/payments');
+  const [q, setQ] = useSearch();
+  const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.customerName, p.date, p.method, p.status, fmt(p.amount), p.amount));
   if (view === 'new') return <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
   return (
     <>
       <h1 className="sronly">Payments</h1>
-      <p className="sub">Money received from customers. Anything not applied to an invoice stays as credit on the customer's account.</p>
+      <ListBar query={q} onQuery={setQ} what="payments" tip="Money received from customers. Anything not applied to an invoice stays as credit on the customer's account." />
       <Err msg={list.error} />
       <FitCard>
-        {(list.data ?? []).length === 0 ? <span className="muted">No payments yet.</span> : (
+        {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No payments yet.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Unapplied</th></tr></thead>
-            <tbody>{(list.data ?? []).map((p) => (
+            <tbody>{shown.map((p) => (
               <tr key={p.id} className="click" onClick={() => setView(p.id)}><td>{p.label}</td><td>{p.customerName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
                 <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
             </tbody>

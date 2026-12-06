@@ -3,6 +3,7 @@ import { FitCard } from './FitCard.tsx';
 import { Modal } from './Modal.tsx';
 import { ReasonModal } from './ReasonModal.tsx';
 import { Toggle } from './Toggle.tsx';
+import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
 import { formatAmount, formatCompact } from '@shared';
@@ -265,7 +266,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
           {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}
           {tab === 'periods' && <Periods fmt={fmt} />}
-          {tab === 'reports' && <Reports key={params?.report ?? 'home'} report={(params?.report ?? 'home') as ReportTab} fmt={fmt} accounts={accounts} go={go} />}
+          {tab === 'reports' && <Reports key={params?.report ?? 'home'} report={(params?.report ?? 'home') as ReportTab} fmt={fmt} accounts={accounts} settings={settings} go={go} />}
           {tab === 'admin' && <AdminHome go={go} healthBad={!!health && !health.ok} devOpen={devOpen} onToggleDev={() => setDevOpen(!devOpen)} />}
           {tab === 'audit' && <Audit />}
           {tab === 'users' && <Users me={me} onChanged={() => { void reload(); }} onProfile={(u) => { if (u.id === me.id) setMeNow(u); }} />}
@@ -286,6 +287,7 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
   const can = useCan();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [open, setOpen] = useState<string | 'new' | null>(create ? 'new' : null);
+  const [q, setQ] = useSearch();
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -296,6 +298,7 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
   const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
+  const shownEntries = entries.filter((e) => matches(q, e.number, e.date, e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
   const [posting, setPosting] = useState(false);
   const postAll = async () => {
     if (!await confirmBox(`Post ${postable} draft ${postable === 1 ? 'entry' : 'entries'}${drafts > postable ? ` (${drafts - postable} more cannot be posted and stay drafts)` : ''}? Posted entries are locked.`)) return;
@@ -310,19 +313,19 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
 
   return (
     <>
-      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, marginBottom: 12 }}>
-        <div><h1 className="sronly">Journal</h1><p className="sub" style={{ margin: 0 }}>Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.</p></div>
+      <h1 className="sronly">Journal</h1>
+      <ListBar query={q} onQuery={setQ} what="journal entries" tip="Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.">
         <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
           title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
           onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>
-      </div>
+      </ListBar>
       <Notify kind="err" message={error} />
       <FitCard>
-        {entries.length === 0 ? <span className="muted">No entries yet. Create your first one.</span> : (
+        {shownEntries.length === 0 ? (q.trim() && entries.length > 0 ? <NoMatches query={q} /> : <span className="muted">No entries yet. Create your first one.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Date</th><th>Memo</th><th>Status</th><th className="num">Amount</th></tr></thead>
             <tbody>
-              {entries.map((e) => (
+              {shownEntries.map((e) => (
                 <tr key={e.id} className={'click' + (open === e.id ? ' selected' : '')} aria-selected={open === e.id} onClick={() => setOpen(e.id)}>
                   <td>{e.number ?? '—'}</td><td>{e.date}</td><td>{e.memo || <span className="muted">(no memo)</span>}</td>
                   <td>
@@ -578,18 +581,19 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
   };
   const act = async (fn: () => Promise<unknown>) => { setError(null); setIssues([]); try { await fn(); setEditing(null); onChanged(); } catch (e) { fail(e); } };
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
-  const shown = accounts.filter((a) => showArchived || !a.archived);
+  const [q, setQ] = useSearch();
+  const shown = accounts.filter((a) => (showArchived || !a.archived) && matches(q, a.code, a.name, a.type));
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <h1 className="sronly">Accounts</h1>
-      <p className="sub">Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.</p>
+      <ListBar query={q} onQuery={setQ} what="accounts" tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history." />
       <Notify kind="err" message={error} />
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
         <div className="scrolltable" style={{ marginTop: 0 }}><table>
           <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" /></th></tr></thead>
-          <tbody>{shown.map((a) => (
+          <tbody>{shown.length === 0 && <tr><td colSpan={6} className="muted">Nothing matches “{q.trim()}”.</td></tr>}{shown.map((a) => (
             <tr key={a.id}>
               {editing?.id === a.id ? (<>
                 <td><input style={{ width: 90 }} value={editing.code} onChange={(e) => setEditing({ ...editing, code: e.target.value })} className={iss('code') ? 'bad' : ''} /></td>
@@ -694,7 +698,25 @@ const REPORT_SECTIONS: { title: string; items: [ReportTab, string, string][] }[]
 const REPORTS: [ReportTab, string][] = REPORT_SECTIONS.flatMap((s) => s.items.map(([r, t]): [ReportTab, string] => [r, t]));
 
 /** One report at a time; the menu or the landing page chooses which. */
-function Reports({ report: tab, fmt, accounts, go }: { report: ReportTab; fmt: (v: string) => string; accounts: Account[]; go: (t: string, p?: unknown) => void }) {
+/** One account's entries behind a figure on a report, with the figure itself so the entries can prove they add up to it. */
+type LedgerQuery = { accountId: string; from?: string; to?: string; preClosing?: boolean; kind: 'activity' | 'balance'; expected: string };
+type LedgerCtx = { open: (entryId: string) => void; selected: string | null };
+type DrillRow = { accountId: string; code: string; name: string; amount: string };
+type Expand = { has: (id: string) => boolean; toggle: (id: string) => void };
+type Ledger = { ctx: LedgerCtx; expand: Expand; what: string; query: (r: DrillRow) => LedgerQuery };
+const useExpand = (): Expand => {
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  return { has: (id) => open.has(id), toggle: (id) => setOpen((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; }) };
+};
+
+function Reports({ report: tab, fmt, accounts, settings, go }: { report: ReportTab; fmt: (v: string) => string; accounts: Account[]; settings: Settings; go: (t: string, p?: unknown) => void }) {
+  // the entry opened from a drill-down shows in a slide-out over the report, so the report and what was expanded stay where they are
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [openEntry, setOpenEntry] = useState<string | null>(null);
+  const loadEntries = useCallback(async () => { try { setEntries(await api<Entry[]>('GET', '/api/entries')); } catch { /* the report itself still shows */ } }, []);
+  useEffect(() => { if (openEntry) void loadEntries(); }, [openEntry, loadEntries]);
+  const entry = entries.find((e) => e.id === openEntry);
+  const ctx: LedgerCtx = { open: setOpenEntry, selected: openEntry };
   if (tab === 'home') {
     return (
       <>
@@ -719,33 +741,83 @@ function Reports({ report: tab, fmt, accounts, go }: { report: ReportTab; fmt: (
     <>
       <h1 className="sronly">{REPORTS.find(([r]) => r === tab)?.[1] ?? 'Reports'}</h1>
       <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
-      {tab === 'is' && <IncomeStatementView fmt={fmt} />}
-      {tab === 'bs' && <BalanceSheetView fmt={fmt} />}
+      {tab === 'is' && <IncomeStatementView fmt={fmt} ctx={ctx} />}
+      {tab === 'bs' && <BalanceSheetView fmt={fmt} ctx={ctx} />}
       {tab === 'cf' && <CashFlowView fmt={fmt} />}
       {tab === 'eq' && <EquityStatementView fmt={fmt} />}
       {tab === 'tax' && <SalesTaxView fmt={fmt} />}
-      {tab === 'tb' && <TrialBalanceView fmt={fmt} />}
+      {tab === 'tb' && <TrialBalanceView fmt={fmt} ctx={ctx} />}
       {tab === 'gl' && <GeneralLedgerView fmt={fmt} accounts={accounts} />}
       {tab === 'ar' && <AgingView fmt={fmt} />}
       {tab === 'ap' && <ApAgingView fmt={fmt} />}
+      {openEntry && <Slideout tone={entry?.status === 'draft' ? 'draft' : entry?.status === 'posted' ? (entry.reversalOf ? 'reversal' : 'posted') : undefined}
+        title={entry ? `${entry.status === 'posted' ? 'Posted' : 'Draft'} - ${entry.memo || '(no memo)'}` : 'Journal entry'} onClose={() => setOpenEntry(null)}>
+        {entry ? <EntryEditor key={openEntry} accounts={accounts} settings={settings} fmt={fmt} entry={entry}
+          onClose={() => { setOpenEntry(null); void loadEntries(); }} onOpen={async (id) => { await loadEntries(); setOpenEntry(id); }} /> : <span className="muted">Loading…</span>}
+      </Slideout>}
     </>
   );
 }
 
 const Err = ({ msg }: { msg: string | null }) => <Notify kind="err" message={msg} />;
-const Section = ({ title, rows, total, totalLabel, fmt }: { title: string; rows: { accountId: string; code: string; name: string; amount: string }[]; total?: string; totalLabel?: string; fmt: (v: string) => string }) => (
+/** An account name that opens and closes the entries behind its figure, right under the row. */
+const RowToggle = ({ open, onClick, children }: { open: boolean; onClick: () => void; children: React.ReactNode }) => (
+  <button className="crumblink rowtoggle" aria-expanded={open} title={open ? 'Hide the entries' : 'Show the entries behind this figure'} onClick={onClick}><span aria-hidden="true" className="rowchev">{open ? '▾' : '▸'}</span>{children}</button>
+);
+
+/** The entries of one account over the dates a report covers, shown inside the report. They come to the figure that was clicked, and the line below says so. */
+function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt: (v: string) => string }) {
+  const { data, error } = useReport<GeneralLedger>('/api/reports/general-ledger' + qs({ accountId: q.accountId, from: q.from, to: q.to, preClosing: q.preClosing ? '1' : undefined }));
+  const acc = data?.accounts[0];
+  if (error) return <Err msg={error} />;
+  if (!acc) return <span className="muted">Loading…</span>;
+  const ours = q.kind === 'activity' ? acc.activity : acc.closingBalance;
+  return (
+    <>
+      <table>
+        <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
+        <tbody>
+          {q.kind === 'balance' && <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>}
+          {acc.lines.map((l, i) => (
+            <tr key={i} className={'click' + (ledger.ctx.selected === l.entryId ? ' selected' : '')} aria-selected={ledger.ctx.selected === l.entryId} onClick={() => ledger.ctx.open(l.entryId)}>
+              <td>{l.date}</td><td>{l.entryNumber}</td><td>{l.lineMemo || l.memo}{l.source === 'year_end_close' && <> <span className="chip draft">year-end close</span></>}</td>
+              <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
+          ))}
+          {acc.lines.length === 0 && <tr><td colSpan={6} className="muted">No entries in this period.</td></tr>}
+        </tbody>
+      </table>
+      <p style={{ margin: '8px 0 0' }}>{ours === q.expected
+        ? <><span className="chip posted">matches</span> <span className="muted">These entries come to {fmt(ours)}, the figure above.</span></>
+        : <><span className="chip rev">differs</span> <span className="muted">The {ledger.what} shows {fmt(q.expected)} but these entries come to {fmt(ours)}.</span></>}</p>
+    </>
+  );
+}
+
+const Section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: string; rows: DrillRow[]; total?: string; totalLabel?: string; fmt: (v: string) => string; ledger?: Ledger }) => (
   <>
     <tr><td colSpan={3} style={{ paddingTop: 14 }}><b>{title}</b></td></tr>
     {rows.length === 0 && <tr><td colSpan={3} className="muted">None</td></tr>}
-    {rows.map((r) => <tr key={r.accountId}><td style={{ width: 70 }}>{r.code}</td><td>{r.name}</td><td className="num">{fmt(r.amount)}</td></tr>)}
+    {rows.map((r) => {
+      const can = !!ledger && r.accountId !== 'unclosed';
+      const open = can && ledger!.expand.has(r.accountId);
+      return (
+        <Fragment key={r.accountId}>
+          <tr><td style={{ width: 70 }}>{r.code}</td><td>{can ? <RowToggle open={open} onClick={() => ledger!.expand.toggle(r.accountId)}>{r.name}</RowToggle> : r.name}</td><td className="num">{fmt(r.amount)}</td></tr>
+          {open && <tr><td /><td colSpan={2} className="inline-ledger"><InlineLedger q={ledger!.query(r)} ledger={ledger!} fmt={fmt} /></td></tr>}
+        </Fragment>
+      );
+    })}
     {total !== undefined && <tr><td /><td><b>{totalLabel ?? `Total ${title.toLowerCase()}`}</b></td><td className="num"><b>{fmt(total)}</b></td></tr>}
   </>
 );
 
-function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
+function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: LedgerCtx }) {
   const [r, setR] = useState<{ from?: string; to?: string; basis?: string }>({});
+  const expand = useExpand();
   const { data, error, refresh } = useReport<IncomeStatement>('/api/reports/income-statement' + qs(r));
   const cash = r.basis === 'cash';
+  // the ledger is kept on the accrual basis, so only accrual figures can be traced into it; closing entries are left out, as the statement leaves them out
+  const ledger: Ledger | undefined = cash || !data ? undefined : { ctx, expand, what: 'income statement', query: (row) => ({ accountId: row.accountId, from: data.from, to: data.to, preClosing: true, kind: 'activity', expected: row.amount }) };
   return (
     <FitCard>
       <div className="row">
@@ -759,8 +831,8 @@ function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
       </div>
       <Err msg={error} />
       {data && <div className="scrolltable"><table><tbody>
-        <Section title="Revenue" rows={data.revenue} total={data.totalRevenue} fmt={fmt} />
-        <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} fmt={fmt} />
+        <Section title="Revenue" rows={data.revenue} total={data.totalRevenue} fmt={fmt} ledger={ledger} />
+        <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} fmt={fmt} ledger={ledger} />
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>{data.netIncome.startsWith('-') ? 'Net loss' : 'Net income'}</b></td><td className="num"><b>{fmt(data.netIncome)}</b></td></tr>
       </tbody></table></div>}
@@ -778,9 +850,11 @@ function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
   );
 }
 
-function BalanceSheetView({ fmt }: { fmt: (v: string) => string }) {
+function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: LedgerCtx }) {
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const expand = useExpand();
   const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf }));
+  const ledger: Ledger | undefined = data ? { ctx, expand, what: 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, kind: 'balance', expected: row.amount }) } : undefined;
   return (
     <FitCard>
       <div className="row">
@@ -790,9 +864,9 @@ function BalanceSheetView({ fmt }: { fmt: (v: string) => string }) {
       </div>
       <Err msg={error} />
       {data && <div className="scrolltable"><table><tbody>
-        <Section title="Assets" rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
-        <Section title="Liabilities" rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
-        <Section title="Equity" rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
+        <Section title="Assets" ledger={ledger} rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
+        <Section title="Liabilities" ledger={ledger} rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
+        <Section title="Equity" ledger={ledger} rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
         <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>
@@ -801,9 +875,10 @@ function BalanceSheetView({ fmt }: { fmt: (v: string) => string }) {
   );
 }
 
-function TrialBalanceView({ fmt }: { fmt: (v: string) => string }) {
+function TrialBalanceView({ fmt, ctx }: { fmt: (v: string) => string; ctx: LedgerCtx }) {
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
   const [pre, setPre] = useState(false);
+  const expand = useExpand();
   const { data, error, refresh } = useReport<TrialBalance>('/api/reports/trial-balance' + qs({ asOf, preClosing: pre ? '1' : undefined }));
   return (
     <FitCard>
@@ -817,7 +892,11 @@ function TrialBalanceView({ fmt }: { fmt: (v: string) => string }) {
       {data && <div className="scrolltable"><table>
         <thead><tr><th>Code</th><th>Account</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
-          {data.accounts.map((a) => <tr key={a.accountId}><td>{a.code}</td><td>{a.name}</td><td className="num">{fmt(a.debit)}</td><td className="num">{fmt(a.credit)}</td><td className="num">{fmt(a.balance)}</td></tr>)}
+          {data.accounts.map((a) => { const open = expand.has(a.accountId); return (
+            <Fragment key={a.accountId}>
+              <tr><td>{a.code}</td><td><RowToggle open={open} onClick={() => expand.toggle(a.accountId)}>{a.name}</RowToggle></td><td className="num">{fmt(a.debit)}</td><td className="num">{fmt(a.credit)}</td><td className="num">{fmt(a.balance)}</td></tr>
+              {open && <tr><td /><td colSpan={4} className="inline-ledger"><InlineLedger ledger={{ ctx, expand, what: 'trial balance', query: () => ({ accountId: a.accountId, to: asOf, preClosing: pre, kind: 'balance', expected: a.balance }) }} q={{ accountId: a.accountId, to: asOf, preClosing: pre, kind: 'balance', expected: a.balance }} fmt={fmt} /></td></tr>}
+            </Fragment>); })}
           <tr><td /><td><b>Total</b></td><td className="num"><b>{fmt(data.totalDebit)}</b></td><td className="num"><b>{fmt(data.totalCredit)}</b></td>
             <td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance</span>}</td></tr>
         </tbody></table></div>}
@@ -1210,19 +1289,20 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
 function Audit() {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [open, setOpen] = useState<number | null>(null);
+  const [q, setQ] = useSearch();
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => { api<AuditRow[]>('GET', '/api/audit?limit=200').then(setRows).catch((e) => setError(e.message)); }, []);
   useEffect(() => { load(); }, [load]);
   return (
     <>
-      <div className="row"><h1 className="sronly">Audit trail</h1><span className="spacer" /><button className="btn" onClick={load}>Refresh</button></div>
-      <p className="sub">Every change, newest first. This record is append-only: it cannot be edited or deleted.</p>
+      <h1 className="sronly">Audit trail</h1>
+      <ListBar query={q} onQuery={setQ} what="the audit trail" tip="Every change, newest first. This record is append-only: it cannot be edited or deleted."><button className="btn" onClick={load}>Refresh</button></ListBar>
       <Notify kind="err" message={error} />
       <FitCard>
         <div className="scrolltable"><table>
           <thead><tr><th>When</th><th>Who</th><th>What</th><th>Record</th></tr></thead>
           <tbody>
-            {rows.map((r) => (
+            {rows.filter((r) => matches(q, r.at, r.user, r.table, r.table.replace(/_/g, ' '), r.action, r.action.replace(/_/g, ' '), r.recordId)).map((r) => (
               <Fragment key={r.id}>
                 <tr className="click" onClick={() => setOpen(open === r.id ? null : r.id)}>
                   <td>{r.at.slice(0, 19).replace('T', ' ')}</td><td>{r.user}</td><td>{r.table.replace(/_/g, ' ')} · {r.action.replace(/_/g, ' ')}</td><td className="muted">{r.recordId.slice(0, 8)}</td>

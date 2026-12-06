@@ -90,7 +90,7 @@ export type BalanceSheet = {
   totalAssets: string; totalLiabilities: string; totalEquity: string; totalLiabilitiesAndEquity: string; balanced: boolean; difference: string;
 };
 export type LedgerAccount = {
-  accountId: string; code: string; name: string; type: string; normalBalance: string; openingBalance: string; closingBalance: string;
+  accountId: string; code: string; name: string; type: string; normalBalance: string; openingBalance: string; closingBalance: string; activity: string;
   totalDebit: string; totalCredit: string;
   lines: { date: string; entryNumber: number; entryId: string; memo: string; lineMemo: string; source: string; debit: string; credit: string; balance: string }[];
 };

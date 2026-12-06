@@ -2,6 +2,7 @@
 // every decision it should refuse. These screens show what it says, in the order a person works: choose, check, import, decide.
 import { Toggle } from './Toggle.tsx';
 import { Modal } from './Modal.tsx';
+import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { confirmBox } from './Confirm';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -92,6 +93,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   const [onlyWaiting, setOnlyWaiting] = useState(params?.view === 'waiting');
   const can = useCan();
   const statements = useGet<BankStatement[]>('/api/bank/statements');
+  const [needle, setNeedle] = useSearch();
   const [error, setError] = useState<string | null>(null);
   if (mode === 'import') return <ImportWizard fmt={fmt} accounts={accounts} onCancel={() => setMode('list')} onDone={(id) => { setMode('list'); setOpen(id); statements.reload(); }} />;
   const remove = async (s: BankStatement) => {
@@ -102,15 +104,15 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   if (current || onlyWaiting) return <LinesPage statement={current} fmt={fmt} accounts={accounts} go={go} onChanged={statements.reload} onAccountsChanged={onAccountsChanged} onBack={() => { setOpen(null); setOnlyWaiting(false); }} />;
   return (
     <>
-      <div className="row"><h1 className="sronly">Bank</h1><span className="spacer" />
-        </div>
-      <p className="sub">Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.</p>
+      <h1 className="sronly">Bank</h1>
+      <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself." />
       <Err msg={error ?? statements.error} />
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
           ? <p className="muted" style={{ margin: 0 }}>No statements yet. Export a CSV file from your bank’s website and import it here.</p>
           : <div className="scrolltable"><table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
-            {statements.data.map((s) => (
+            {!statements.data.some((s) => matches(needle, s.account, s.filename, s.periodFrom, s.periodTo, s.counts.new > 0 ? 'waiting' : 'all decided')) && <tr><td colSpan={8} className="muted">Nothing matches “{needle.trim()}”.</td></tr>}
+            {statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, s.periodTo, s.counts.new > 0 ? 'waiting' : 'all decided')).map((s) => (
               <tr key={s.id} style={open === s.id ? { background: 'var(--hover, rgba(0,0,0,.04))' } : undefined}>
                 <td>{s.account}</td><td>{s.filename}</td><td>{s.periodFrom} → {s.periodTo}</td>
                 <td className="num">{fmt(s.opening)}</td><td className="num">{fmt(s.closing)}</td><td className="num">{s.lineCount}{s.skippedCount ? ` (+${s.skippedCount} repeated)` : ''}</td>
@@ -156,15 +158,19 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
   const q = statement ? `statementId=${statement.id}` : 'state=new';
   const lines = useGet<{ total: number; lines: BankLine[] }>(`/api/bank/lines?${q}&limit=500`);
   const [error, setError] = useState<string | null>(null);
+  const [needle, setNeedle] = useSearch();
   const [active, setActive] = useState<{ id: string; how: 'match' | 'code' | 'ignore' } | null>(null);
   const done = (msg: string) => { toast(msg); setActive(null); lines.reload(); onChanged(); };
   const undo = async (l: BankLine) => { try { await api('POST', `/api/bank/lines/${l.id}/undo`); done('Undone.'); } catch (e) { fail(e, setError); } };
+  const shown = (lines.data?.lines ?? []).filter((l) => matches(needle, l.date, l.description, l.amount, fmt(l.amount), l.state, l.note, l.match?.party, l.entry?.number));
   return (
+    <>
+    <ListBar query={needle} onQuery={setNeedle} what="bank lines" tip="Decide each line: match a payment, make a draft entry, or set it aside." />
     <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
       <Err msg={error ?? lines.error} />
-      {!lines.data ? <p className="muted">Loading…</p> : lines.data.lines.length === 0 ? <p className="muted">Nothing here.</p> :
+      {!lines.data ? <p className="muted">Loading…</p> : lines.data.lines.length === 0 ? <p className="muted">Nothing here.</p> : shown.length === 0 ? <NoMatches query={needle} /> :
         <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Decision</th><th /></tr></thead><tbody>
-          {lines.data.lines.map((l) => (
+          {shown.map((l) => (
             <Fragment key={l.id}>
               <tr>
                 <td style={{ whiteSpace: 'nowrap' }}>{l.date}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
@@ -186,8 +192,9 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
               </td></tr>}
             </Fragment>))}
         </tbody></table></div>}
-      {lines.data && lines.data.total > lines.data.lines.length && <div className="muted">Showing the first {lines.data.lines.length} of {lines.data.total}.</div>}
+      {lines.data && lines.data.total > lines.data.lines.length && <div className="muted">Showing the first {lines.data.lines.length} of {lines.data.total}. The search looks only at these.</div>}
     </div>
+    </>
   );
 }
 

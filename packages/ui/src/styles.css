@@ -351,3 +351,15 @@ input.combo::placeholder { color: var(--ink); opacity: .75; }
 .toggle[aria-checked="true"] .toggle-track { background: var(--accent); }
 .toggle[aria-checked="true"] .toggle-knob { transform: translateX(12px); }
 @media (prefers-reduced-motion: reduce) { .toggle-track, .toggle-knob { transition: none; } }
+
+/* a report row that opens the entries behind its figure, right under it */
+.rowtoggle { display: inline-flex; align-items: baseline; gap: 6px; text-align: left; }
+.rowchev { width: 14px; color: var(--ink); opacity: .7; font-size: 15px; line-height: 1; }
+td.inline-ledger { padding: 4px 8px 12px; background: color-mix(in srgb, var(--accent) 5%, transparent); border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+td.inline-ledger table { font-size: 13px; }
+
+/* the row above a list: search left, the page's short help line centered, controls right */
+.listbar { display: grid; grid-template-columns: 1fr minmax(0, 2fr) 1fr; align-items: center; gap: 12px; margin: 0 0 12px; min-height: 34px; }
+.listbar .listsearch { width: 100%; max-width: 260px; justify-self: start; }
+.listbar .listtip { margin: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listbar .listright { display: flex; gap: 10px; align-items: center; justify-content: flex-end; }

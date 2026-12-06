@@ -175,7 +175,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && path === '/api/reports/cash-flow') return service.cashFlow(Object.fromEntries(query));
     if (method === 'GET' && path === '/api/reports/equity-statement') return service.equityStatement(Object.fromEntries(query));
     if (method === 'GET' && path === '/api/reports/sales-tax') return service.salesTaxSummary(Object.fromEntries(query));
-    if (method === 'GET' && path === '/api/reports/general-ledger') return service.generalLedger(Object.fromEntries(query));
+    if (method === 'GET' && path === '/api/reports/general-ledger') return service.generalLedger({ ...Object.fromEntries(query), preClosing: query.get('preClosing') === '1' ? true : undefined });
     if (method === 'GET' && path === '/api/fiscal-years') return service.listFiscalYears();
     if ((m = path.match(/^\/api\/fiscal-years\/(\d{4})\/(preview|close|reopen)$/))) {
       const y = Number(m[1]);

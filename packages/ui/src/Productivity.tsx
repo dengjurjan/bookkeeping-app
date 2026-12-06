@@ -2,6 +2,7 @@
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
+import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -70,6 +71,8 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
   const canSales = useCan()('sales.write');
   const canEntries = useCan()('entries.write');
   const list = useGet<RecurringTemplate[]>('/api/recurring');
+  const [q, setQ] = useSearch();
+  const shown = (list.data ?? []).filter((t) => matches(q, t.name, KIND[t.kind], FREQ[t.frequency], t.nextDate, t.status, t.mode === 'post' ? 'posts it' : 'saves a draft'));
   const [view, setView] = useState<string | null>(create ? 'new' : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,17 +91,17 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
   return (
     <>
       <h1 className="sronly">Recurring</h1>
-      <p className="sub">Invoices, bills and journal entries that repeat. Nothing runs by itself: press Run when you want what is due to be created.</p>
+      <ListBar query={q} onQuery={setQ} what="templates" tip="Invoices, bills and journal entries that repeat. Nothing runs by itself: press Run when you want what is due to be created." />
       <Err msg={error ?? list.error} />
       <div className="card">
         <div className="row"><b>{dueTotal === 0 ? 'Nothing is due' : `${dueTotal} due`}</b><span className="spacer" />
           <button className="btn primary" disabled={busy || dueTotal === 0 || (!canSales && !canEntries)} onClick={run}>{busy ? 'Running…' : 'Run what is due'}</button></div>
       </div>
       <FitCard>
-        {(list.data ?? []).length === 0 ? <span className="muted">No templates yet.</span> : (
+        {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No templates yet.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>Name</th><th>Makes</th><th>Repeats</th><th>Next</th><th>Then</th><th>Status</th><th className="num">Due</th></tr></thead>
-            <tbody>{(list.data ?? []).map((t) => (
+            <tbody>{shown.map((t) => (
               <tr key={t.id} className="click" onClick={() => setView(t.id)}>
                 <td>{t.name}</td><td>{KIND[t.kind]}</td><td className="muted">{FREQ[t.frequency]}</td><td>{t.status === 'finished' ? '—' : t.nextDate}</td>
                 <td className="muted">{t.mode === 'post' ? 'posts it' : 'saves a draft'}</td>

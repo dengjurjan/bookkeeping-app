@@ -1265,12 +1265,13 @@ export function createService(
   function generalLedger(input: unknown = {}) {
     const q = parseQuery(input);
     const t = today();
-    const from = q.from ?? fyRange(fiscalYearOf(t)).start;
     const to = q.to ?? t;
+    const from = q.from ?? fyRange(fiscalYearOf(to)).start; // the fiscal year the end date falls in, so a report drilled into as of last year opens on last year
+    const noClosing = !!q.preClosing; // drilling into a figure that leaves the year-end closing entries out must leave them out here too
     if (from > to) throw new ApiError(422, 'validation_failed', 'The start date is after the end date', [{ path: 'from', message: 'Must not be after the end date' }]);
     if (q.accountId && !db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(q.accountId))
       throw new ApiError(404, 'not_found', 'Account not found');
-    const opening = new Map(balances({ before: from }).map((r) => [r.id, r.balance]));
+    const opening = new Map(balances({ before: from, excludeClosing: noClosing }).map((r) => [r.id, r.balance]));
     const accounts = [];
     for (const a of balances({}).filter((r) => !q.accountId || r.id === q.accountId)) {
       const lines = db
@@ -1278,7 +1279,7 @@ export function createService(
           `SELECT e.date, e.number, e.id AS entry_id, e.memo, e.source, l.memo AS line_memo,
                   CAST(l.debit AS TEXT) AS debit, CAST(l.credit AS TEXT) AS credit
            FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted'
-           WHERE l.account_id = ? AND e.date >= ? AND e.date <= ? ORDER BY e.date, e.number, l.line_no`,
+           WHERE l.account_id = ? AND e.date >= ? AND e.date <= ?${noClosing ? " AND e.source <> 'year_end_close'" : ''} ORDER BY e.date, e.number, l.line_no`,
         )
         .all(a.id, from, to) as Row[];
       const open = opening.get(a.id) ?? 0n;
@@ -1298,7 +1299,7 @@ export function createService(
       });
       accounts.push({
         accountId: a.id, code: a.code, name: a.name, type: a.type, normalBalance: a.normal,
-        openingBalance: toCanonical(open), lines: out,
+        openingBalance: toCanonical(open), lines: out, activity: toCanonical(running - open),
         totalDebit: toCanonical(td), totalCredit: toCanonical(tc), closingBalance: toCanonical(running),
       });
     }

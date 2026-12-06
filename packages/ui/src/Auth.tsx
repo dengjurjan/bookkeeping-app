@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { FitCard } from './FitCard.tsx';
+import { ListBar, matches, useSearch } from './ListBar.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
@@ -77,6 +78,7 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
     catch (e) { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); return false; }
   };
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  const [q, setQ] = useSearch();
   const eligible = users.filter((u) => u.active);
   const activeOwners = users.filter((u) => u.role === 'owner' && u.active).length;
   // The engine refuses these too. Disabling them here just stops the buttons looking usable when they are not.
@@ -87,13 +89,13 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
   return (
     <>
       <h1 className="sronly">Users</h1>
-      <p className="sub">Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do.</p>
+      <ListBar query={q} onQuery={setQ} what="users" tip="Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do." />
       <Problem error={error} issues={issues} />
       <FitCard>
         <div className="scrolltable"><table>
           <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th /></tr></thead>
           <tbody>
-            {users.map((u) => (
+            {users.filter((u) => matches(q, u.name, u.username, u.role, u.active ? 'active' : 'inactive')).map((u) => (
               <tr key={u.id}>
                 <td><span className="who-cell"><Avatar user={u} size={26} /><span>{u.name}{u.id === me.id && <span className="muted"> (you)</span>}</span></span></td>
                 <td className="muted">{u.username}</td>
