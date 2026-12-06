@@ -308,6 +308,34 @@ Decisions made while building M9:
 - **Enforcement (migration 11, `users_profile_valid_insert/update`).** Database: names go together, 1 to 39 characters, no padding, double spaces or control characters; picture, type and fingerprint go together; type matches the file signature; shown name rule. Engine: the same with plain-language messages, permission (self or owner, 403 before 404 so nothing leaks), pixel limits. Health check `profiles_valid`. Tests: `profile.test.ts` (13: rules at every layer, raw-SQL attacks, upgrade of an older company, permissions, pictures of each type, oversize and disguised files, audit, health check, HTTP).
 - **Where this is stored.** Per-person settings that are not part of the books (for example menu preferences) would belong in the person's own record in the company file; today the menu keeps no state, so nothing is stored.
 
+### Document intake: bank and card statements, receipts, invoices (M10; M10a built, M10b and M10c not yet)
+
+**M10a status (built).** Statements from CSV, end to end: migration 13 (`bank_statements`, `bank_lines`, 17 triggers), the reader (`bank-read.ts`), the engine (`bank.ts`), right `bank.write` (owner, bookkeeper), routes under `/api/bank/...`, two health checks (`bank_totals`, `bank_links`), the Bank screen (import wizard with column mapping and the add-up proof, lines workbench: match, make a draft entry, ignore, undo) and a dashboard attention item. 30 tests in `bank.test.ts`, including direct-SQL attacks on each trigger and the HTTP routes. The Bank screen has been type-checked but not yet looked at in a running window.
+
+One thing the arithmetic cannot settle: a file whose balances only follow when read with the opposite sign is consistent either way, so the import refuses it until the person types the closing balance as printed on the statement.
+
+**Decided with the owner.** First version = import and match (not full reconciliation). Formats: CSV and PDF. Journal entries from statement lines are created as drafts. A PDF is read by Apple's on-device model (nothing leaves the computer), shown on a review screen, and only becomes drafts when the person confirms. The model also says what kind of document it is: bank statement, credit card statement, receipt or invoice.
+
+**Probed on the owner's Mac (2026-12-05).** Swift 6.4 with the Command Line Tools builds against `FoundationModels`; the model is available (Apple M4, macOS 27.2); context is 8,192 tokens; structured output works through the runtime schema API (`DynamicGenerationSchema`), which needs no macros (the `@Generable` macro plugin is not in the Command Line Tools); a sample invoice was classified correctly in 2.3 seconds. Not yet tried: long or messy documents and number accuracy.
+
+**Rule 1: the model proposes, the engine decides.** The model's output is data, never an instruction. It is parsed against a fixed schema; it has no tools and cannot call anything. A PDF can contain text written to steer a model, so nothing in the model's answer is trusted: every figure must appear verbatim in the text extracted from the PDF (otherwise it is flagged and cannot be confirmed), amounts and dates go through the same parsers as typed input, and every record is created through the same engine functions a click uses (same validation, same database safeguards).
+
+**Rule 2: numbers are read by code where code can do it.** Statements are long and a small model can slip on digits, so for statement tables the model only identifies the document and its structure (kind, bank, period, which column is what, date format); a deterministic reader pulls the rows by position. The model reads the few fields of a receipt or invoice (supplier, date, number, lines, tax, total), and each one is verified against the text.
+
+**Rule 3: a statement must add up.** Opening balance plus every line must equal the closing balance, to the cent, or the import is refused with the exact difference; with a running-balance column every row must follow from the one before, so the first misread row is named. The opening balance must equal the previous statement's closing for that account (a gap needs an explicit reason). Whatever read the file (CSV mapping, PDF reader, model), this check is the same, so a wrong read can never be saved.
+
+**Data.** `bank_statements` (account, source, file name, SHA-256 of the file, period, opening and closing balance, who and when; the same file cannot be imported twice for an account) and `bank_lines` (statement, sequence, date, description, signed amount, running balance if given, a fingerprint of account + date + amount + description + occurrence so overlapping statements never double-count, a state: new, matched, drafted, ignored, and the one record it points to). Lines never change after import; only their state does. A line points at exactly one of: an existing customer payment, an existing bill payment, or a draft journal entry (database CHECKs and unique indexes). The original PDF or CSV is stored as an attachment, so every number can be traced to its source. New right `bank.write` (owner and bookkeeper). Everything is written to the audit trail, and the health check re-proves the control totals and the links.
+
+**Kinds of document.**
+- Bank statement: lines for a bank (asset) account. A deposit can be matched to a customer payment already in the books (same account, same amount, nearby date), a withdrawal to a bill payment; anything else is coded to an account and becomes a draft entry (bank account against the chosen account).
+- Credit card statement: the same, for a card (liability) account, where a purchase raises what is owed and a payment lowers it, so signs follow the account's normal balance.
+- Receipt: money already spent: a draft journal entry (expense account against the paying account: cash, bank or card).
+- Invoice: a bill from a supplier becomes a draft bill for a vendor (existing or named for creation on confirm); an invoice the company issued is shown but is not created here (it belongs in Sales), and the review says so.
+
+**Platform.** The model is behind one small interface the engine defines; the desktop shell supplies it. On a Mac it is a Swift helper program bundled in the app (it reads a request on stdin and answers on stdout; the engine spawns it with no shell and a time limit). Where there is no model (Windows, Linux, an older Mac, Apple Intelligence off) CSV import still works in full, and a PDF is read by the deterministic reader alone, with the document kind chosen by the person.
+
+**Build order.** M10a statements from CSV end to end (database, engine, checks, review, matching, drafts, tests, screens). M10b PDF text reading and the deterministic statement reader. M10c the Apple model helper, document kinds, receipts and invoices. Each ends with its tests passing and the screens used by hand.
+
 ### Shipping (what only the owner can do)
 
 The build makes `Books-<version>-arm64.dmg` and `.zip` with `npm run desktop:dist` (and an unpacked app with `npm run desktop:pack`). These are **unsigned**, so macOS will warn on first launch (open with right-click, Open). To ship properly:
@@ -420,6 +448,10 @@ No app icon, no Intel Mac build, no Windows or Linux build (configured, not run)
 ### KP-11. Not in M9
 
 The **beta with real books** is still open: it needs someone to keep real books in it and report what is awkward. The development tools used for building (not shipped) carry known advisories. The accessibility work has not been tried with a screen reader or measured for contrast. The random runs find nothing today, but they only exercise what the harness knows to try; new features need new operations added to it. KP-1 (raw database access) is unchanged.
+
+### KP-12. Not in M10a
+
+A line whose draft entry was posted and later reversed stays "drafted" (the line keeps pointing at the posted entry; nothing flags it). Matching is by exact amount, same account and 30 days only; no rules, no OFX, no full reconciliation (ticking lines off against a closing balance). A statement's original file is kept as a BLOB inside the statement row, so it is covered by the company-file backup but not by the attachment export. PDF statements, receipts and invoices are M10b and M10c.
 
 ### Optional improvement: sales tax rate lookup
 

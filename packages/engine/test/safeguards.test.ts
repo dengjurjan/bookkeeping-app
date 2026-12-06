@@ -333,6 +333,7 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   'd16b04dbd35579e8ccb43ced4466a0974e73e2eceb0692da325f6ab7ada0d1e6',
   'e4ce18c02089faf4adc1e110b2f120e7a58b82634edccea7eb90f1b2f77e7913',
   '212543a9e408daa66caacba59fb900cdcf91f0ed11a4f278c346eb958229e47b',
+  '37d507013122d66bd64fdc84cedd279c2eca8e07f8c622ff64f4a9eae49f3829',
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

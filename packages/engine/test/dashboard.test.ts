@@ -39,7 +39,7 @@ test('an empty company shows zeros and an empty twelve months', () => {
   assert.deepEqual([d.yearToDate.revenue, d.yearToDate.expenses, d.yearToDate.netIncome], ['0', '0', '0']);
   assert.equal(d.months.length, 12);
   assert.ok(d.months.every((m) => m.revenue === '0' && m.expenses === '0'));
-  assert.deepEqual(d.attention, { draftDocuments: 0, recurringDue: 0 });
+  assert.deepEqual(d.attention, { draftDocuments: 0, recurringDue: 0, bankUndecided: 0 });
 });
 
 test('every figure on the dashboard equals what the reports say', () => {

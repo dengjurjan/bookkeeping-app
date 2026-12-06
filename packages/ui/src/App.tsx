@@ -13,13 +13,14 @@ import { ProfileScreen } from './Profile.tsx';
 import { ChooseCompany, CompanyScreen } from './Company.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
+import { BankScreen } from './Bank.tsx';
 import { HealthScreen, useHealth } from './Health.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
 import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 
-type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'company' | 'settings' | 'profile';
+type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'company' | 'settings' | 'profile';
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 type Boot =
@@ -160,7 +161,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
     { title: 'Dashboard', items: [['dashboard', 'Dashboard']] },
     { title: 'Sales', items: [['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']] },
     { title: 'Purchases', items: [['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']] },
-    { title: 'Accounting', items: [['journal', 'Journal'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']] },
+    { title: 'Accounting', items: [['journal', 'Journal'], ['bank', 'Bank'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']] },
     { title: 'Reports', items: [['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])] },
     { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
   ];
@@ -242,6 +243,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           )}
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring accounts={accounts} go={go} />}
+          {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
           {tab === 'journal' && <Journal accounts={accounts} settings={settings} fmt={fmt} />}
           {tab === 'accounts' && <Accounts accounts={accounts} onChanged={reload} />}

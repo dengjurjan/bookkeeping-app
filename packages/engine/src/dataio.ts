@@ -51,8 +51,8 @@ export function toCsv(cols: Col[], rows: Row[]): string {
   return '﻿' + [cols.map((c) => cell(c.label)).join(','), ...rows.map((r) => cols.map((c) => cell(r[c.key], c.num)).join(','))].join('\r\n') + '\r\n';
 }
 
-/** Reads CSV text: quotes, doubled quotes, commas and line breaks inside quotes, CRLF or LF. */
-export function parseCsv(textIn: string): string[][] {
+/** Reads CSV text: quotes, doubled quotes, the delimiter (a comma unless told otherwise) and line breaks inside quotes, CRLF or LF. */
+export function parseCsv(textIn: string, delimiter = ','): string[][] {
   const text = textIn.replace(/^﻿/, '');
   const out: string[][] = [];
   let row: string[] = [];
@@ -64,7 +64,7 @@ export function parseCsv(textIn: string): string[][] {
     if (quoted) {
       if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false; } else field += c;
     } else if (c === '"' && field === '') { quoted = true; sawAny = true; }
-    else if (c === ',') { row.push(field); field = ''; sawAny = true; }
+    else if (c === delimiter) { row.push(field); field = ''; sawAny = true; }
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && text[i + 1] === '\n') i++;
       if (sawAny || field !== '' || row.length) { row.push(field); out.push(row); }

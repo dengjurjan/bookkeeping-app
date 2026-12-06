@@ -1,0 +1,487 @@
+// Bank and card statements (M10a). Same principles as the other modules (PLAN.md section 12): the engine checks everything first and says why
+// in plain language, the database refuses the same things on its own (bank-schema.ts), and the health check proves the result.
+//
+// The one rule that makes a wrong reading impossible to save: a statement must add up. Opening balance + every line = closing balance, to
+// the cent, or nothing is stored. It does not matter what read the file (a CSV mapping now, a PDF and a language model later): they all
+// end here, so a misread digit, a flipped sign or a lost row is refused with the exact difference, never saved.
+import { createHash, randomUUID } from 'node:crypto';
+import type { ZodType } from 'zod';
+import type { Db } from './db.ts';
+import { ApiError } from './errors.ts';
+import { parseCsv } from './dataio.ts';
+import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
+import { bankCodeInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
+
+type Row = Record<string, any>;
+type Perm = 'read' | 'bank.write';
+
+export type BankCtx = {
+  db: Db;
+  tx: <T>(fn: () => T) => T;
+  validate: <T>(schema: ZodType<T>, input: unknown) => T;
+  log: (table: string, recordId: string, action: string, detail: unknown) => void;
+  actor: () => string;
+  requirePerm: (p: Perm) => void;
+  now: () => string;
+  getSettings: () => Row;
+  /** The same functions a person's click uses. Entries made from bank lines go through them, so they get the same rules and safeguards. */
+  ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown };
+};
+
+const refuse = (status: number, code: string, message: string, issues: Issue[] = []) => new ApiError(status, code, message, issues);
+export const MAX_STATEMENT_LINES = 20000;
+const PREVIEW_LINES = 500;
+
+export function createBank(ctx: BankCtx) {
+  const { db, tx, requirePerm } = ctx;
+  const places = () => Number(ctx.getSettings().amountDecimals);
+  const num = (v: unknown) => BigInt(String(v));
+  const str = (v: unknown) => (v === null || v === undefined ? null : toCanonical(num(v)));
+
+  // ================================================================= reading and checking (nothing is saved)
+  function accountFor(id: string) {
+    const a = db.prepare('SELECT id, code, name, type, archived FROM accounts WHERE id = ?').get(id) as Row | undefined;
+    const bad = (m: string) => refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accountId', message: m }]);
+    if (!a) throw bad('That account does not exist');
+    if (a.archived === 1) throw bad('That account is archived');
+    if (a.type !== 'asset' && a.type !== 'liability') throw bad('Statements belong to a bank, cash or card account (an asset or a liability)');
+    const st = ctx.getSettings();
+    if ([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId].includes(a.id))
+      throw bad(`${a.code} ${a.name} is kept by sales and purchase documents, not by a statement`);
+    return { id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, side: (a.type === 'asset' ? 1 : -1) as 1 | -1 };
+  }
+
+  type Analysis = {
+    ok: boolean;
+    issues: Issue[];
+    notes: string[];
+    input: BankStatementInput;
+    account: ReturnType<typeof accountFor>;
+    delimiter: ',' | ';' | '\t';
+    sha256: string;
+    ignoredRows: number;
+    lines: (ReadLine & { fingerprint: string; duplicate: boolean })[];
+    opening: bigint | null;
+    closing: bigint | null;
+    periodFrom: string | null;
+    periodTo: string | null;
+    skippedAmount: bigint;
+    previous: { closing: bigint; periodTo: string } | null;
+  };
+
+  function analyze(raw: unknown): Analysis {
+    const input = ctx.validate(bankStatementInput, raw);
+    const account = accountFor(input.accountId);
+    const side = BigInt(account.side);
+    const issues: Issue[] = [];
+    const notes: string[] = [];
+    const sha256 = createHash('sha256').update(input.csv, 'utf8').digest('hex');
+    const done = (p: Partial<Analysis>): Analysis => ({
+      ok: issues.length === 0, issues, notes, input, account, delimiter: ',', sha256, ignoredRows: 0, lines: [], opening: null, closing: null,
+      periodFrom: null, periodTo: null, skippedAmount: 0n, previous: null, ...p,
+    });
+
+    const before = db.prepare('SELECT created_at, filename FROM bank_statements WHERE account_id = ? AND sha256 = ?').get(account.id, sha256) as Row | undefined;
+    if (before) issues.push({ path: 'file', message: `This exact file was already imported as “${before.filename}” on ${String(before.created_at).slice(0, 10)}.` });
+
+    const delimiter = input.delimiter ?? detectDelimiter(input.csv);
+    const rows = parseCsv(input.csv, delimiter);
+    const read = readTable(rows, input.mapping);
+    issues.push(...read.issues);
+    if (read.issues.length) return done({ delimiter, ignoredRows: read.ignoredRows });
+    if (!read.lines.length) { issues.push({ path: 'file', message: 'No transactions were found with this mapping. Check which rows to skip and which columns hold the date and the amount.' }); return done({ delimiter, ignoredRows: read.ignoredRows }); }
+
+    // order, and the running balance if the file has one
+    const ordered = orderAndCheck(read.lines, account.side);
+    if (ordered.note) notes.push(ordered.note);
+    const shown = (v: bigint) => show(v * side);
+    for (const b of ordered.breaks.slice(0, 3)) {
+      const l = ordered.lines[b.index]!;
+      issues.push({ path: `row ${l.seq}`, message: `The balance does not follow: after ${l.date} “${l.description}” (${show(l.amount)}) it should be ${shown(b.expected)} but the file says ${shown(b.actual)}. Row: ${l.raw}` });
+    }
+    if (ordered.breaks.length > 3) issues.push({ path: 'file', message: `${ordered.breaks.length - 3} more rows break the running balance.` });
+    const lines = ordered.lines;
+    if (lines.length > MAX_STATEMENT_LINES) issues.push({ path: 'file', message: `A statement can have at most ${MAX_STATEMENT_LINES} lines.` });
+
+    // amounts must fit the company's decimals, or no entry could ever be made from them
+    const p = places();
+    const tooFine = lines.find((l) => !isWithinPlaces(l.amount < 0n ? -l.amount : l.amount, p));
+    if (tooFine) issues.push({ path: `row ${tooFine.seq}`, message: `${show(tooFine.amount)} has more decimal places than this company uses (${p}). Row: ${tooFine.raw}` });
+
+    // opening and closing: what the person says, what the file's running balance says; they must agree
+    const parseBal = (label: string, s: string | null | undefined): bigint | null => {
+      if (s === null || s === undefined || s.trim() === '') return null;
+      try { return parseMoney(s, input.mapping.numberStyle) * side; } catch (e) { issues.push({ path: label, message: `The ${label} balance ${(e as Error).message}` }); return null; }
+    };
+    const userOpen = parseBal('opening', input.openingBalance);
+    const userClose = parseBal('closing', input.closingBalance);
+    const hasBalance = lines.every((l) => l.balance !== null);
+    const fileOpen = hasBalance ? lines[0]!.balance! - lines[0]!.amount : null;
+    const fileClose = hasBalance ? lines[lines.length - 1]!.balance! : null;
+    if (userOpen !== null && fileOpen !== null && userOpen !== fileOpen) issues.push({ path: 'opening', message: `The opening balance you entered (${shown(userOpen)}) is not the one the file's running balance implies (${shown(fileOpen)}).` });
+    if (userClose !== null && fileClose !== null && userClose !== fileClose) issues.push({ path: 'closing', message: `The closing balance you entered (${shown(userClose)}) is not the last balance in the file (${shown(fileClose)}).` });
+    // a file read with the opposite balance sign is internally consistent whichever way it is read, so only the person's own figure can confirm it
+    if (ordered.flipped && userClose === null)
+      issues.push({ path: 'closing', message: 'The balances in this file run the opposite way to what this account type suggests, and a mirror-image reading adds up just as well. Enter the closing balance exactly as printed on the statement to confirm which way it is.' });
+    const opening = userOpen ?? fileOpen;
+    const closing = userClose ?? fileClose;
+    if (opening === null || closing === null)
+      issues.push({ path: 'balances', message: 'Enter the opening and the closing balance from the statement; this file has no running balance to take them from.' });
+
+    // the rule that matters: the statement adds up
+    const sum = lines.reduce((a, l) => a + l.amount, 0n);
+    if (opening !== null && closing !== null && opening + sum !== closing) {
+      const diff = closing - (opening + sum);
+      issues.push({
+        path: 'balances',
+        message: `The statement does not add up. Opening balance ${shown(opening)} plus the ${lines.length} lines (${shown(sum)}) is ${shown(opening + sum)}, but the closing balance is ${shown(closing)}: ${shown(diff < 0n ? -diff : diff)} ${diff * side > 0n ? 'is missing from the lines' : 'is too much in the lines'}. A misread amount, a missing row or the wrong sign setting would cause this.`,
+      });
+    }
+
+    // the period
+    const dates = lines.map((l) => l.date).sort();
+    const periodFrom = input.periodFrom ?? dates[0]!;
+    const periodTo = input.periodTo ?? dates[dates.length - 1]!;
+    if (periodTo < periodFrom) issues.push({ path: 'period', message: 'The period ends before it starts.' });
+    else if (dates[0]! < periodFrom || dates[dates.length - 1]! > periodTo) issues.push({ path: 'period', message: `Some lines are dated outside the period ${periodFrom} to ${periodTo}.` });
+
+    // identity of each line, so overlapping statements never count a transaction twice
+    const seen = new Map<string, number>();
+    const withPrint = lines.map((l) => {
+      const key = `${l.date}|${l.amount}|${normalizeDescription(l.description)}`;
+      const occurrence = (seen.get(key) ?? 0) + 1;
+      seen.set(key, occurrence);
+      const fingerprint = createHash('sha256').update(`${account.id}|${key}|${occurrence}`).digest('hex');
+      return { ...l, fingerprint, duplicate: false };
+    });
+    const known = new Set<string>();
+    for (let i = 0; i < withPrint.length; i += 400) {
+      const chunk = withPrint.slice(i, i + 400).map((l) => l.fingerprint);
+      for (const r of db.prepare(`SELECT fingerprint FROM bank_lines WHERE account_id = ? AND fingerprint IN (${chunk.map(() => '?').join(',')})`).all(account.id, ...chunk) as Row[]) known.add(r.fingerprint);
+    }
+    withPrint.forEach((l) => { l.duplicate = known.has(l.fingerprint); });
+    const dups = withPrint.filter((l) => l.duplicate);
+    const skippedAmount = dups.reduce((a, l) => a + l.amount, 0n);
+    if (dups.length && !input.skipDuplicates)
+      issues.push({ path: 'duplicates', message: `${dups.length} of these lines are already in the books from an earlier statement (for example ${dups[0]!.date} “${dups[0]!.description}” ${show(dups[0]!.amount)}). Choose to skip them if this statement overlaps an earlier one.` });
+    else if (dups.length) notes.push(`${dups.length} lines already in the books from an earlier statement are skipped.`);
+
+    // it must continue from the previous statement, or say why not
+    const prev = db.prepare('SELECT CAST(closing_balance AS TEXT) AS closing, period_to FROM bank_statements WHERE account_id = ? AND period_to < ? ORDER BY period_to DESC LIMIT 1').get(account.id, periodFrom) as Row | undefined;
+    const previous = prev ? { closing: num(prev.closing), periodTo: prev.period_to as string } : null;
+    if (previous && opening !== null && previous.closing !== opening) {
+      if (!input.gapReason?.trim())
+        issues.push({ path: 'gap', message: `The opening balance (${shown(opening)}) is not the closing balance of the previous statement (${shown(previous.closing)}, ending ${previous.periodTo}). A statement may be missing. If that is expected, say why.` });
+      else notes.push(`The opening balance differs from the previous statement's closing balance; reason given: ${input.gapReason.trim()}`);
+    }
+    const overlap = db.prepare('SELECT filename FROM bank_statements WHERE account_id = ? AND period_from <= ? AND period_to >= ? LIMIT 1').get(account.id, periodTo, periodFrom) as Row | undefined;
+    if (overlap) notes.push(`This period overlaps the statement “${overlap.filename}”.`);
+
+    return done({ delimiter, ignoredRows: read.ignoredRows, lines: withPrint, opening, closing, periodFrom, periodTo, skippedAmount, previous });
+  }
+
+  const present = (a: Analysis) => ({
+    ok: a.ok,
+    issues: a.issues,
+    notes: a.notes,
+    account: { id: a.account.id, code: a.account.code, name: a.account.name, type: a.account.type },
+    delimiter: a.delimiter,
+    sha256: a.sha256,
+    ignoredRows: a.ignoredRows,
+    lineCount: a.lines.length,
+    duplicateCount: a.lines.filter((l) => l.duplicate).length,
+    opening: a.opening === null ? null : show(a.opening * BigInt(a.account.side)),
+    closing: a.closing === null ? null : show(a.closing * BigInt(a.account.side)),
+    periodFrom: a.periodFrom,
+    periodTo: a.periodTo,
+    previousClosing: a.previous ? show(a.previous.closing * BigInt(a.account.side)) : null,
+    // what the file says, as the account sees it: deposits plus, withdrawals minus
+    lines: a.lines.slice(0, PREVIEW_LINES).map((l) => ({ seq: l.seq, date: l.date, description: l.description, amount: show(l.amount), balance: l.balance === null ? null : show(l.balance), duplicate: l.duplicate, raw: l.raw })),
+    linesShown: Math.min(a.lines.length, PREVIEW_LINES),
+  });
+
+  function previewStatement(input: unknown) {
+    requirePerm('bank.write');
+    return present(analyze(input));
+  }
+
+  // ================================================================= importing (saved only if it adds up)
+  function importStatement(input: unknown) {
+    requirePerm('bank.write');
+    const a = analyze(input);
+    if (!a.ok) throw refuse(422, 'statement_refused', 'The statement was not imported. It must add up and be read without problems first.', a.issues.slice(0, 20));
+    const stored = a.lines.filter((l) => !l.duplicate);
+    return tx(() => {
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO bank_statements(id, account_id, source, filename, sha256, file_data, period_from, period_to, opening_balance, closing_balance,
+           line_count, skipped_count, skipped_amount, gap_reason, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(id, a.account.id, 'csv', a.input.filename, a.sha256, Buffer.from(a.input.csv, 'utf8'), a.periodFrom, a.periodTo, a.opening, a.closing,
+        stored.length, a.lines.length - stored.length, a.skippedAmount, a.input.gapReason?.trim() || null, ctx.actor(), ctx.now());
+      const ins = db.prepare('INSERT INTO bank_lines(id, statement_id, account_id, seq, date, description, amount, balance_after, fingerprint) VALUES (?,?,?,?,?,?,?,?,?)');
+      for (const l of stored) ins.run(randomUUID(), id, a.account.id, l.seq, l.date, l.description, l.amount, l.balance, l.fingerprint);
+      ctx.log('bank_statements', id, 'import', {
+        account: a.account.code, filename: a.input.filename, sha256: a.sha256, periodFrom: a.periodFrom, periodTo: a.periodTo,
+        lines: stored.length, skipped: a.lines.length - stored.length, opening: show(a.opening! * BigInt(a.account.side)), closing: show(a.closing! * BigInt(a.account.side)),
+        gapReason: a.input.gapReason?.trim() || null,
+      });
+      return getStatement(id);
+    });
+  }
+
+  // ================================================================= reading back
+  const STATEMENT_SQL = `SELECT s.id, s.account_id, a.code AS account_code, a.name AS account_name, a.type AS account_type, s.source, s.filename, s.sha256,
+      s.period_from, s.period_to, CAST(s.opening_balance AS TEXT) AS opening, CAST(s.closing_balance AS TEXT) AS closing, s.line_count, s.skipped_count,
+      s.gap_reason, s.created_at, u.name AS created_by,
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'new') AS n_new,
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'matched') AS n_matched,
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'drafted') AS n_drafted,
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'ignored') AS n_ignored
+    FROM bank_statements s JOIN accounts a ON a.id = s.account_id LEFT JOIN users u ON u.id = s.created_by`;
+  const statementDto = (r: Row) => {
+    const side = r.account_type === 'asset' ? 1n : -1n;
+    return {
+      id: r.id, accountId: r.account_id, account: `${r.account_code} ${r.account_name}`, accountType: r.account_type, source: r.source, filename: r.filename, sha256: r.sha256,
+      periodFrom: r.period_from, periodTo: r.period_to, opening: show(num(r.opening) * side), closing: show(num(r.closing) * side),
+      lineCount: r.line_count, skippedCount: r.skipped_count, gapReason: r.gap_reason, importedAt: r.created_at, importedBy: r.created_by,
+      counts: { new: r.n_new, matched: r.n_matched, drafted: r.n_drafted, ignored: r.n_ignored },
+      removable: r.n_matched + r.n_drafted + r.n_ignored === 0,
+    };
+  };
+  function listStatements(q: { accountId?: string } = {}) {
+    requirePerm('read');
+    const rows = (q.accountId
+      ? db.prepare(`${STATEMENT_SQL} WHERE s.account_id = ? ORDER BY s.period_to DESC, s.created_at DESC`).all(q.accountId)
+      : db.prepare(`${STATEMENT_SQL} ORDER BY s.period_to DESC, s.created_at DESC`).all()) as Row[];
+    return rows.map(statementDto);
+  }
+  function getStatement(id: string) {
+    requirePerm('read');
+    const r = db.prepare(`${STATEMENT_SQL} WHERE s.id = ?`).get(id) as Row | undefined;
+    if (!r) throw refuse(404, 'not_found', 'Statement not found');
+    return statementDto(r);
+  }
+
+  const LINE_SQL = `SELECT l.id, l.statement_id, l.account_id, l.seq, l.date, l.description, CAST(l.amount AS TEXT) AS amount, CAST(l.balance_after AS TEXT) AS balance,
+      l.state, l.payment_id, l.bill_payment_id, l.entry_id, l.note, l.decided_at, u.name AS decided_by,
+      s.filename AS statement,
+      p.number AS payment_number, c.name AS customer, bp.number AS bill_payment_number, v.name AS vendor,
+      e.number AS entry_number, e.status AS entry_status
+    FROM bank_lines l
+    JOIN bank_statements s ON s.id = l.statement_id
+    LEFT JOIN users u ON u.id = l.decided_by
+    LEFT JOIN payments p ON p.id = l.payment_id LEFT JOIN customers c ON c.id = p.customer_id
+    LEFT JOIN bill_payments bp ON bp.id = l.bill_payment_id LEFT JOIN vendors v ON v.id = bp.vendor_id
+    LEFT JOIN journal_entries e ON e.id = l.entry_id`;
+  const lineDto = (r: Row) => ({
+    id: r.id, statementId: r.statement_id, statement: r.statement, accountId: r.account_id, seq: r.seq, date: r.date, description: r.description,
+    amount: show(num(r.amount)), balance: r.balance === null ? null : show(num(r.balance)), state: r.state as 'new' | 'matched' | 'drafted' | 'ignored',
+    note: r.note, decidedAt: r.decided_at, decidedBy: r.decided_by,
+    match: r.payment_id ? { kind: 'payment', id: r.payment_id, number: r.payment_number, party: r.customer }
+      : r.bill_payment_id ? { kind: 'bill_payment', id: r.bill_payment_id, number: r.bill_payment_number, party: r.vendor } : null,
+    entry: r.entry_id ? { id: r.entry_id, number: r.entry_number, status: r.entry_status } : null,
+  });
+  function listLines(q: { accountId?: string; statementId?: string; state?: string; limit?: number; offset?: number } = {}) {
+    requirePerm('read');
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (q.accountId) { where.push('l.account_id = ?'); params.push(q.accountId); }
+    if (q.statementId) { where.push('l.statement_id = ?'); params.push(q.statementId); }
+    if (q.state) {
+      if (!['new', 'matched', 'drafted', 'ignored'].includes(q.state)) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'state', message: 'Must be new, matched, drafted or ignored' }]);
+      where.push('l.state = ?'); params.push(q.state);
+    }
+    const w = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(Number(q.limit ?? 200) || 200, 1), 1000);
+    const offset = Math.max(Number(q.offset ?? 0) || 0, 0);
+    const total = (db.prepare(`SELECT COUNT(*) AS n FROM bank_lines l${w}`).get(...params) as Row).n as number;
+    const rows = db.prepare(`${LINE_SQL}${w} ORDER BY l.date DESC, l.statement_id, l.seq DESC LIMIT ? OFFSET ?`).all(...params, limit, offset) as Row[];
+    return { total, lines: rows.map(lineDto) };
+  }
+  function lineRow(id: string): Row {
+    const r = db.prepare(`${LINE_SQL} WHERE l.id = ?`).get(id) as Row | undefined;
+    if (!r) throw refuse(404, 'not_found', 'Bank line not found');
+    return r;
+  }
+
+  function statementFile(id: string) {
+    requirePerm('read');
+    const r = db.prepare('SELECT filename, sha256, file_data FROM bank_statements WHERE id = ?').get(id) as Row | undefined;
+    if (!r) throw refuse(404, 'not_found', 'Statement not found');
+    const bytes = Buffer.from(r.file_data as Uint8Array);
+    if (createHash('sha256').update(bytes).digest('hex') !== r.sha256)
+      throw refuse(500, 'statement_file_corrupt', 'The stored copy of this file no longer matches what was imported. Restore a backup to recover it.');
+    return { filename: r.filename as string, bytes };
+  }
+
+  // ================================================================= deciding about a line
+  const decide = (id: string, patch: { state: string; payment_id?: string | null; bill_payment_id?: string | null; entry_id?: string | null; note?: string | null }) => {
+    db.prepare('UPDATE bank_lines SET state = ?, payment_id = ?, bill_payment_id = ?, entry_id = ?, note = ?, decided_by = ?, decided_at = ? WHERE id = ?')
+      .run(patch.state, patch.payment_id ?? null, patch.bill_payment_id ?? null, patch.entry_id ?? null, patch.note ?? null, patch.state === 'new' ? null : ctx.actor(), patch.state === 'new' ? null : ctx.now(), id);
+  };
+  const requireNew = (r: Row) => {
+    if (r.state !== 'new') throw refuse(409, 'already_decided', `This line is already ${r.state === 'matched' ? 'matched' : r.state === 'drafted' ? 'turned into a draft entry' : 'ignored'}. Undo it first to change it.`);
+  };
+
+  /** Posted payments and bill payments that could be this line: same account, same amount, nearby in time, and not already used. */
+  function suggestions(id: string) {
+    requirePerm('read');
+    const l = lineRow(id);
+    if (l.state !== 'new') return [];
+    const amount = num(l.amount);
+    const out: Row[] = [];
+    if (amount > 0n) {
+      out.push(...(db.prepare(
+        `SELECT p.id, p.number, p.date, p.reference, p.method, c.name AS party, abs(julianday(p.date) - julianday(?)) AS days
+         FROM payments p JOIN customers c ON c.id = p.customer_id
+         WHERE p.status = 'posted' AND p.account_id = ? AND p.amount = ? AND abs(julianday(p.date) - julianday(?)) <= 30
+           AND p.id NOT IN (SELECT payment_id FROM bank_lines WHERE payment_id IS NOT NULL)
+         ORDER BY days, p.number DESC LIMIT 10`).all(l.date, l.account_id, amount, l.date) as Row[]).map((r) => ({ kind: 'payment', ...r })));
+    } else {
+      out.push(...(db.prepare(
+        `SELECT p.id, p.number, p.date, p.reference, p.method, v.name AS party, abs(julianday(p.date) - julianday(?)) AS days
+         FROM bill_payments p JOIN vendors v ON v.id = p.vendor_id
+         WHERE p.status = 'posted' AND p.account_id = ? AND p.amount = ? AND abs(julianday(p.date) - julianday(?)) <= 30
+           AND p.id NOT IN (SELECT bill_payment_id FROM bank_lines WHERE bill_payment_id IS NOT NULL)
+         ORDER BY days, p.number DESC LIMIT 10`).all(l.date, l.account_id, -amount, l.date) as Row[]).map((r) => ({ kind: 'bill_payment', ...r })));
+    }
+    return out.map((r) => ({ kind: r.kind as string, id: r.id as string, number: r.number as number | null, date: r.date as string, party: r.party as string, reference: r.reference as string, method: r.method as string, daysApart: Math.round(Number(r.days)) }));
+  }
+
+  function matchLine(id: string, input: unknown) {
+    requirePerm('bank.write');
+    const m = ctx.validate(bankMatchInput, input);
+    const l = lineRow(id);
+    requireNew(l);
+    const amount = num(l.amount);
+    const bad = (message: string, status = 422) => refuse(status, 'cannot_match', message, [{ path: m.paymentId ? 'paymentId' : 'billPaymentId', message }]);
+    if (m.paymentId) {
+      const p = db.prepare('SELECT status, account_id, amount, date FROM payments WHERE id = ?').get(m.paymentId) as Row | undefined;
+      if (!p) throw bad('That payment does not exist', 404);
+      if (amount < 0n) throw bad('A withdrawal cannot be matched to a customer payment; look for a bill payment');
+      if (p.status !== 'posted') throw bad('That payment is not posted');
+      if (p.account_id !== l.account_id) throw bad('That payment went into a different account');
+      if (num(p.amount) !== amount) throw bad(`That payment is for ${show(num(p.amount))}, not ${show(amount)}`);
+      if (db.prepare('SELECT 1 FROM bank_lines WHERE payment_id = ?').get(m.paymentId)) throw bad('That payment is already matched to another bank line', 409);
+    } else {
+      const p = db.prepare('SELECT status, account_id, amount FROM bill_payments WHERE id = ?').get(m.billPaymentId) as Row | undefined;
+      if (!p) throw bad('That bill payment does not exist', 404);
+      if (amount > 0n) throw bad('A deposit cannot be matched to a bill payment; look for a customer payment');
+      if (p.status !== 'posted') throw bad('That bill payment is not posted');
+      if (p.account_id !== l.account_id) throw bad('That bill payment came from a different account');
+      if (num(p.amount) !== -amount) throw bad(`That bill payment is for ${show(num(p.amount))}, not ${show(-amount)}`);
+      if (db.prepare('SELECT 1 FROM bank_lines WHERE bill_payment_id = ?').get(m.billPaymentId)) throw bad('That bill payment is already matched to another bank line', 409);
+    }
+    tx(() => {
+      decide(id, { state: 'matched', payment_id: m.paymentId ?? null, bill_payment_id: m.billPaymentId ?? null });
+      ctx.log('bank_lines', id, 'match', { paymentId: m.paymentId ?? null, billPaymentId: m.billPaymentId ?? null, amount: show(amount), date: l.date });
+    });
+    return lineDto(lineRow(id));
+  }
+
+  /** Makes a draft journal entry: the bank account on one side, the account the person chose on the other. It is a draft; posting it is a separate step. */
+  function codeLine(id: string, input: unknown) {
+    requirePerm('bank.write');
+    const c = ctx.validate(bankCodeInput, input);
+    const l = lineRow(id);
+    requireNew(l);
+    if (c.accountId === l.account_id) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accountId', message: 'Choose the account the money went to or came from, not the bank account itself' }]);
+    const amount = num(l.amount);
+    const abs = toCanonical(amount < 0n ? -amount : amount);
+    const memo = (c.memo?.trim() || l.description).slice(0, 200);
+    const side = (accountId: string, debit: boolean) => ({ accountId, debit: debit ? abs : '0', credit: debit ? '0' : abs });
+    return tx(() => {
+      const entry = ctx.ops().createDraft({
+        date: l.date, memo,
+        lines: amount > 0n ? [side(l.account_id, true), side(c.accountId, false)] : [side(c.accountId, true), side(l.account_id, false)],
+      });
+      decide(id, { state: 'drafted', entry_id: entry.id });
+      ctx.log('bank_lines', id, 'draft_entry', { entryId: entry.id, accountId: c.accountId, amount: show(amount), date: l.date });
+      return lineDto(lineRow(id));
+    });
+  }
+
+  function ignoreLine(id: string, input: unknown) {
+    requirePerm('bank.write');
+    const g = ctx.validate(bankIgnoreInput, input);
+    const l = lineRow(id);
+    requireNew(l);
+    tx(() => { decide(id, { state: 'ignored', note: g.reason }); ctx.log('bank_lines', id, 'ignore', { reason: g.reason }); });
+    return lineDto(lineRow(id));
+  }
+
+  function undoLine(id: string) {
+    requirePerm('bank.write');
+    const l = lineRow(id);
+    if (l.state === 'new') return lineDto(l);
+    if (l.state === 'drafted') {
+      if (l.entry_status !== 'draft')
+        throw refuse(409, 'entry_posted', 'The entry made from this line is posted and locked. To undo it, reverse that entry in the journal.');
+      return tx(() => {
+        ctx.ops().deleteDraft(l.entry_id as string); // a database trigger sets the line free as the draft goes
+        if ((lineRow(id).state as string) !== 'new') decide(id, { state: 'new' });
+        ctx.log('bank_lines', id, 'undo', { was: 'drafted', entryId: l.entry_id });
+        return lineDto(lineRow(id));
+      });
+    }
+    return tx(() => {
+      decide(id, { state: 'new' });
+      ctx.log('bank_lines', id, 'undo', { was: l.state });
+      return lineDto(lineRow(id));
+    });
+  }
+
+  function removeStatement(id: string) {
+    requirePerm('bank.write');
+    const s = getStatement(id);
+    if (!s.removable) throw refuse(409, 'statement_in_use', 'Some lines of this statement were already matched, drafted or ignored. Undo them first.');
+    tx(() => {
+      db.prepare('DELETE FROM bank_lines WHERE statement_id = ?').run(id);
+      db.prepare('DELETE FROM bank_statements WHERE id = ?').run(id);
+      ctx.log('bank_statements', id, 'remove', { filename: s.filename, sha256: s.sha256, lines: s.lineCount });
+    });
+    return { removed: true };
+  }
+
+  /** How many lines wait for a decision, for the dashboard's attention list. */
+  function undecidedCount(): number {
+    return Number((db.prepare("SELECT COUNT(*) AS n FROM bank_lines WHERE state = 'new'").get() as Row).n);
+  }
+
+  // ================================================================= proof (the health check)
+  function healthProblems(): { totals: string[]; links: string[] } {
+    const totals: string[] = [];
+    const links: string[] = [];
+    for (const s of db.prepare(
+      `SELECT s.id, s.filename, CAST(s.opening_balance + s.skipped_amount + COALESCE((SELECT SUM(amount) FROM bank_lines WHERE statement_id = s.id), 0) - s.closing_balance AS TEXT) AS diff,
+              s.line_count, (SELECT COUNT(*) FROM bank_lines WHERE statement_id = s.id) AS n FROM bank_statements s`).all() as Row[]) {
+      if (s.n !== s.line_count) totals.push(`${s.filename}: it says ${s.line_count} lines but holds ${s.n}`);
+      else if (num(s.diff) !== 0n) totals.push(`${s.filename}: opening balance plus its lines is ${show(num(s.diff))} away from the closing balance`);
+    }
+    for (const r of db.prepare(
+      `SELECT l.id, l.date, l.state, CAST(l.amount AS TEXT) AS amount, l.account_id, l.payment_id, l.bill_payment_id, l.entry_id,
+              p.status AS p_status, p.account_id AS p_account, CAST(p.amount AS TEXT) AS p_amount,
+              bp.status AS bp_status, bp.account_id AS bp_account, CAST(bp.amount AS TEXT) AS bp_amount,
+              e.status AS e_status,
+              CAST((SELECT COALESCE(SUM(jl.debit) - SUM(jl.credit), 0) FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id = l.account_id) AS TEXT) AS e_net
+       FROM bank_lines l LEFT JOIN payments p ON p.id = l.payment_id LEFT JOIN bill_payments bp ON bp.id = l.bill_payment_id LEFT JOIN journal_entries e ON e.id = l.entry_id
+       WHERE l.state IN ('matched','drafted')`).all() as Row[]) {
+      const where = `the line of ${r.date} for ${show(num(r.amount))}`;
+      if (r.payment_id && (r.p_status !== 'posted' || r.p_account !== r.account_id || num(r.p_amount) !== num(r.amount))) links.push(`${where} is matched to a payment that is not a posted payment into the same account for that amount`);
+      if (r.bill_payment_id && (r.bp_status !== 'posted' || r.bp_account !== r.account_id || num(r.bp_amount) !== -num(r.amount))) links.push(`${where} is matched to a bill payment that is not a posted payment from the same account for that amount`);
+      if (r.entry_id && !r.e_status) links.push(`${where} points to an entry that does not exist`);
+      if (r.entry_id && r.e_status === 'posted' && num(r.e_net) !== num(r.amount)) links.push(`${where} was posted with an amount on the bank account that is not the bank's`);
+    }
+    return { totals, links };
+  }
+
+  return {
+    api: {
+      previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
+      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+    },
+    undecidedCount,
+    healthProblems,
+  };
+}

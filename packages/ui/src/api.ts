@@ -237,3 +237,31 @@ export type RecurringRun = { id: string; date: string; docKind: string; docId: s
 export type RunResult = { created: { templateId: string; name: string; date: string; docKind: string; docId: string; status: string; note: string }[]; errors: { templateId: string; name: string; date: string; message: string }[] };
 export type ImportInfo = Record<string, { columns: { name: string; required: boolean }[]; example: string; help: string }>;
 export type ImportResult = { kind: string; rows: number; created: number; committed: boolean; errors: { row: number; message: string }[]; preview: string[] };
+
+// ---- bank and card statements (M10a)
+export type BankMappingInput = {
+  skipRows: number; dateColumn: number; dateFormat: 'ymd' | 'dmy' | 'mdy'; descriptionColumns: number[];
+  amount: { kind: 'signed'; column: number; positiveIs: 'in' | 'out' } | { kind: 'split'; outColumn: number; inColumn: number };
+  balanceColumn: number | null; numberStyle: 'us' | 'eu' | 'plain';
+};
+export type BankStatementRequest = {
+  accountId: string; filename: string; csv: string; mapping: BankMappingInput;
+  openingBalance?: string | null; closingBalance?: string | null; skipDuplicates?: boolean; gapReason?: string | null;
+};
+export type BankPreview = {
+  ok: boolean; issues: Issue[]; notes: string[]; account: { id: string; code: string; name: string; type: string }; delimiter: string;
+  ignoredRows: number; lineCount: number; duplicateCount: number; opening: string | null; closing: string | null; periodFrom: string | null; periodTo: string | null;
+  previousClosing: string | null; lines: { seq: number; date: string; description: string; amount: string; balance: string | null; duplicate: boolean; raw: string }[]; linesShown: number;
+};
+export type BankStatement = {
+  id: string; accountId: string; account: string; accountType: string; source: string; filename: string; periodFrom: string; periodTo: string; opening: string; closing: string;
+  lineCount: number; skippedCount: number; gapReason: string | null; importedAt: string; importedBy: string | null;
+  counts: { new: number; matched: number; drafted: number; ignored: number }; removable: boolean;
+};
+export type BankLine = {
+  id: string; statementId: string; statement: string; accountId: string; seq: number; date: string; description: string; amount: string; balance: string | null;
+  state: 'new' | 'matched' | 'drafted' | 'ignored'; note: string | null; decidedAt: string | null; decidedBy: string | null;
+  match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string | null } | null;
+  entry: { id: string; number: number | null; status: string } | null;
+};
+export type BankSuggestion = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };

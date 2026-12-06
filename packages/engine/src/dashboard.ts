@@ -20,6 +20,7 @@ export type DashboardCtx = {
   /** The dates of a named period, by the company's fiscal year. The period of "this ..." ends today; "last year" ends with its fiscal year. */
   period: (key: PeriodKey) => { from: string; to: string };
   recurringDue: () => number;
+  bankUndecided: () => number;
 };
 
 export const PERIODS = ['this_year', 'last_year', 'this_quarter', 'this_month'] as const;
@@ -84,7 +85,7 @@ export function createDashboard(ctx: DashboardCtx) {
       payables: { owed: ap.owed, overdue: overdue(ap), overdueCount: apAging.overdueCount, aging: aging(ap) },
       yearToDate: { revenue: ytd.totalRevenue, expenses: ytd.totalExpenses, netIncome: ytd.netIncome },
       months,
-      attention: { draftDocuments: drafts, recurringDue: ctx.recurringDue() },
+      attention: { draftDocuments: drafts, recurringDue: ctx.recurringDue(), bankUndecided: ctx.bankUndecided() },
     };
   }
 

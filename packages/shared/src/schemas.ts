@@ -387,3 +387,53 @@ export const recurringInput = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 export type RecurringInput = z.infer<typeof recurringInput>;
+
+// ---- M10a: bank and card statements ----
+const column = z.number().int().min(0).max(60);
+/** Which column of the file holds what. Counting starts at 0. A person confirms this on screen; the statement's totals then prove it. */
+export const bankMapping = z.object({
+  /** How many rows to skip before the first transaction row (title lines and the header). */
+  skipRows: z.number().int().min(0).max(200),
+  dateColumn: column,
+  dateFormat: z.enum(['ymd', 'dmy', 'mdy']),
+  descriptionColumns: z.array(column).min(1, 'Choose at least one description column').max(6),
+  amount: z.discriminatedUnion('kind', [
+    /** One column with a sign. positiveIs says what a plus means in this file (card files often show charges as plus). */
+    z.object({ kind: z.literal('signed'), column, positiveIs: z.enum(['in', 'out']) }),
+    /** Two columns: money out and money in, both written as positive numbers. */
+    z.object({ kind: z.literal('split'), outColumn: column, inColumn: column }),
+  ]),
+  balanceColumn: column.nullable().optional(),
+  numberStyle: z.enum(['us', 'eu', 'plain']),
+});
+export type BankMapping = z.infer<typeof bankMapping>;
+
+const looseAmount = z.string().trim().max(40);
+export const bankStatementInput = z.object({
+  accountId: z.string().min(1, 'Choose the account').max(64),
+  filename: z.string().trim().min(1, 'Choose a file').max(400),
+  csv: z.string().min(1, 'The file is empty').max(5_000_000, 'The file is larger than 5 MB'),
+  mapping: bankMapping,
+  /** Left out, it is worked out from the file (comma, semicolon or tab). */
+  delimiter: z.enum([',', ';', '\t']).nullable().optional(),
+  /** The balances as printed on the statement (what you hold, or for a card what you owe). Optional when the file has a running balance. */
+  openingBalance: looseAmount.nullable().optional(),
+  closingBalance: looseAmount.nullable().optional(),
+  periodFrom: isoDate.nullable().optional(),
+  periodTo: isoDate.nullable().optional(),
+  /** Lines the books already have from an earlier, overlapping statement are skipped only when this is set. */
+  skipDuplicates: z.boolean().optional(),
+  /** Needed when the opening balance is not the previous statement's closing balance. */
+  gapReason: z.string().trim().max(300).nullable().optional(),
+});
+export type BankStatementInput = z.infer<typeof bankStatementInput>;
+
+export const bankMatchInput = z.object({
+  paymentId: z.string().min(1).max(64).optional(),
+  billPaymentId: z.string().min(1).max(64).optional(),
+}).refine((v) => (v.paymentId ? 1 : 0) + (v.billPaymentId ? 1 : 0) === 1, 'Choose one payment');
+export const bankCodeInput = z.object({
+  accountId: z.string().min(1, 'Choose the account').max(64),
+  memo: z.string().trim().max(200).optional(),
+});
+export const bankIgnoreInput = z.object({ reason: z.string().trim().min(1, 'Say why this line is being ignored').max(200) });

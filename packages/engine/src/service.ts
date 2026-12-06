@@ -7,6 +7,7 @@ import { createProductivity } from './productivity.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
+import { createBank } from './bank.ts';
 import { createPayables } from './payables.ts';
 import { z, type ZodType } from 'zod';
 import {
@@ -77,11 +78,11 @@ const STARTER_CHARTS: Record<StarterTemplate, [string, string, 'asset' | 'liabil
   empty: [],
 };
 
-type Perm = 'read' | 'data.export' | 'entries.write' | 'sales.write' | 'accounts.write' | 'periods.manage' | 'settings.manage' | 'users.manage' | 'files.manage';
+type Perm = 'read' | 'data.export' | 'bank.write' | 'entries.write' | 'sales.write' | 'accounts.write' | 'periods.manage' | 'settings.manage' | 'users.manage' | 'files.manage';
 const ROLE_PERMS: Record<string, Perm[]> = {
   viewer: ['read'],
-  bookkeeper: ['read', 'data.export', 'entries.write', 'sales.write', 'accounts.write'],
-  owner: ['read', 'data.export', 'entries.write', 'sales.write', 'accounts.write', 'periods.manage', 'settings.manage', 'users.manage', 'files.manage'],
+  bookkeeper: ['read', 'data.export', 'bank.write', 'entries.write', 'sales.write', 'accounts.write'],
+  owner: ['read', 'data.export', 'bank.write', 'entries.write', 'sales.write', 'accounts.write', 'periods.manage', 'settings.manage', 'users.manage', 'files.manage'],
 };
 const SESSION_HOURS = 12;
 /** A sign-in that has not been used for this long ends by itself. */
@@ -1072,6 +1073,7 @@ export function createService(
     incomeStatement: (q) => incomeStatementAccrual(q) as any,
     arAging: (asOf) => sales.api.arAging(asOf), apAging: (asOf) => payables.api.apAging(asOf),
     period: (key) => dashboardPeriod(key),
+    bankUndecided: () => bank.undecidedCount(),
     recurringDue: () => (productivity.api.listRecurring() as { due: number }[]).reduce((a, t) => a + t.due, 0),
   });
 
@@ -1079,6 +1081,11 @@ export function createService(
     db, tx, validate, log, actor, requirePerm: () => requirePerm('read'),
     canManageUsers: () => (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage'),
     userDto: (id) => publicUser(userById(id)!),
+  });
+
+  const bank = createBank({
+    db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any,
+    ops: () => ({ createDraft, deleteDraft }),
   });
 
   const payables = createPayables({
@@ -1466,6 +1473,12 @@ export function createService(
     add('audit_chain', 'The audit trail is unbroken: no record was removed, changed or slipped in', chain.problem === null,
       chain.problem ?? `${chain.rows} chained record${chain.rows === 1 ? '' : 's'}${chain.rows ? `, ending ${chain.head.slice(0, 12)}` : ''}`);
 
+    const bankProblems = bank.healthProblems();
+    add('bank_totals', 'Every imported bank statement adds up: opening balance plus its lines equals the closing balance', bankProblems.totals.length === 0,
+      bankProblems.totals.length ? bankProblems.totals.slice(0, 3).join('; ') : 'Statements add up');
+    add('bank_links', 'Every bank line that was matched or turned into an entry still agrees with it', bankProblems.links.length === 0,
+      bankProblems.links.length ? bankProblems.links.slice(0, 3).join('; ') : 'Bank lines agree with the books');
+
     const badYears: number[] = [];
     for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
       const nonZero = balances({ to: fy.end_date as string }).some((r) => (r.type === 'revenue' || r.type === 'expense') && r.balance !== 0n);
@@ -1534,6 +1547,7 @@ export function createService(
     ...profile.api,
     ...dashboard.api,
     ...dataio.api,
+    ...bank.api,
     cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary, setCashFlow,
   };
 }

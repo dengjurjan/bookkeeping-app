@@ -211,6 +211,22 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
       const csv = (obj as { csv?: unknown }).csv;
       return m[2] === 'preview' ? service.previewImport(m[1], csv) : service.runImport(m[1], csv);
     }
+    // ---- M10a: bank and card statements
+    if (method === 'GET' && path === '/api/bank/statements') return service.listStatements({ accountId: query.get('accountId') ?? undefined });
+    if (method === 'POST' && path === '/api/bank/statements/preview') return service.previewStatement(body);
+    if (method === 'POST' && path === '/api/bank/statements') return service.importStatement(body);
+    if (method === 'GET' && (m = at(`/api/bank/statements/${ID}/file`))) { const f = service.statementFile(m[1]); return { binary: f.bytes, filename: f.filename, contentType: 'text/csv; charset=utf-8', download: true } satisfies Binary; }
+    if ((m = at(`/api/bank/statements/${ID}`))) {
+      if (method === 'GET') return service.getStatement(m[1]);
+      if (method === 'DELETE') return service.removeStatement(m[1]);
+    }
+    if (method === 'GET' && path === '/api/bank/lines') {
+      return service.listLines({ accountId: query.get('accountId') ?? undefined, statementId: query.get('statementId') ?? undefined, state: query.get('state') ?? undefined, limit: Number(query.get('limit') ?? 200), offset: Number(query.get('offset') ?? 0) });
+    }
+    if (method === 'GET' && (m = at(`/api/bank/lines/${ID}/suggestions`))) return service.bankLineSuggestions(m[1]);
+    if (method === 'POST' && (m = at(`/api/bank/lines/${ID}/(match|code|ignore|undo)`))) {
+      return m[2] === 'match' ? service.matchBankLine(m[1], body) : m[2] === 'code' ? service.codeBankLine(m[1], body) : m[2] === 'ignore' ? service.ignoreBankLine(m[1], body) : service.undoBankLine(m[1]);
+    }
     const q = Object.fromEntries(query);
     if (method === 'GET' && path === '/api/customers') return service.listCustomers();
     if (method === 'POST' && path === '/api/customers') return service.createCustomer(body);
@@ -423,7 +439,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     let actingUserId: string | null = null;
     try {
       checkOrigin(req);
-      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/statements)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
       const pub = companyRoute(req, method, path, reqBody);
       if (pub !== undefined) payload = pub;

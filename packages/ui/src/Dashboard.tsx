@@ -9,7 +9,7 @@ type Dash = {
   receivables: Side; payables: Side;
   yearToDate: { revenue: string; expenses: string; netIncome: string };
   months: { month: string; revenue: string; expenses: string; netIncome: string }[];
-  attention: { draftDocuments: number; recurringDue: number };
+  attention: { draftDocuments: number; recurringDue: number; bankUndecided: number };
 };
 type PeriodKey = 'this_year' | 'last_year' | 'this_quarter' | 'this_month';
 const PERIODS: { key: PeriodKey; label: string }[] = [{ key: 'this_year', label: 'This year' }, { key: 'last_year', label: 'Last year' }, { key: 'this_quarter', label: 'This quarter' }, { key: 'this_month', label: 'This month' }];
@@ -183,6 +183,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   if (d.receivables.overdueCount > 0) items.push({ key: 'ar', text: <><b>{d.receivables.overdueCount}</b> overdue invoice{d.receivables.overdueCount === 1 ? '' : 's'} ({fmt(d.receivables.overdue)})</>, open: past ? undefined : () => go('reports', { report: 'ar' }), label: 'Receivables aging' });
   if (d.payables.overdueCount > 0) items.push({ key: 'ap', text: <><b>{d.payables.overdueCount}</b> overdue bill{d.payables.overdueCount === 1 ? '' : 's'} ({fmt(d.payables.overdue)})</>, open: past ? undefined : () => go('reports', { report: 'ap' }), label: 'Payables aging' });
   if (d.attention.recurringDue > 0) items.push({ key: 'rec', text: <><b>{d.attention.recurringDue}</b> recurring item{d.attention.recurringDue === 1 ? '' : 's'} due to be created</>, open: () => go('recurring'), label: 'Open recurring' });
+  if (d.attention.bankUndecided > 0) items.push({ key: 'bank', text: <><b>{d.attention.bankUndecided}</b> bank line{d.attention.bankUndecided === 1 ? '' : 's'} waiting for a decision</>, open: () => go('bank'), label: 'Open bank' });
   if (d.attention.draftDocuments > 0) items.push({ key: 'dr', text: <><b>{d.attention.draftDocuments}</b> draft{d.attention.draftDocuments === 1 ? '' : 's'} waiting to be posted</> });
   return (
     <>

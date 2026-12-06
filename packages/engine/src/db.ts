@@ -10,6 +10,7 @@ import { REPORTS_MIGRATION } from './reports-schema.ts';
 import { PRODUCTIVITY_MIGRATION } from './productivity-schema.ts';
 import { PROFILE_MIGRATION } from './profile-schema.ts';
 import { SECURITY_MIGRATION } from './security-schema.ts';
+import { BANK_MIGRATION } from './bank-schema.ts';
 
 /** The small slice of the driver the engine uses. */
 export type Db = {
@@ -326,7 +327,7 @@ BEGIN SELECT RAISE(ABORT, 'the retained earnings account must stay an equity acc
 ];
 
 /** Migrations 1-6 are the base, 7 is sales, 8 is payables, 9 is the cash flow classes, 10 is attachments and recurring templates, 11 is the person's profile (names and picture). Applied migrations are frozen: never edit one. */
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION];
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.
