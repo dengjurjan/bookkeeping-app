@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, openDb, type Db } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
+import { secureOwner } from './support.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -549,7 +550,9 @@ test('a posted document\'s journal entry is itself frozen', () => {
 
 test('roles: viewers read, bookkeepers and owners do the sales work', () => {
   const { svc, invoice, line, cust, acct } = setup();
+  secureOwner(svc);
   const bk = svc.createUser({ username: 'bea', name: 'Bea', role: 'bookkeeper', password: 'a long enough passphrase' });
+  secureOwner(svc);
   const vw = svc.createUser({ username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' });
   const i = invoice('10');
   const ops: [string, () => unknown][] = [

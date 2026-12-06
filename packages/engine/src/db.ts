@@ -327,7 +327,20 @@ BEGIN SELECT RAISE(ABORT, 'the retained earnings account must stay an equity acc
 ];
 
 /** Migrations 1-6 are the base, 7 is sales, 8 is payables, 9 is the cash flow classes, 10 is attachments and recurring templates, 11 is the person's profile (names and picture). Applied migrations are frozen: never edit one. */
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION];
+/** 14: who may be added, and when automatic sign-in is allowed. Only changes are gated, so a file that already has several people keeps working as it is. */
+const SIGN_IN_MIGRATION = `
+-- Nobody else can be added while automatic sign-in is on, or while the only user still has no password of their own.
+CREATE TRIGGER users_added_only_when_secured BEFORE INSERT ON users
+WHEN EXISTS (SELECT 1 FROM company_settings WHERE auto_sign_in_user_id IS NOT NULL)
+  OR ((SELECT COUNT(*) FROM users) = 1 AND EXISTS (SELECT 1 FROM users WHERE password_hash IS NULL))
+BEGIN SELECT RAISE(ABORT, 'users can be added only after the first user has a password and automatic sign-in is off'); END;
+-- Automatic sign-in can only be turned on while there is exactly one user.
+CREATE TRIGGER settings_auto_signin_needs_one_user BEFORE UPDATE OF auto_sign_in_user_id ON company_settings
+WHEN NEW.auto_sign_in_user_id IS NOT NULL AND NEW.auto_sign_in_user_id IS NOT OLD.auto_sign_in_user_id AND (SELECT COUNT(*) FROM users) > 1
+BEGIN SELECT RAISE(ABORT, 'automatic sign-in is allowed only while there is one user'); END;
+`;
+
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.

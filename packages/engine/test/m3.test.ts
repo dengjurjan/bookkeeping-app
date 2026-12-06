@@ -11,6 +11,7 @@ import { EncryptedFileError, MIGRATIONS, WrongPasswordError, changeKey, isEncryp
 import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
+import { secureOwner } from './support.ts';
 
 const PW = 'correct horse battery';
 const PW2 = 'another long passphrase';
@@ -82,7 +83,9 @@ test('upgrading an existing company file makes an automatic backup first, and ke
 // ================= roles and permissions =================
 
 function team(svc: Service) {
+  secureOwner(svc);
   const bk = svc.createUser({ username: 'bea', firstName: 'Bea', lastName: 'Bookkeeper', role: 'bookkeeper', password: PW });
+  secureOwner(svc);
   const vw = svc.createUser({ username: 'vic', role: 'viewer', password: PW });
   return { bk, vw };
 }
@@ -147,6 +150,7 @@ test('there is always one active owner, and users are never deleted', () => {
   assert.throws(() => db.prepare("UPDATE users SET role = 'viewer' WHERE id = 'user-owner'").run(), /at least one active owner/);
   assert.throws(() => db.prepare("UPDATE users SET active = 0 WHERE id = 'user-owner'").run(), /at least one active owner/);
   assert.throws(() => db.prepare('DELETE FROM users').run(), /cannot be deleted/);
+  secureOwner(svc);
   const second = svc.createUser({ username: 'sam', name: 'Sam', role: 'owner', password: PW });
   svc.updateUser(second.id, { role: 'viewer' }); // fine: another owner remains
   assert.equal(svc.listUsers().find((u) => u.id === second.id)!.role, 'viewer');
@@ -154,17 +158,23 @@ test('there is always one active owner, and users are never deleted', () => {
 
 test('usernames are unique and tidy, and passwords must be strong enough', () => {
   const { svc } = service();
+  secureOwner(svc);
   svc.createUser({ username: '  Pat.Smith ', name: 'Pat', role: 'viewer' });
   assert.equal(svc.listUsers().some((u) => u.username === 'pat.smith'), true);
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'PAT.SMITH', name: 'Other', role: 'viewer' })), 'duplicate_username');
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'a', name: 'Tiny', role: 'viewer' })), 'validation_failed');
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'weak', name: 'Weak', role: 'viewer', password: 'short' })), 'validation_failed');
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'bad role', name: 'x', role: 'god' })), 'validation_failed');
   assert.equal(svc.listUsers().find((u) => u.username === 'pat.smith')!.hasPassword, false);
 });
 
 test('passwords are stored hashed, and session tokens are never stored', () => {
   const { db, svc } = service();
+  secureOwner(svc);
   svc.createUser({ username: 'hal', name: 'Hal', role: 'viewer', password: PW });
   const row = db.prepare("SELECT password_hash FROM users WHERE username = 'hal'").get() as any;
   assert.ok(row.password_hash.startsWith('scrypt$'));
@@ -260,15 +270,47 @@ test('automatic sign-in can only be turned off by someone who can still sign in 
   assert.equal(svc.autoSignInUser()!.username, 'owner');
   assert.equal(code(() => svc.setAutoSignIn(null)), 'no_password'); // owner has no password: would be locked out
   svc.setPassword('user-owner', { newPassword: PW });
-  const { bk } = team(svc);
-  assert.equal(code(() => svc.updateUser('user-owner', { active: false })), 'last_owner');
-  svc.setAutoSignIn(bk.id);
-  assert.equal(svc.autoSignInUser()!.username, 'bea');
-  assert.equal(code(() => svc.updateUser(bk.id, { active: false })), 'auto_sign_in_user');
-  assert.equal(svc.as(bk.id, () => code(() => svc.setAutoSignIn(null))), 'forbidden');
   svc.setAutoSignIn(null);
   assert.equal(svc.autoSignInUser(), null);
   assert.equal(svc.sessionFor(null).loginRequired, true);
+});
+
+test('with one user, automatic sign-in is optional and can be turned on and off', () => {
+  const { svc } = service();
+  svc.setPassword('user-owner', { newPassword: PW });
+  svc.setAutoSignIn(null);
+  svc.setAutoSignIn('user-owner'); // allowed again: still only one person
+  assert.equal(svc.autoSignInUser()!.username, 'owner');
+  svc.setAutoSignIn(null);
+  assert.equal(svc.autoSignInUser(), null);
+});
+
+test('nobody can be added until the first user has a password and automatic sign-in is off', () => {
+  const { svc } = service();
+  const add = () => svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW2 });
+  assert.equal(code(add), 'first_user_needs_password');
+  svc.setPassword('user-owner', { newPassword: PW });
+  assert.equal(code(add), 'auto_sign_in_on'); // a password alone is not enough
+  svc.setAutoSignIn(null);
+  const bea = add();
+  assert.equal(svc.listUsers().length, 2);
+  // Once there are several people, automatic sign-in cannot come back, not for them and not for the owner.
+  assert.equal(code(() => svc.setAutoSignIn(bea.id)), 'several_users');
+  assert.equal(code(() => svc.setAutoSignIn('user-owner')), 'several_users');
+  assert.equal(svc.autoSignInUser(), null);
+  assert.equal(code(() => svc.updateUser('user-owner', { active: false })), 'last_owner');
+});
+
+test('the database refuses a second user while the only user has no password or automatic sign-in is on, and refuses automatic sign-in for several users', () => {
+  const { db } = service();
+  const insert = (name: string) => db.prepare("INSERT INTO users(id, name, username, role, active, created_at) VALUES (?, ?, ?, 'viewer', 1, 'now')").run(name, name, name);
+  assert.throws(() => insert('user2'), /first user has a password/); // no password yet
+  db.prepare("UPDATE users SET password_hash = 'x' WHERE id = 'user-owner'").run();
+  assert.throws(() => insert('user2'), /first user has a password/); // automatic sign-in is still on
+  db.prepare('UPDATE company_settings SET auto_sign_in_user_id = NULL').run();
+  insert('user2');
+  assert.throws(() => db.prepare('UPDATE company_settings SET auto_sign_in_user_id = ?').run('user2'), /only while there is one user/);
+  assert.throws(() => db.prepare('UPDATE company_settings SET auto_sign_in_user_id = ?').run('user-owner'), /only while there is one user/);
 });
 
 // ================= new companies and starter charts =================
@@ -461,11 +503,15 @@ test('HTTP: automatic sign-in works, then a login is required once it is turned 
   const { call } = await startServer(t, tmp(t), (ws) => ws.create({ name: 'Http Co' }));
   assert.equal((await call('GET', '/api/session')).json.user.username, 'owner');
   assert.equal((await call('GET', '/api/accounts')).status, 200);
-  const bea = (await call('POST', '/api/users', { username: 'bea', name: 'Bea', role: 'bookkeeper', password: PW })).json;
-  const vic = (await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW })).json;
+  // Nobody can be added until the first user has a password of their own and automatic sign-in is off.
+  assert.equal((await call('POST', '/api/users', { username: 'bea', name: 'Bea', role: 'bookkeeper', password: PW })).json.error.code, 'first_user_needs_password');
   assert.equal((await call('PUT', '/api/session/auto-sign-in', { userId: null })).status, 409); // owner has no password yet
   assert.equal((await call('POST', '/api/users/user-owner/password', { newPassword: PW2 })).status, 200);
+  assert.equal((await call('POST', '/api/users', { username: 'bea', name: 'Bea', role: 'bookkeeper', password: PW })).json.error.code, 'auto_sign_in_on');
   assert.equal((await call('PUT', '/api/session/auto-sign-in', { userId: null })).status, 200);
+  const ownerFirst = (await call('POST', '/api/session/login', { username: 'owner', password: PW2 })).json.token;
+  const bea = (await call('POST', '/api/users', { username: 'bea', name: 'Bea', role: 'bookkeeper', password: PW }, ownerFirst)).json;
+  const vic = (await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW }, ownerFirst)).json;
 
   const nobody = await call('GET', '/api/accounts');
   assert.equal(nobody.status, 401);
@@ -528,10 +574,10 @@ test('HTTP: no company open means a clear message instead of a crash', async (t)
 
 test('HTTP: backup, download and restore need the owner role', async (t) => {
   const { call } = await startServer(t, tmp(t), (ws) => ws.create({ name: 'Backup Co' }));
-  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW });
   await call('POST', '/api/users/user-owner/password', { newPassword: PW2 });
   await call('PUT', '/api/session/auto-sign-in', { userId: null });
   const owner = (await call('POST', '/api/session/login', { username: 'owner', password: PW2 })).json.token;
+  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW }, owner);
   const vic = (await call('POST', '/api/session/login', { username: 'vic', password: PW })).json.token;
   assert.equal((await call('POST', '/api/company/backups', {}, vic)).status, 403);
   const made = await call('POST', '/api/company/backups', {}, owner);
@@ -551,10 +597,13 @@ test('HTTP: backup, download and restore need the owner role', async (t) => {
 
 test('HTTP: the developer log never shows passwords or tokens', async (t) => {
   const { call } = await startServer(t, tmp(t), (ws) => ws.create({ name: 'Log Co' }));
-  await call('POST', '/api/users', { username: 'lea', name: 'Lea', role: 'viewer', password: PW });
+  await call('POST', '/api/users/user-owner/password', { newPassword: PW2 });
+  await call('PUT', '/api/session/auto-sign-in', { userId: null });
+  const ownerTok = (await call('POST', '/api/session/login', { username: 'owner', password: PW2 })).json.token;
+  await call('POST', '/api/users', { username: 'lea', name: 'Lea', role: 'viewer', password: PW }, ownerTok);
   const { token } = (await call('POST', '/api/session/login', { username: 'lea', password: PW })).json;
   assert.equal((await call('GET', '/api/dev/log', undefined, token)).status, 403, 'a viewer may not read the developer log');
-  const log = JSON.stringify((await call('GET', '/api/dev/log')).json); // the automatic owner may
+  const log = JSON.stringify((await call('GET', '/api/dev/log', undefined, ownerTok)).json); // an owner may
   assert.ok(log.includes('/api/session/login'));
   assert.ok(!log.includes(PW));
   assert.ok(!log.includes(token));

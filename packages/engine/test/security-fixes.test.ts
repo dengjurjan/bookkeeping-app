@@ -77,15 +77,13 @@ test('S2: once someone is signed in, only a person who may manage files can list
   assert.equal((await call('GET', '/api/company/files')).status, 200);
 });
 
-test('S2: with automatic sign-in on, the automatic user\'s rights decide, and a signed-out engine still lets a person choose a file', async (t) => {
+test('S2: a signed-out engine lets a person choose a file, and automatic sign-in cannot be given to one of several users', async (t) => {
   const { call, ws } = await start(t, { create: false });
   assert.deepEqual((await call('GET', '/api/company')).json, { open: false });
   assert.equal((await call('POST', '/api/company/new', { body: { name: 'First One' } })).status, 200);
   const owner = (await call('GET', '/api/users')).json[0];
-  await call('POST', '/api/users', { body: { username: 'vic', role: 'viewer', password: PW } });
-  const vic = (await call('GET', '/api/users')).json.find((u: any) => u.username === 'vic');
-  await call('PUT', '/api/session/auto-sign-in', { body: { userId: vic.id } }); // the automatic user is now a viewer
-  assert.equal((await call('POST', '/api/company/new', { body: { name: 'Planted' } })).status, 403);
+  // Another person cannot be added while automatic sign-in is on, so a viewer can never be the automatic user.
+  assert.equal((await call('POST', '/api/users', { body: { username: 'vic', role: 'viewer', password: PW } })).json.error.code, 'first_user_needs_password');
   void owner; void ws;
 });
 
@@ -175,7 +173,9 @@ function signInCompany() {
   let nowMs = Date.parse('2026-06-01T10:00:00Z');
   const db = openDb(':memory:');
   const svc = createService(db, { clock: () => new Date(nowMs) });
+  secureOwner(svc);
   svc.createUser({ username: 'vic', role: 'viewer', password: PW });
+  secureOwner(svc);
   svc.createUser({ username: 'ann', role: 'viewer', password: PW });
   const attempt = (username: string, password: string) => { try { svc.login({ username, password }); return 'ok'; } catch (e: any) { return `${e.status} ${e.code}`; } };
   return { db, svc, attempt, wait: (s: number) => { nowMs += s * 1000; } };
@@ -235,7 +235,9 @@ test('S6: passwords must be long and not trivial, for people and for company fil
   for (const p of ['a long enough passphrase', 'correct horse battery', 'My dog Rex eats 3 bones']) assert.equal(passwordField.safeParse(p).success, true, p);
   const { svc } = signInCompany();
   const code = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e: any) { return e.code; } };
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'weak', role: 'viewer', password: 'password1234' })), 'validation_failed');
+  secureOwner(svc);
   assert.equal(code(() => svc.createUser({ username: 'jordan', role: 'viewer', password: 'jordan has a long passphrase' })), 'validation_failed', 'the username inside the password');
   const vic = svc.listUsers().find((u) => u.username === 'vic')!;
   assert.equal(code(() => svc.setPassword(vic.id, { newPassword: 'vic is a fine person ok' })), 'validation_failed');
@@ -251,13 +253,16 @@ test('S6: passwords must be long and not trivial, for people and for company fil
 // ---------------------------------------------------------------- S10
 import Database from 'better-sqlite3-multiple-ciphers';
 import { MIGRATIONS } from '../src/db.ts';
+import { secureOwner } from './support.ts';
 
 const chainCheck = (svc: ReturnType<typeof createService>) => svc.checkBooks().checks.find((c) => c.id === 'audit_chain')!;
 
 test('S10: the audit trail is a chain; changing, removing or slipping in a record is noticed, and an unchained insert is refused', () => {
   const db = openDb(':memory:');
   const svc = createService(db);
+  secureOwner(svc);
   svc.createUser({ username: 'vic', role: 'viewer', password: PW });
+  secureOwner(svc);
   svc.createUser({ username: 'ann', role: 'viewer', password: PW });
   assert.equal(chainCheck(svc).ok, true, chainCheck(svc).detail);
   assert.match(chainCheck(svc).detail, /chained records, ending [0-9a-f]{12}/);
@@ -268,7 +273,9 @@ test('S10: the audit trail is a chain; changing, removing or slipping in a recor
   const tamper = (sql: string) => {
     const copy = openDb(':memory:');
     const s2 = createService(copy);
+    secureOwner(s2);
     s2.createUser({ username: 'vic', role: 'viewer', password: PW });
+    secureOwner(s2);
     s2.createUser({ username: 'ann', role: 'viewer', password: PW });
     copy.exec('DROP TRIGGER change_log_no_update; DROP TRIGGER change_log_no_delete;');
     copy.exec(sql);
@@ -291,6 +298,7 @@ test('S10: a company file from before the chain keeps its old records, starts th
   raw.close();
   const db = openDb(path); // upgrades
   const svc = createService(db);
+  secureOwner(svc);
   svc.createUser({ username: 'vic', role: 'viewer', password: PW });
   assert.equal(chainCheck(svc).ok, true, chainCheck(svc).detail);
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM change_log WHERE hash IS NULL').get() as any).n, 1, 'the old record is still there, unchained');

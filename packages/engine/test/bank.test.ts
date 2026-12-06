@@ -13,6 +13,7 @@ import { createApp } from '../src/server.ts';
 import { createService, type Service } from '../src/service.ts';
 import { detectDelimiter, orderAndCheck, parseDate, parseMoney, readTable, type ReadLine } from '../src/bank-read.ts';
 import { parseAmount, type BankMapping } from '../../shared/src/index.ts';
+import { secureOwner } from './support.ts';
 
 const PW = 'a long enough passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
@@ -480,7 +481,9 @@ test('the health check notices a tampered statement even if the safeguards were 
 test('only people who can write to the books may read a statement in; anyone who can read may look', () => {
   const { svc, bank } = setup();
   const s = svc.importStatement(stmt(bank));
+  secureOwner(svc);
   const viewer = svc.createUser({ username: 'vic', role: 'viewer', password: PW });
+  secureOwner(svc);
   const keeper = svc.createUser({ username: 'kim', role: 'bookkeeper', password: PW });
   svc.as(viewer.id, () => {
     assert.equal(code(() => svc.previewStatement(stmt(bank))), 'forbidden');

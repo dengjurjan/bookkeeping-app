@@ -58,7 +58,11 @@ test('the route list is read from the source and is not empty', () => {
 
 test('a viewer can read but cannot change anything through any address', async (t) => {
   const { call } = await start(t);
-  await call('POST', '/api/users', { body: { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' } });
+  const oid = (await call('GET', '/api/users')).json[0].id;
+  await call('POST', `/api/users/${oid}/password`, { body: { newPassword: 'purple tractor window 99' } });
+  await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } });
+  const ownerTk = (await call('POST', '/api/session/login', { body: { username: 'owner', password: 'purple tractor window 99' } })).json.token as string;
+  await call('POST', '/api/users', { token: ownerTk, body: { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' } });
   const login = await call('POST', '/api/session/login', { body: { username: 'vic', password: 'a long enough passphrase' } });
   const token = login.json.token as string;
   assert.ok(token, JSON.stringify(login.json));
@@ -78,7 +82,11 @@ test('a viewer can read but cannot change anything through any address', async (
 
 test('a viewer cannot take the books out in bulk or read the audit-heavy owner tools', async (t) => {
   const { call } = await start(t);
-  await call('POST', '/api/users', { body: { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' } });
+  const oid = (await call('GET', '/api/users')).json[0].id;
+  await call('POST', `/api/users/${oid}/password`, { body: { newPassword: 'purple tractor window 99' } });
+  await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } });
+  const ownerTk = (await call('POST', '/api/session/login', { body: { username: 'owner', password: 'purple tractor window 99' } })).json.token as string;
+  await call('POST', '/api/users', { token: ownerTk, body: { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' } });
   const token = (await call('POST', '/api/session/login', { body: { username: 'vic', password: 'a long enough passphrase' } })).json.token as string;
   for (const p of ['/api/export/full', '/api/company/backups']) assert.equal((await call('GET', p, { token })).status, 403, p);
   assert.equal((await call('GET', '/api/invoices', { token })).status, 200);

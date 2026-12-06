@@ -943,6 +943,11 @@ export function createService(
     requirePerm('users.manage');
     const u = validate(createUserInput, input);
     refuseUsernameInPassword(u.username, u.password);
+    const people = db.prepare('SELECT COUNT(*) AS n, SUM(password_hash IS NULL) AS bare FROM users').get() as Row;
+    if (Number(people.n) === 1 && Number(people.bare) === 1)
+      throw new ApiError(409, 'first_user_needs_password', 'The first user must set their own password before anyone else can be added.');
+    if (autoId())
+      throw new ApiError(409, 'auto_sign_in_on', 'Turn off automatic sign-in before adding users, so everyone signs in as themselves.');
     if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(u.username))
       throw new ApiError(409, 'duplicate_username', `The username ${u.username} is already taken`);
     return tx(() => {
@@ -1004,6 +1009,8 @@ export function createService(
     if (userId !== null) {
       const u = userById(userId);
       if (!u || u.active !== 1) throw new ApiError(422, 'validation_failed', 'Choose an active user', [{ path: 'userId', message: 'Choose an active user' }]);
+      if (Number((db.prepare('SELECT COUNT(*) AS n FROM users').get() as Row).n) > 1)
+        throw new ApiError(409, 'several_users', 'Automatic sign-in is available only while the company has one user.');
     } else {
       const me = userById(actor());
       if (!me?.password_hash)

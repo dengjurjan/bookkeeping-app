@@ -14,6 +14,7 @@ import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { parseCsv, toCsv } from '../src/dataio.ts';
+import { secureOwner } from './support.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -112,6 +113,7 @@ test('attachments: viewers read but cannot add or delete', () => {
   const { svc, draftInvoice } = company();
   const inv = draftInvoice();
   const a = svc.addAttachment({ parentKind: 'invoice', parentId: inv.id, filename: 'po.pdf', contentBase64: b64(PDF) }) as any;
+  secureOwner(svc);
   const vw = svc.createUser({ username: 'vic', name: 'Vic', role: 'viewer', password: PASS });
   assert.equal(svc.as(vw.id, () => code(() => svc.addAttachment({ parentKind: 'invoice', parentId: inv.id, filename: 'b.txt', contentBase64: b64(Buffer.from('x')) }))), 'forbidden');
   assert.equal(svc.as(vw.id, () => code(() => svc.deleteAttachment(a.id))), 'forbidden');
@@ -415,7 +417,9 @@ test('import: journal entries are grouped into drafts, and each entry must balan
 
 test('import: roles are respected', () => {
   const { svc } = company();
+  secureOwner(svc);
   const vw = svc.createUser({ username: 'vic', name: 'Vic', role: 'viewer', password: PASS });
+  secureOwner(svc);
   const bk = svc.createUser({ username: 'bea', name: 'Bea', role: 'bookkeeper', password: PASS });
   assert.equal(svc.as(vw.id, () => code(() => svc.previewImport('customers', 'name\r\nX\r\n'))), 'forbidden');
   assert.equal(svc.as(bk.id, () => code(() => svc.runImport('customers', 'name\r\nX\r\n'))), 'no error');

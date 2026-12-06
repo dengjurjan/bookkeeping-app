@@ -10,6 +10,7 @@ import { MIGRATIONS, openDb, type Db } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
+import { secureOwner } from './support.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -383,7 +384,9 @@ test('document entries cannot be reversed by hand', () => {
 
 test('roles: viewers read, bookkeepers and owners do the purchase work', () => {
   const { svc, bill, vendor, line, acct } = setup();
+  secureOwner(svc);
   const bk = svc.createUser({ username: 'bea', name: 'Bea', role: 'bookkeeper', password: 'a long enough passphrase' });
+  secureOwner(svc);
   const vw = svc.createUser({ username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' });
   const b = bill('10');
   const ops: [string, () => unknown][] = [
@@ -489,9 +492,10 @@ test('HTTP: a whole purchase cycle through the API, and viewers are kept out of 
   assert.ok(bad.json.error.issues.some((i: any) => i.path === 'lines.0.quantity'));
   assert.equal((await call('GET', '/api/bills/nope')).status, 404);
   // viewers
-  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' });
   await call('POST', '/api/users/user-owner/password', { newPassword: 'another long passphrase' });
   await call('PUT', '/api/session/auto-sign-in', { userId: null });
+  const ownerTok = (await call('POST', '/api/session/login', { username: 'owner', password: 'another long passphrase' })).json.token;
+  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: 'a long enough passphrase' }, ownerTok);
   const vic = (await call('POST', '/api/session/login', { username: 'vic', password: 'a long enough passphrase' })).json.token;
   assert.equal((await call('GET', '/api/bills', undefined, vic)).status, 200);
   assert.equal((await call('GET', '/api/reports/ap-aging', undefined, vic)).status, 200);

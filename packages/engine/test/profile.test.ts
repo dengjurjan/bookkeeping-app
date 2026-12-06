@@ -14,6 +14,7 @@ import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { avatarProblem, initialsOf, shownName } from '../src/profile.ts';
 import Database from 'better-sqlite3-multiple-ciphers';
+import { secureOwner } from './support.ts';
 
 const PW = 'a long enough passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
@@ -54,7 +55,9 @@ function company() {
   const db = openDb(':memory:');
   const svc = createService(db, { today: () => '2026-06-30' });
   const owner = svc.listUsers()[0];
+  secureOwner(svc);
   const bea = svc.createUser({ username: 'bea', firstName: 'Bea', lastName: 'Bookkeeper', role: 'bookkeeper', password: PW });
+  secureOwner(svc);
   const vic = svc.createUser({ username: 'vic', role: 'viewer', password: PW });
   const as = <T>(u: { id: string }, fn: () => T) => svc.as(u.id, fn);
   return { db, svc, owner, bea, vic, as };
@@ -70,6 +73,7 @@ test('the shown name is "First Last" when both are filled in, and the username o
   assert.equal(vic.name, 'vic');
   assert.equal(shownName('Ada', 'Lovelace', 'ada1'), 'Ada Lovelace');
   assert.equal(shownName(null, null, 'ada1'), 'ada1');
+  secureOwner(svc);
   const ada = svc.createUser({ username: 'ada', firstName: '  Ada ', lastName: 'Love   lace', role: 'viewer' });
   assert.equal(ada.name, 'Ada Love lace', 'extra spaces are tidied, not stored');
   assert.deepEqual([ada.firstName, ada.lastName], ['Ada', 'Love lace']);
@@ -94,7 +98,9 @@ test('initials: two letters from a full name, from the username parts otherwise,
 
 test('first and last name go together, are limited and tidied, and can be cleared', () => {
   const { svc, as, vic } = company();
+  secureOwner(svc);
   assert.deepEqual(issuePaths(() => svc.createUser({ username: 'x1x', firstName: 'Only', role: 'viewer' })), ['lastName']);
+  secureOwner(svc);
   assert.deepEqual(issuePaths(() => svc.createUser({ username: 'x2x', lastName: 'Only', role: 'viewer' })), ['firstName']);
   assert.deepEqual(issuePaths(() => as(vic, () => svc.updateProfile(vic.id, { firstName: 'Vic', lastName: null }))), ['lastName']);
   assert.deepEqual(issuePaths(() => as(vic, () => svc.updateProfile(vic.id, { firstName: 'V'.repeat(40), lastName: 'Ok' }))), ['firstName']);
@@ -288,17 +294,18 @@ test('over HTTP: sign in, set and fetch a picture, change a name; others are ref
     return { status: res.status, headers: res.headers, buf: Buffer.from(await res.arrayBuffer()) };
   };
   const json = (r: { buf: Buffer }) => JSON.parse(r.buf.toString('utf8'));
+  const ownerId = (json(await call('GET', '/api/users')) as any[]).find((u) => u.role === 'owner').id as string;
+  assert.equal((await call('POST', `/api/users/${ownerId}/password`, { body: { newPassword: 'purple tractor window 99' } })).status, 200);
+  assert.equal((await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } })).status, 200); // from now on nobody is signed in unless they sign in
+  const ownerToken = json(await call('POST', '/api/session/login', { body: { username: 'owner', password: 'purple tractor window 99' } })).token as string;
   const mk = async (username: string, role: string) => {
-    const r = await call('POST', '/api/users', { body: { username, role, password: PW } });
+    const r = await call('POST', '/api/users', { token: ownerToken, body: { username, role, password: PW } });
     assert.equal(r.status, 200, r.buf.toString());
     const login = await call('POST', '/api/session/login', { body: { username, password: PW } });
     return { id: json(r).id as string, token: json(login).token as string };
   };
   const vic = await mk('vic', 'viewer');
   const bea = await mk('bea', 'bookkeeper');
-  const ownerId = (json(await call('GET', '/api/users')) as any[]).find((u) => u.role === 'owner').id as string;
-  assert.equal((await call('POST', `/api/users/${ownerId}/password`, { body: { newPassword: 'purple tractor window 99' } })).status, 200);
-  assert.equal((await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } })).status, 200); // from now on nobody is signed in unless they sign in
   const p = png();
   const put = await call('PUT', `/api/users/${vic.id}/avatar`, { token: vic.token, body: pic(p) });
   assert.equal(put.status, 200, put.buf.toString());

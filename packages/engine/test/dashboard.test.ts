@@ -5,6 +5,7 @@ import { openDb } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { lastMonths } from '../src/dashboard.ts';
 import { parseAmount } from '../../shared/src/index.ts';
+import { secureOwner } from './support.ts';
 
 const PW = 'a long enough passphrase';
 const healthy = (svc: Service) => { const r = svc.checkBooks(); assert.equal(r.ok, true, JSON.stringify(r.checks.filter((c) => !c.ok))); };
@@ -104,6 +105,7 @@ test('payables and recurring templates are counted too', () => {
 
 test('anyone who may read may see the dashboard; nobody else', () => {
   const { svc } = company();
+  secureOwner(svc);
   const vic = svc.createUser({ username: 'vic', role: 'viewer', password: PW });
   assert.equal(svc.as(vic.id, () => svc.dashboard()).asOf, '2026-06-30');
   svc.updateUser(vic.id, { active: false });

@@ -6,8 +6,11 @@ import { ListBar, matches, useSearch } from './ListBar.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
-import { api, ApiFailure, setToken, type Issue, type PublicUser, type SessionInfo } from './api.ts';
+import { api, ApiFailure, getToken, setToken, type Issue, type PublicUser, type SessionInfo } from './api.ts';
 import { passwordIssue } from '@shared';
+import { Modal, ModalActions } from './Modal.tsx';
+import { Slideout, SlideoutActions } from './Slideout.tsx';
+import { VerifyPasswordModal } from './Company.tsx';
 
 /** What the signed-in user may do. The engine enforces it; the UI only hides what would be refused. */
 export const CanContext = createContext<(permission: string) => boolean>(() => true);
@@ -65,10 +68,10 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
-  const [form, setForm] = useState({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' });
-  const [pwFor, setPwFor] = useState<string | null>(null);
-  const [profileFor, setProfileFor] = useState<string | null>(null);
-  const [pw, setPw] = useState({ current: '', next: '' });
+  const [adding, setAdding] = useState(false);
+  const [view, setView] = useState<string | null>(null); // the person whose slideout is open
+  const [tab, setTab] = useState<'details' | 'password'>('details');
+  const openUser = (id: string) => { setView(id); setTab('details'); };
 
   const load = useCallback(async () => {
     try { setUsers(await api<PublicUser[]>('GET', '/api/users')); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
@@ -80,8 +83,11 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
     try { await fn(); if (done) toast(done); await load(); onChanged(); return true; }
     catch (e) { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); return false; }
   };
-  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
   const [q, setQ] = useSearch();
+  const shown = users.find((u) => u.id === view);
+  // The engine and the database refuse these too: nobody is added until the first user has a password of their own and automatic sign-in is off.
+  const cantAdd = users.length === 1 && !users[0]!.hasPassword ? 'The first user must set their own password before anyone else can be added.'
+    : users.some((u) => u.autoSignIn) ? 'Turn off automatic sign-in before adding users, so everyone signs in as themselves.' : null;
   const eligible = users.filter((u) => u.active);
   const activeOwners = users.filter((u) => u.role === 'owner' && u.active).length;
   // The engine refuses these too. Disabling them here just stops the buttons looking usable when they are not.
@@ -92,74 +98,41 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
   return (
     <>
       <h1 className="sronly">Users</h1>
-      <ListBar query={q} onQuery={setQ} what="users" tip="Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do." />
+      <ListBar query={q} onQuery={setQ} what="users" tip="Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do."><button className="btn primary" disabled={!!cantAdd} title={cantAdd ?? ''} onClick={() => setAdding(true)}>New user</button></ListBar>
       <Problem error={error} issues={issues} />
+      {adding && <NewUserModal onClose={() => setAdding(false)} onAdded={async (name) => { setAdding(false); toast(`Added ${name}.`); await load(); onChanged(); }} />}
       <FitCard>
         <div className="scrolltable"><table>
-          <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Role</th><th>Status</th></tr></thead>
           <tbody>
             {users.filter((u) => matches(q, u.name, u.username, u.role, u.active ? 'active' : 'inactive')).map((u) => (
-              <tr key={u.id}>
-                <td><span className="who-cell"><Avatar user={u} size={26} /><span>{u.name}{u.id === me.id && <span className="muted"> (you)</span>}</span></span></td>
-                <td className="muted">{u.username}</td>
-                <td>
-                  <Combobox value={u.role} disabled={u.active && u.role === 'owner' && activeOwners === 1} onChange={(v) => run(() => api('PUT', `/api/users/${u.id}`, { role: v }), `${u.name} is now a ${v}.`)} title={roleHelp[u.role]}>
-                    <option>owner</option><option>bookkeeper</option><option>viewer</option>
-                  </Combobox>
-                </td>
+              <tr key={u.id} className={'click' + (view === u.id ? ' selected' : '')} aria-selected={view === u.id} onClick={() => openUser(u.id)}>
+                <td><span className="who-cell"><Avatar user={u} size={26} /><span className="who-text"><span>{u.name}</span><span className="muted who-user">{u.username}</span></span></span></td>
+                <td>{u.role}</td>
                 <td>
                   {!u.active ? <span className="chip draft">inactive</span> : u.autoSignIn ? <span className="chip posted">signs in automatically</span> : u.hasPassword ? <span className="muted">active</span> : <span className="muted">active · no password yet</span>}
                 </td>
-                <td className="num">
-                  <button className="btn" aria-expanded={profileFor === u.id} onClick={() => setProfileFor(profileFor === u.id ? null : u.id)}>Profile…</button>{' '}
-                  <button className="btn" onClick={() => { setPwFor(pwFor === u.id ? null : u.id); setPw({ current: '', next: '' }); }}>Password…</button>{' '}
-                  <button className="btn" title="Sign this person out everywhere, for example after a lost laptop" onClick={() => run(async () => { const r = await api<{ ended: number }>('POST', `/api/users/${u.id}/sign-out`, {}); toast(r.ended ? `Ended ${r.ended} sign-in${r.ended === 1 ? '' : 's'} of ${u.name}.` : `${u.name} was not signed in anywhere.`); })}>Sign out everywhere</button>{' '}
-                  <button className="btn" disabled={!!whyNot(u)} title={whyNot(u) ?? ''} onClick={() => run(() => api('PUT', `/api/users/${u.id}`, { active: !u.active }))}>{u.active ? 'Deactivate' : 'Reactivate'}</button>
-                </td>
               </tr>
             ))}
-            {profileFor && (() => {
-              const u = users.find((x) => x.id === profileFor);
-              return u ? <tr><td colSpan={5}><ProfileEditor key={u.id} user={u} onChanged={(nu) => { onProfile(nu); void load(); }} /></td></tr> : null;
-            })()}
-            {pwFor && (() => {
-              const u = users.find((x) => x.id === pwFor)!;
-              const needsCurrent = u.id === me.id && u.hasPassword;
-              return (
-                <tr><td colSpan={5}>
-                  <div className="row" style={{ alignItems: 'flex-end' }}>
-                    <b>New password for {u.name}</b>
-                    {needsCurrent && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>}
-                    <div><label className="f">New password (12 or more characters, not containing the username)</label><Field bare error={pw.next ? passwordIssue(pw.next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></Field></div>
-                    <button className="btn primary" disabled={!!passwordIssue(pw.next)} onClick={async () => { if (await run(() => api('POST', `/api/users/${u.id}/password`, { newPassword: pw.next, currentPassword: needsCurrent ? pw.current : undefined }), 'Password changed. Their open sessions were ended.')) { setPwFor(null); setPw({ current: '', next: '' }); } }}>Save password</button>
-                  </div>
-                </td></tr>
-              );
-            })()}
           </tbody>
         </table></div>
       </FitCard>
-
-      <div className="card">
-        <b>Add a user</b>
-        <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
-          <div><label className="f">First name (optional)</label><Field bare error={iss('firstName')}><input placeholder="First name" value={form.firstName} maxLength={39} onChange={(e) => setForm({ ...form, firstName: e.target.value })} /></Field></div>
-          <div><label className="f">Last name (optional)</label><Field bare error={iss('lastName')}><input placeholder="Last name" value={form.lastName} maxLength={39} onChange={(e) => setForm({ ...form, lastName: e.target.value })} /></Field></div>
-          <div><label className="f">Username</label><Field bare error={iss('username')}><input placeholder="Username" value={form.username} autoComplete="off" onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field></div>
-          <div><label className="f">Role</label><Combobox value={form.role} onChange={(v) => setForm({ ...form, role: v })}><option>owner</option><option>bookkeeper</option><option>viewer</option></Combobox></div>
-          <div><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? (form.password ? passwordIssue(form.password) ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
-          <div style={{ paddingTop: 18 }}><button className="btn primary" disabled={!!form.password && !!passwordIssue(form.password)} onClick={async () => { if (await run(() => api('POST', '/api/users', { ...form, password: form.password || undefined }), `Added ${form.firstName.trim() && form.lastName.trim() ? `${form.firstName.trim()} ${form.lastName.trim()}` : form.username}.`)) setForm({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' }); }}>Add user</button></div>
-        </div>
-        <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
-      </div>
+      {shown && (
+        <Slideout title={shown.name} tone={shown.active ? undefined : 'draft'} onClose={() => setView(null)}
+          tabs={[{ id: 'details', label: 'Details' }, { id: 'password', label: 'Password' }]} tab={tab} onTab={(t) => setTab(t as 'details' | 'password')}>
+          <UserView user={shown} me={me} tab={tab} whyNot={whyNot(shown)} run={run} onProfile={(nu) => { onProfile(nu); void load(); }} />
+        </Slideout>
+      )}
 
       <div className="card">
         <b>Automatic sign-in</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>
-          While this is on, the app opens straight into the chosen user's account with no password, which suits one person on their own computer. Turn it off to require everyone to sign in. You need a password on your own account first, or you would be locked out.
+          {users.length > 1
+            ? 'Automatic sign-in is available only while the company has one user. With several people, everyone signs in as themselves.'
+            : 'While this is on, the app opens straight into your account with no password, which suits one person on their own computer. It is optional while you are the only user. Before anyone else can be added you need a password of your own and automatic sign-in off.'}
         </p>
         <div className="row">
-          <Combobox aria-label="Who is signed in automatically" value={users.find((u) => u.autoSignIn)?.id ?? ''} onChange={(v) => run(() => api('PUT', '/api/session/auto-sign-in', { userId: v || null }), v ? 'Automatic sign-in updated.' : 'Automatic sign-in turned off. Everyone must sign in from now on.')}>
+          <Combobox aria-label="Who is signed in automatically" disabled={users.length > 1} value={users.find((u) => u.autoSignIn)?.id ?? ''} onChange={(v) => run(() => api('PUT', '/api/session/auto-sign-in', { userId: v || null }), v ? 'Automatic sign-in updated.' : 'Automatic sign-in turned off. Everyone must sign in from now on.')}>
             <option value="">Off: everyone signs in</option>
             {eligible.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
           </Combobox>
@@ -170,3 +143,94 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
 }
 
 export type { SessionInfo };
+
+/** Adds a person. Problems the engine finds are shown beside the box they belong to, and the dialog stays open until it works or is cancelled. */
+function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => void }) {
+  const [form, setForm] = useState({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' });
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  const weak = form.password ? passwordIssue(form.password) : null;
+  const add = async () => {
+    if (busy || weak) return;
+    setBusy(true); setError(null); setIssues([]);
+    try {
+      await api('POST', '/api/users', { ...form, password: form.password || undefined });
+      onAdded(form.firstName.trim() && form.lastName.trim() ? `${form.firstName.trim()} ${form.lastName.trim()}` : form.username);
+    } catch (e) { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); setBusy(false); }
+  };
+  return (
+    <Modal title="New user" onClose={onClose} dismissible={false}>
+      <form id="new-user-form" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+        {error && <div className="banner err" role="alert" style={{ marginTop: 0, marginBottom: 10 }}>{error}</div>} {/* inside the dialog: a toast would sit behind it */}
+        <div className="grid2">
+          <div><label className="f">First name (optional)</label><Field bare error={iss('firstName')}><input autoFocus placeholder="First name" style={{ width: '100%' }} value={form.firstName} maxLength={39} onChange={(e) => setForm({ ...form, firstName: e.target.value })} /></Field></div>
+          <div><label className="f">Last name (optional)</label><Field bare error={iss('lastName')}><input placeholder="Last name" style={{ width: '100%' }} value={form.lastName} maxLength={39} onChange={(e) => setForm({ ...form, lastName: e.target.value })} /></Field></div>
+          <div><label className="f">Username</label><Field bare error={iss('username')}><input placeholder="Username" style={{ width: '100%' }} value={form.username} autoComplete="off" onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field></div>
+          <div><label className="f">Role</label><Combobox value={form.role} onChange={(v) => setForm({ ...form, role: v })}><option>owner</option><option>bookkeeper</option><option>viewer</option></Combobox></div>
+        </div>
+        <div style={{ marginTop: 10 }}><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? weak ?? undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+        <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
+          <span className="spacer" />
+          <button type="submit" form="new-user-form" className="btn primary" disabled={busy || !!weak || !form.username.trim()}>Add user</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+/** Everything about one person, in the slideout: who they are, their role and status, and their password. */
+function UserView({ user: u, me, tab, whyNot, run, onProfile }: { user: PublicUser; me: PublicUser; tab: 'details' | 'password'; whyNot: string | null; run: (fn: () => Promise<unknown>, done?: string) => Promise<boolean>; onProfile: (u: PublicUser) => void }) {
+  const mine = u.id === me.id;
+  const lastOwner = u.active && u.role === 'owner' && !!whyNot && whyNot.startsWith('There must');
+  return (
+    <>
+      <SlideoutActions>
+        <button className="btn" title="Sign this person out everywhere, for example after a lost laptop" onClick={() => run(async () => { const r = await api<{ ended: number }>('POST', `/api/users/${u.id}/sign-out`, {}); toast(r.ended ? `Ended ${r.ended} sign-in${r.ended === 1 ? '' : 's'} of ${u.name}.` : `${u.name} was not signed in anywhere.`); })}>Sign out everywhere</button>
+        <button className="btn" disabled={!!whyNot} title={whyNot ?? ''} onClick={() => run(() => api('PUT', `/api/users/${u.id}`, { active: !u.active }))}>{u.active ? 'Deactivate' : 'Reactivate'}</button>
+      </SlideoutActions>
+      <div hidden={tab !== 'details'}>
+        <ProfileEditor key={u.id} user={u} onChanged={onProfile} />
+        <div className="row" style={{ marginTop: 16, gap: 28, alignItems: 'flex-start' }}>
+          <div><div className="muted">Username</div><b>{u.username}</b></div>
+          <div><div className="muted">Role</div>
+            <Combobox value={u.role} disabled={lastOwner} title={lastOwner ? whyNot! : roleHelp[u.role]} onChange={(v) => run(() => api('PUT', `/api/users/${u.id}`, { role: v }), `${u.name} is now a ${v}.`)}>
+              <option>owner</option><option>bookkeeper</option><option>viewer</option>
+            </Combobox></div>
+          <div><div className="muted">Status</div><b>{!u.active ? 'Inactive' : u.autoSignIn ? 'Signs in automatically' : u.hasPassword ? 'Active' : 'Active, no password yet'}</b>{mine && <span className="muted"> (this is you)</span>}</div>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[u.role]}</p>
+      </div>
+      <div hidden={tab !== 'password'}><UserPassword key={u.id} user={u} mine={mine} run={run} /></div>
+    </>
+  );
+}
+
+/** Sets or changes someone's password. An owner can set anyone's; your own needs the current one. Typed here, then once more in a dialog. */
+function UserPassword({ user: u, mine, run }: { user: PublicUser; mine: boolean; run: (fn: () => Promise<unknown>, done?: string) => Promise<boolean> }) {
+  const needsCurrent = mine && u.hasPassword;
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const save = async () => {
+    setVerifying(false);
+    const ok = await run(() => api('POST', `/api/users/${u.id}/password`, { newPassword: next, currentPassword: needsCurrent ? current : undefined }), mine ? 'Password changed.' : 'Password changed. Their open sessions were ended.');
+    if (!ok) return;
+    setCurrent(''); setNext('');
+    if (mine && getToken()) { setToken(null); window.dispatchEvent(new Event('books:auth')); } // the engine ended every sign-in of yours
+  };
+  return (
+    <div>
+      <p className="muted" style={{ marginTop: 0 }}>{u.hasPassword ? `Changing it signs ${mine ? 'you' : u.name} out everywhere.` : `${mine ? 'You have' : `${u.name} has`} no password yet.`} At least 12 characters, not containing the username.</p>
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        {needsCurrent && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></div>}
+        <div><label className="f">{u.hasPassword ? 'New password' : 'Password'}</label><Field bare error={next ? passwordIssue(next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
+        <button className="btn primary" disabled={!!passwordIssue(next) || (needsCurrent && !current)} onClick={() => setVerifying(true)}>{u.hasPassword ? 'Change password' : 'Set password'}</button>
+      </div>
+      {verifying && <VerifyPasswordModal title={u.hasPassword ? 'Change password' : 'Set password'} action={u.hasPassword ? 'Verify and change password' : 'Verify and set password'} password={next} onClose={() => setVerifying(false)} onConfirm={() => void save()} />}
+    </div>
+  );
+}

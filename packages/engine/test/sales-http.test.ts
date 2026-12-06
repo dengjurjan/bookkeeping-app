@@ -93,9 +93,10 @@ test('HTTP: viewers can read sales but not change anything', async (t) => {
   const { call } = await start(t);
   const accounts = (await call('GET', '/api/accounts')).json as any[];
   const cust = (await call('POST', '/api/customers', { name: 'Read Only Co' })).json;
-  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW });
-  await call('POST', '/api/users/user-owner/password', { newPassword: PW });
+  await call('POST', '/api/users/user-owner/password', { newPassword: 'a long first passphrase' });
   await call('PUT', '/api/session/auto-sign-in', { userId: null });
+  const ownerTok = (await call('POST', '/api/session/login', { username: 'owner', password: 'a long first passphrase' })).json.token;
+  await call('POST', '/api/users', { username: 'vic', name: 'Vic', role: 'viewer', password: PW }, ownerTok);
   const vic = (await call('POST', '/api/session/login', { username: 'vic', password: PW })).json.token;
   assert.equal((await call('GET', '/api/customers', undefined, vic)).status, 200);
   assert.equal((await call('GET', '/api/invoices', undefined, vic)).status, 200);

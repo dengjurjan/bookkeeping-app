@@ -463,3 +463,6 @@ td.inline-ledger table { font-size: 13px; }
 .companyname .nolock { flex: none; display: inline-flex; padding: 0; border: 0; background: transparent; color: var(--warn); cursor: pointer; }
 .companyname .nolock:hover { color: var(--bad); }
 .companyname .yeslock { flex: none; display: inline-flex; color: var(--ok); }
+.who-text { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.who-user { font-size: 12px; }
+.who-text > span:first-child { white-space: nowrap; }

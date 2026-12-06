@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { EXPECTED_TRIGGERS, MIGRATIONS, changeKey, openDb, type Db } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
+import { secureOwner } from './support.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const n = (db: Db, sql: string, ...p: any[]) => Number((db.prepare(sql).get(...p) as any).n);
@@ -109,6 +110,7 @@ test('invalid settings, accounts, users and entries are refused by the database 
   s('retained_earnings_account_id', acct('4000'));            // revenue, not equity
   s('retained_earnings_account_id', 'no-such-account');
   s('auto_sign_in_user_id', 'no-such-user');
+  secureOwner(svc);
   const inactive = svc.createUser({ username: 'ivy', name: 'Ivy', role: 'viewer' });
   svc.updateUser(inactive.id, { active: false });
   s('auto_sign_in_user_id', inactive.id);
@@ -334,6 +336,7 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   'e4ce18c02089faf4adc1e110b2f120e7a58b82634edccea7eb90f1b2f77e7913',
   '212543a9e408daa66caacba59fb900cdcf91f0ed11a4f278c346eb958229e47b',
   '37d507013122d66bd64fdc84cedd279c2eca8e07f8c622ff64f4a9eae49f3829',
+  '381c930c6c07b0e0da13da6b1a868511fb20d2d6ef4b7fcd7cc6c96092f26440',
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));
