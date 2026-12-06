@@ -16,6 +16,7 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false   # the screens are served by the engine over http, never from file://
 afterSign: after-sign.cjs
 npmRebuild: true
 asar: true

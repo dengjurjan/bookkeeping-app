@@ -42,3 +42,22 @@ test('the packaged program has its Node back doors switched off', () => {
   for (const must of ['runAsNode: false', 'enableNodeOptionsEnvironmentVariable: false', 'enableNodeCliInspectArguments: false', 'onlyLoadAppFromAsar: true', 'enableEmbeddedAsarIntegrityValidation: true'])
     assert.ok(builder.includes(must), `electron-builder.yml must keep ${must}`);
 });
+
+const pack = readFileSync(join(here, '../../desktop/pack.mjs'), 'utf8');
+
+test('every window the program opens, pop-ups included, is stopped from being steered elsewhere', () => {
+  assert.match(main, /web-contents-created/);
+  assert.match(main, /contents\.on\('will-navigate'/);
+  assert.match(main, /contents\.on\('will-redirect'/);
+  assert.match(main, /will-attach-webview/);
+  assert.ok(main.indexOf('guardAllContents();') < main.indexOf('createWindow();', main.indexOf('whenReady')), 'the guard is in place before the first window exists');
+});
+
+test('an error that comes back straight after a restart stops the program instead of restarting it forever', () => {
+  assert.match(main, /process\.argv\.includes\(RELAUNCHED\)\) app\.relaunch/);
+});
+
+test('signed Mac builds use the hardened runtime, and file:// gets no extra powers', () => {
+  assert.match(pack, /if \(signing && \(what === 'mac' \|\| what === 'dir'\)\) args\.push\('-c\.mac\.hardenedRuntime=true'\)/);
+  assert.match(builder, /grantFileProtocolExtraPrivileges: false/);
+});

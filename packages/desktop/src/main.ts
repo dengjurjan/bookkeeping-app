@@ -88,6 +88,20 @@ function lockDownSession() {
   });
 }
 
+/**
+ * A rule for every page this program ever opens, including pop-up windows (a generated PDF) and anything added later: it may not be steered
+ * to another address by a link, a redirect or a script, and it may not embed a web view. The main window adds its own, stricter, rules.
+ */
+function guardAllContents() {
+  app.on('web-contents-created', (_e, contents) => {
+    const allowed = (url: string) => url.startsWith(origin + '/') || url === origin || url.startsWith('blob:' + origin);
+    contents.on('will-navigate', (e, url) => { if (!allowed(url)) { e.preventDefault(); openOutside(url); } });
+    contents.on('will-redirect', (e, url) => { if (!allowed(url)) { e.preventDefault(); openOutside(url); } });
+    contents.on('will-attach-webview', (e) => e.preventDefault());
+    contents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  });
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280, height: 860, minWidth: 980, minHeight: 640, show: false, title: PRODUCT, backgroundColor: '#ffffff',
@@ -195,6 +209,7 @@ if (!app.requestSingleInstanceLock()) {
       app.exit(1);
       return;
     }
+    guardAllContents();
     lockDownSession();
     registerIpc();
     buildMenu();
@@ -216,14 +231,16 @@ if (!app.requestSingleInstanceLock()) {
   // A page that has crashed or hung must not leave the books half open.
   // After an error nobody expected, the state of the books in memory is unknown: make a backup, say so, and start again clean.
   let crashing = false;
+  const RELAUNCHED = '--books-relaunched-after-error';
   process.on('uncaughtException', (e) => {
     console.error(e);
     if (crashing) return;
     crashing = true;
     let saved = 'A backup could not be made.';
     try { if (currentCompanyFile()) { const b = workspace?.backupNow(); saved = `A backup was made first (${b?.file}).`; } else saved = 'No company was open.'; } catch { /* reported above */ }
-    try { dialog.showErrorBox(`${PRODUCT} hit an unexpected problem`, `${PRODUCT} will restart. ${saved}\n\n${String((e as Error)?.message ?? e)}`); } catch { /* ignore */ }
-    app.relaunch();
+    try { dialog.showErrorBox(`${PRODUCT} hit an unexpected problem`, `${process.argv.includes(RELAUNCHED) ? `${PRODUCT} will close` : `${PRODUCT} will restart`}. ${saved}\n\n${String((e as Error)?.message ?? e)}`); } catch { /* ignore */ }
+    // A problem that happens again straight after a restart is not cured by restarting: stop instead of looping.
+    if (!process.argv.includes(RELAUNCHED)) app.relaunch({ args: [...process.argv.slice(1), RELAUNCHED] });
     app.exit(1);
   });
 }
