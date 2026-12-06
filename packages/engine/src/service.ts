@@ -1151,7 +1151,7 @@ export function createService(
   });
 
   const dataio = createDataIo({
-    db, tx, requirePerm, today, now, getSettings: () => getSettings() as any,
+    db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any,
     ops: () => ({
       createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
       createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, previewEntry,

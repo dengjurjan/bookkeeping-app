@@ -18,6 +18,7 @@ export type DataIoCtx = {
   db: Db;
   tx: <T>(fn: () => T) => T;
   requirePerm: (p: Perm) => void;
+  log: (table: string, recordId: string, action: string, detail: unknown) => void;
   today: () => string;
   now: () => string;
   getSettings: () => Row;
@@ -172,6 +173,7 @@ To check a file has not changed, compute its SHA-256 and compare it with manifes
 
 export function createDataIo(ctx: DataIoCtx) {
   const { db, tx, requirePerm } = ctx;
+  const logImport = (fingerprint: string, detail: unknown) => ctx.log('imports', fingerprint, 'import', detail);
   const places = () => Number(ctx.getSettings().amountDecimals);
   const label = (prefix: string, n: number | null) => formatDocNumber(prefix, n);
 
@@ -413,6 +415,14 @@ export function createDataIo(ctx: DataIoCtx) {
     if (body.length === 0) problems.push({ row: 1, message: 'The file has a header but no rows.' });
     if (body.length > MAX_IMPORT_ROWS) problems.push({ row: 1, message: `The file has more than ${MAX_IMPORT_ROWS} rows. Split it into smaller files.` });
     if (problems.length) return { kind, rows: body.length, created: 0, committed: false, errors: problems, preview: [] };
+    // The same file twice would post the same money twice. Customers, vendors and accounts already refuse a name or code that exists; entries,
+    // open invoices and open bills have no such natural key, so the file as a whole is remembered (spacing and line endings do not matter).
+    const remembered = ['journal_entries', 'open_invoices', 'open_bills'].includes(kind);
+    const fingerprint = createHash('sha256').update(JSON.stringify([kind, table.map((r) => r.map((c) => c.trim()))])).digest('hex');
+    if (remembered) {
+      const before = db.prepare("SELECT at FROM change_log WHERE table_name = 'imports' AND record_id = ? ORDER BY id LIMIT 1").get(fingerprint) as Row | undefined;
+      if (before) return { kind, rows: body.length, created: 0, committed: false, preview: [], errors: [{ row: 1, message: `This exact file was already imported on ${String(before.at).slice(0, 10)}. Importing it again would duplicate everything in it. If it really is a second copy of the same entries, change something in the file (a memo, for instance) so it is clearly not the same one.` }] };
+    }
     const objects = body.map((cells) => { const o: Record<string, string> = {}; head.forEach((h, i) => { o[h] = (cells[i] ?? '').trim(); }); return o; });
     for (let i = 0; i < body.length; i++) if (body[i].length > head.length && body[i].slice(head.length).some((x) => x.trim())) problems.push({ row: i + 2, message: 'This row has more values than the header has columns.' });
 
@@ -452,6 +462,7 @@ export function createDataIo(ctx: DataIoCtx) {
             try { const s = tx(() => act(r)); created++; if (preview.length < 5) preview.push(s); } catch (e) { errors.push({ row: i + 2, message: describe(e) }); }
           });
         }
+        if (commit && errors.length === 0 && remembered) logImport(fingerprint, { kind, rows: objects.length, created }); // inside the same transaction as the import
         if (!commit || errors.length > 0) throw new Rollback();
       });
     } catch (e) { if (!(e instanceof Rollback)) throw e; }
