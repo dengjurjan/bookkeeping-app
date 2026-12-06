@@ -9,7 +9,7 @@ import {
 } from './db.ts';
 import { ApiError, createService, type Service } from './service.ts';
 import {
-  companyFileName, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
+  companyFileName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -213,6 +213,31 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     return { ...out, restoredFrom: r.backup, healthy: health.ok, failedChecks: health.checks.filter((c) => !c.ok).map((c) => c.name) };
   }
 
+  /**
+   * Deletes a company file that is NOT the open one, after the person types its name. By default a verified-by-size copy is first put in the
+   * backups list, so a wrong click is recoverable with Restore; without it the file is gone for good. A backup of the company is never touched.
+   */
+  function remove(input: unknown) {
+    const r = validate(deleteCompanyInput, input);
+    if (cur?.file === r.file) throw new ApiError(409, 'company_open', 'This company is open. Open another company first, then delete this one.');
+    const path = filePath(r.file);
+    if (!existsSync(path)) throw new ApiError(404, 'not_found', 'That company file does not exist');
+    const expected = (!isEncryptedFile(path) ? peekCompanyName(path) : null) ?? r.file;
+    if (r.confirm !== expected)
+      throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${expected} exactly to confirm` }]);
+    let backup: string | null = null;
+    if (r.keepBackup) {
+      backup = `${r.file.replace(/\.books$/, '')}-deleted-${stamp()}.books`;
+      for (let i = 2; existsSync(join(backupDir, backup)); i++) backup = `${r.file.replace(/\.books$/, '')}-deleted-${stamp()}-${i}.books`;
+      const dest = join(backupDir, backup);
+      copyFileSync(path, dest);
+      if (statSync(dest).size !== statSync(path).size) { try { unlinkSync(dest); } catch { /* ignore */ } throw new ApiError(500, 'backup_failed', 'The safety copy could not be made, so nothing was deleted.'); }
+    }
+    for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
+    tries.delete(r.file);
+    return { file: r.file, name: expected, backup };
+  }
+
   // ---- encryption ----
   function setPassword(input: unknown) {
     if (!cur) throw new ApiError(423, 'no_company', 'Open a company file first.');
@@ -244,7 +269,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   return {
     get service(): Service | null { return cur?.service ?? null; },
     approveImportPath(path: string) { approvedPaths.add(path); },
-    dataDir, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, setPassword, removePassword, close,
+    dataDir, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
   };
 }
 

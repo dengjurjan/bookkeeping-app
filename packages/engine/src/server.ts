@@ -147,6 +147,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
     if (method === 'POST' && path === '/api/entries') return service.createDraft(body);
     if (method === 'POST' && path === '/api/entries/preview') return service.previewEntry(body);
+    if (method === 'GET' && path === '/api/entries/postable') return service.postableDrafts();
+    if (method === 'POST' && path === '/api/entries/post-all') return service.postAllDrafts();
     if ((m = path.match(/^\/api\/entries\/([\w-]{1,64})$/))) {
       if (method === 'GET') return service.loadEntry(m[1]);
       if (method === 'PUT') return service.updateDraft(m[1], body);
@@ -224,6 +226,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && path === '/api/bank/lines') {
       return service.listLines({ accountId: query.get('accountId') ?? undefined, statementId: query.get('statementId') ?? undefined, state: query.get('state') ?? undefined, limit: Number(query.get('limit') ?? 200), offset: Number(query.get('offset') ?? 0) });
     }
+    if (method === 'POST' && path === '/api/bank/proposals') return service.proposeBankEntries(body);
+    if (method === 'POST' && path === '/api/bank/proposals/apply') return service.applyBankProposals(body);
     if (method === 'GET' && (m = at(`/api/bank/lines/${ID}/suggestions`))) return service.bankLineSuggestions(m[1]);
     if (method === 'POST' && (m = at(`/api/bank/lines/${ID}/(match|code|ignore|undo)`))) {
       return m[2] === 'match' ? service.matchBankLine(m[1], body) : m[2] === 'code' ? service.codeBankLine(m[1], body) : m[2] === 'ignore' ? service.ignoreBankLine(m[1], body) : service.undoBankLine(m[1]);
@@ -351,6 +355,11 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
         const r = workspace.restore(body);
         const opened = workspace.service;
         opened?.as(userId, () => opened.logFileEvent('restore', { from: r.restoredFrom, into: r.file }));
+        return r;
+      }
+      if (method === 'POST' && path === '/api/company/delete') {
+        const r = workspace.remove(body);
+        service.logFileEvent('company_deleted', { file: r.file, name: r.name, backup: r.backup });
         return r;
       }
       if (method === 'POST' && path === '/api/company/password') {

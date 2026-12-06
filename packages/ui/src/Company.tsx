@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
+import { Modal } from './Modal.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
@@ -13,16 +14,48 @@ const fail = (e: unknown, set: (m: string) => void, setIssues?: (i: Issue[]) => 
   if (e instanceof ApiFailure) { set(e.message); setIssues?.(e.issues); } else set('Unexpected error');
 };
 
+function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel: () => void; onDone: () => void }) {
+  const expected = file.name ?? file.file; // an encrypted file's name cannot be read, so its file name is what is typed
+  const [typed, setTyped] = useState('');
+  const [keep, setKeep] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true); setError(null);
+    try {
+      const r = await api<{ backup: string | null }>('POST', '/api/company/delete', { file: file.file, confirm: typed, keepBackup: keep });
+      toast(r.backup ? `Deleted ${expected}. A safety copy is in Backups.` : `Deleted ${expected}.`);
+      onDone();
+    } catch (e) { fail(e, setError); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Delete this company?" onClose={onCancel} dismissible={false}>
+      <Problem error={error} />
+      <p style={{ marginTop: 0 }}>This deletes <b>{expected}</b> ({file.file}, {size(file.sizeBytes)}, last changed {when(file.modified)}): every account, entry, invoice, bank statement and attached file in it.</p>
+      <label className="row" style={{ gap: 8, alignItems: 'center', margin: '10px 0' }}><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+        <span>Keep a safety copy in Backups, so this can be undone with Restore</span></label>
+      {!keep && <div className="banner warn">With no safety copy, this cannot be undone. Backups you made earlier are not touched.</div>}
+      <label className="f" style={{ marginTop: 10 }}>Type <b>{expected}</b> to confirm</label>
+      <input style={{ width: '100%' }} autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && typed === expected && !busy) void go(); }} />
+      <div className="row" style={{ marginTop: 16 }}>
+        <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
+        <button className="btn danger" disabled={busy || typed !== expected} onClick={() => void go()}>{busy ? 'Deleting…' : 'Delete company'}</button>
+      </div>
+    </Modal>
+  );
+}
+
 // ---------------------------------------------------------------- Choosing and creating company files
 
 /** Open an existing company file or start a new one. Used on first run and from the Company screen. */
-export function CompanyFiles({ onOpened, canCancel, onCancel }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void }) {
+export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean }) {
   const [files, setFiles] = useState<CompanyFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [pw, setPw] = useState('');
   const [form, setForm] = useState({ name: '', currency: 'USD', fiscalYearStartMonth: 1, template: 'standard', password: '' });
+  const [removing, setRemoving] = useState<CompanyFile | null>(null);
   const [protect, setProtect] = useState(true); // new companies are protected unless the person chooses otherwise
 
   const load = useCallback(async () => {
@@ -65,6 +98,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel }: { onOpened: () =
                         <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
                       </span>
                     ) : <button className="btn" onClick={() => open(f)}>Open</button>}
+                    {canDelete && <button className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
                   </td>
                 </tr>
               ))}
@@ -72,6 +106,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel }: { onOpened: () =
           </table>
         )}
       </div>
+      {removing && <DeleteCompany file={removing} onCancel={() => setRemoving(null)} onDone={() => { setRemoving(null); void load(); }} />}
       <div className="card">
         <b>Start a new company</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
@@ -131,12 +166,12 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
     try { await fn(); toast(done); await refresh(); return true; } catch (e) { fail(e, setError); return false; }
   };
 
-  if (switching) return <><h1>Company</h1><CompanyFiles canCancel onCancel={() => setSwitching(false)} onOpened={onSwitched} /></>;
+  if (switching) return <><h1 className="sronly">Company</h1><CompanyFiles canCancel canDelete onCancel={() => setSwitching(false)} onOpened={onSwitched} /></>;
 
   const mismatch = enc.next !== enc.confirm;
   return (
     <>
-      <div className="row"><h1>Company</h1><span className="spacer" /><button className="btn" onClick={() => setSwitching(true)}>Open or create another company</button></div>
+      <div className="row"><h1 className="sronly">Company</h1><span className="spacer" /><button className="btn" onClick={() => setSwitching(true)}>Open or create another company</button></div>
       <p className="sub">One company is one file you can back up, move or email.</p>
       <Problem error={error} />
 

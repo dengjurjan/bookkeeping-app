@@ -20,7 +20,7 @@ function Box({ message, label, danger, done }: { message: string; label: string;
 }
 
 export function confirmBox(message: string): Promise<boolean> {
-  const label = /^(Delete|Remove|Reverse|Close)\b/.exec(message)?.[1] ?? 'Confirm';
+  const label = /^(Delete|Remove|Reverse|Close|Post)\b/.exec(message)?.[1] ?? 'Confirm';
   const danger = label === 'Delete' || label === 'Remove';
   return new Promise((resolve) => {
     const host = document.createElement('div');

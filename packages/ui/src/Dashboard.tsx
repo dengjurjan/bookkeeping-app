@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useFit } from './fit.ts';
 import { useGet } from './Sales.tsx';
 import { Notify } from './Toast.tsx';
 
@@ -57,7 +58,9 @@ function Tile({ label, value, exact, note, tone, side, state, open }: { label: s
 }
 
 // ---------------------------------------------------------------- revenue and expenses by month
-const W = 760, H = 290, ML = 56, MR = 12, MT = 12, MB = 30;
+const ML = 56, MR = 12, MT = 12, MB = 30;
+/** Until the chart has been measured: the size it was designed at. */
+const DEFAULT_W = 760, DEFAULT_H = 290;
 
 type NetPoint = { x: number; v: number };
 /** The net income line cut into straight pieces that each lie wholly above zero ('pos'), below it ('neg'), or on it ('flat'). */
@@ -76,6 +79,17 @@ function netSegments(pts: NetPoint[]): { tone: 'pos' | 'neg' | 'flat'; pts: [Net
 
 function MonthsChart({ months, fmt }: { months: Dash['months']; fmt: Fmt }) {
   const [hot, setHot] = useState<number | null>(null);
+  // The chart takes the room it is given, in real pixels (so text keeps its size), and redraws when that room changes.
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: DEFAULT_W, h: DEFAULT_H });
+  useEffect(() => {
+    const el = box.current; if (!el) return;
+    const measure = () => { const r = el.getBoundingClientRect(); if (r.width > 0 && r.height > 0) setSize((s) => (Math.round(r.width) === s.w && Math.round(r.height) === s.h ? s : { w: Math.round(r.width), h: Math.round(r.height) })); };
+    measure();
+    const ro = new ResizeObserver(measure); ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const W = size.w, H = Math.max(size.h, 100);
   const vals = months.flatMap((m) => [num(m.revenue), num(m.expenses), num(m.netIncome)]);
   if (vals.every((v) => v === 0)) return <p className="muted" style={{ margin: '14px 0 4px' }}>Nothing was posted in these 12 months. Revenue and expenses will show here as entries, invoices and bills are posted.</p>;
   const { lo, hi, ticks } = niceScale(Math.min(0, ...vals), Math.max(0, ...vals));
@@ -97,8 +111,8 @@ function MonthsChart({ months, fmt }: { months: Dash['months']; fmt: Fmt }) {
   const m = hot === null ? null : months[hot];
   const tipLeft = hot === null ? 0 : ((ML + band * hot + band / 2) / W) * 100;
   return (
-    <div className="chartwrap">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Revenue and expenses for each of the last 12 months. A table follows." className="chart">
+    <div className="chartwrap" ref={box}>
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} role="img" aria-label="Revenue and expenses for each of the last 12 months. A table follows." className="chart">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={ML} x2={W - MR} y1={y(t)} y2={y(t)} className={t === 0 ? 'axis' : 'grid'} />
@@ -168,6 +182,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   const [period, setPeriod] = useState<PeriodKey>('this_year');
   const { data: d, error, reload } = useGet<Dash>(`/api/dashboard?period=${period}`);
   const [side, setSide] = useState<'ar' | 'ap'>('ar');
+  const frame = useRef<HTMLDivElement>(null);
   // Keep the figures current: when the window comes back into view, and once a minute while it is open.
   useEffect(() => {
     const again = () => { if (document.visibilityState === 'visible') reload(); };
@@ -175,7 +190,8 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
     const t = window.setInterval(again, 60_000);
     return () => { document.removeEventListener('visibilitychange', again); window.clearInterval(t); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!d) return <><h1>Dashboard</h1><Notify kind="err" message={error} />{!error && <span className="muted">Loading…</span>}</>;
+  useFit(frame, 640, !!d); // the page takes the window's height: the chart stretches, the cards below stay in view
+  if (!d) return <><h1 className="sronly">Dashboard</h1><Notify kind="err" message={error} />{!error && <span className="muted">Loading…</span>}</>;
   const noun = PERIODS.find((p) => p.key === d.period.key)!.label.toLowerCase();
   const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   const past = d.asOf < d.today; // the figures are those of an earlier day, so the lists they open (as they are today) would not match
@@ -186,8 +202,8 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   if (d.attention.bankUndecided > 0) items.push({ key: 'bank', text: <><b>{d.attention.bankUndecided}</b> bank line{d.attention.bankUndecided === 1 ? '' : 's'} waiting for a decision</>, open: () => go('bank', { view: 'waiting' }), label: 'Open bank' });
   if (d.attention.draftDocuments > 0) items.push({ key: 'dr', text: <><b>{d.attention.draftDocuments}</b> draft{d.attention.draftDocuments === 1 ? '' : 's'} waiting to be posted</> });
   return (
-    <>
-      <div className="row"><h1>Dashboard</h1></div>
+    <div ref={frame} className="dashframe">
+      <h1 className="sronly">Dashboard</h1>
       <div className="row"><p className="sub" style={{ margin: 0 }}>Posted figures as of {day(d.asOf)}. {past ? `Balances are those of that day; ${noun} runs ${day(d.period.from)} to ${day(d.period.to)}.` : `${cap(noun)} runs from ${day(d.period.from)}.`}</p><span className="spacer" /><label className="periodpick">Period <select value={period} onChange={(e) => setPeriod(e.target.value as PeriodKey)} aria-label="Period">{PERIODS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</select></label><button className="iconbtn" onClick={reload} title="Refresh" aria-label="Refresh"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button></div>
       <Notify kind="err" message={error} />
 
@@ -198,7 +214,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
         <Tile label={`Net income ${noun}`} value={headline(d.yearToDate.netIncome)} exact={fmt(d.yearToDate.netIncome)} state={balanceState(d.yearToDate.netIncome)} open={past ? undefined : { to: 'Income statement', go: () => go('reports', { report: 'is' }) }} side={<><div className="rev" title={`Revenue ${noun}: ${fmt(d.yearToDate.revenue)}`} aria-label={`Revenue ${compact(d.yearToDate.revenue)}`}><svg className="arrow" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg><b>{compact(d.yearToDate.revenue)}</b></div><div className="exp" title={`Expenses ${noun}: ${fmt(d.yearToDate.expenses)}`} aria-label={`Expenses ${compact(d.yearToDate.expenses)}`}><svg className="arrow" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg><b>{compact(d.yearToDate.expenses)}</b></div></>} />
       </div>
 
-      <div className="card">
+      <div className="card chartcard">
         <div className="row"><b>Revenue and expenses</b><span className="muted">{past ? `12 months to ${monthLong(d.asOf.slice(0, 7))}` : 'last 12 months'}</span><span className="spacer" />
           <span className="legend"><span className="key rev" />Revenue</span><span className="legend"><span className="key exp" />Expenses</span><span className="legend"><span className="key netkey" />Net income</span></div>
         <p className="muted chartcaption">Each month shows what came in (revenue) and what went out (expenses). Bars grow upward from the line; the line is net income, revenue less expenses.{d.months.some((m) => num(m.revenue) < 0 || num(m.expenses) < 0) && <> A hollow bar below the line is a negative month: credits such as a reversed entry or a refund outweighed charges.</>}</p>
@@ -234,6 +250,6 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
             : <ul className="attention">{items.map((i) => <li key={i.key}><span>{i.text}</span>{i.open && <button className="btn" onClick={i.open}>{i.label}</button>}</li>)}</ul>}
         </div>
       </div>
-    </>
+    </div>
   );
 }

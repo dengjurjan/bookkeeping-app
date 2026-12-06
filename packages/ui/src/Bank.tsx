@@ -1,7 +1,7 @@
 // M10a: bank and card statements. Nothing here decides anything: the engine reads the file, proves the statement adds up, and refuses
 // every decision it should refuse. These screens show what it says, in the order a person works: choose, check, import, decide.
 import { confirmBox } from './Confirm';
-import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
   type Account, type BankLine, type BankMappingInput, type BankPreview, type BankStatement, type BankSuggestion, type Issue,
@@ -9,6 +9,10 @@ import {
 import { toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
 import { Err, fail, useGet, type Fmt, type Go } from './Sales.tsx';
+import { useFit } from './fit.ts';
+import { FitCard } from './FitCard.tsx';
+import { useExtraCrumbs } from './Crumbs.tsx';
+import { Combobox, type ComboOption } from './Combobox.tsx';
 
 const STATE_LABEL: Record<BankLine['state'], string> = { new: 'Waiting', matched: 'Matched', drafted: 'Draft made', ignored: 'Ignored' };
 const stateChip = (s: BankLine['state']) => <span className={'chip ' + (s === 'new' ? 'draft' : s === 'ignored' ? 'rev' : 'posted')}>{STATE_LABEL[s]}</span>;
@@ -36,8 +40,25 @@ const guessDelimiter = (text: string) => {
   return ([',', ';', '\t'] as const).map((d) => [d, first.split(d).length] as const).sort((a, b) => b[1] - a[1])[0]![0];
 };
 
-/** Suggests columns from the header words. Only a starting point the person confirms; the statement's totals prove it. */
-function guessMapping(rows: string[][]): BankMappingInput {
+/**
+ * The date order, when the dates themselves settle it: a four-digit year first means year-month-day, and a day above 12 in the middle or at
+ * the front shows which of day-month and month-day it is. If every date could be read either way, nothing is guessed (so the preview asks).
+ */
+function dateOrderOf(values: string[]): 'ymd' | 'dmy' | 'mdy' | null {
+  let ymd = false, dmy = false, mdy = false;
+  for (const v of values) {
+    const m = /^\s*(\d{1,4})[-/.\s](\d{1,2})[-/.\s](\d{1,4})/.exec(v);
+    if (!m) continue;
+    if (m[1]!.length === 4) ymd = true;
+    else if (Number(m[2]) > 12) mdy = true;
+    else if (Number(m[1]) > 12) dmy = true;
+  }
+  const found = [ymd && 'ymd', dmy && 'dmy', mdy && 'mdy'].filter(Boolean) as ('ymd' | 'dmy' | 'mdy')[];
+  return found.length === 1 ? found[0]! : null;
+}
+
+/** Suggests columns from the header words. Only a starting point the person confirms; the statement's totals prove it. `card`: a plus is a charge. */
+function guessMapping(rows: string[][], card = false): BankMappingInput {
   const head = (rows[0] ?? []).map((h) => h.toLowerCase());
   const find = (...w: string[]) => head.findIndex((h) => w.some((x) => h.includes(x)));
   const date = find('date', 'datum', 'fecha');
@@ -47,8 +68,8 @@ function guessMapping(rows: string[][]): BankMappingInput {
   const inn = find('credit', 'deposit', 'paid in', 'money in', 'eingang', 'in');
   const amt = find('amount', 'betrag', 'value');
   return {
-    skipRows: 1, dateColumn: Math.max(date, 0), dateFormat: 'ymd', descriptionColumns: [desc >= 0 ? desc : 1],
-    amount: out >= 0 && inn >= 0 && out !== inn && amt < 0 ? { kind: 'split', outColumn: out, inColumn: inn } : { kind: 'signed', column: Math.max(amt, 2), positiveIs: 'in' },
+    skipRows: 1, dateColumn: Math.max(date, 0), dateFormat: dateOrderOf(rows.slice(1).map((r) => r[Math.max(date, 0)] ?? '')) ?? 'ymd', descriptionColumns: [desc >= 0 ? desc : 1],
+    amount: out >= 0 && inn >= 0 && out !== inn && amt < 0 ? { kind: 'split', outColumn: out, inColumn: inn } : { kind: 'signed', column: Math.max(amt, 2), positiveIs: card ? 'out' : 'in' },
     balanceColumn: bal >= 0 ? bal : null, numberStyle: 'us',
   };
 }
@@ -63,7 +84,7 @@ function guessPdfMapping(rows: string[][]): BankMappingInput {
   return { ...m, skipRows: first, dateFormat: d[1]!.length === 4 ? 'ymd' : Number(d[2]) > 12 ? 'mdy' : 'dmy' };
 }
 
-export function BankScreen({ fmt, accounts, go, params }: { fmt: Fmt; accounts: Account[]; go: Go; params?: { statementId?: string; view?: string; create?: number } }) {
+export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { fmt: Fmt; accounts: Account[]; go: Go; onAccountsChanged?: () => void; params?: { statementId?: string; view?: string; create?: number } }) {
   const [mode, setMode] = useState<'list' | 'import'>(params?.create ? 'import' : 'list');
   const [open, setOpen] = useState<string | null>(params?.statementId ?? null);
   const [onlyWaiting, setOnlyWaiting] = useState(params?.view === 'waiting');
@@ -76,17 +97,17 @@ export function BankScreen({ fmt, accounts, go, params }: { fmt: Fmt; accounts: 
     try { await api('DELETE', `/api/bank/statements/${s.id}`); toast('Statement removed.'); if (open === s.id) setOpen(null); statements.reload(); } catch (e) { fail(e, setError); }
   };
   const current = statements.data?.find((s) => s.id === open) ?? null;
-  if (current || onlyWaiting) return <LinesPage statement={current} fmt={fmt} accounts={accounts} go={go} onChanged={statements.reload} onBack={() => { setOpen(null); setOnlyWaiting(false); }} />;
+  if (current || onlyWaiting) return <LinesPage statement={current} fmt={fmt} accounts={accounts} go={go} onChanged={statements.reload} onAccountsChanged={onAccountsChanged} onBack={() => { setOpen(null); setOnlyWaiting(false); }} />;
   return (
     <>
-      <div className="row"><h1>Bank</h1><span className="spacer" />
+      <div className="row"><h1 className="sronly">Bank</h1><span className="spacer" />
         </div>
       <p className="sub">Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.</p>
       <Err msg={error ?? statements.error} />
-      <div className="card">
+      <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
           ? <p className="muted" style={{ margin: 0 }}>No statements yet. Export a CSV file from your bank’s website and import it here.</p>
-          : <table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
+          : <div className="scrolltable"><table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
             {statements.data.map((s) => (
               <tr key={s.id} style={open === s.id ? { background: 'var(--hover, rgba(0,0,0,.04))' } : undefined}>
                 <td>{s.account}</td><td>{s.filename}</td><td>{s.periodFrom} → {s.periodTo}</td>
@@ -97,38 +118,33 @@ export function BankScreen({ fmt, accounts, go, params }: { fmt: Fmt; accounts: 
                   <button className="btn" onClick={() => downloadFile(`/api/bank/statements/${s.id}/file`, s.filename).catch((e) => fail(e, setError))}>Original</button>
                   <button className="btn" disabled={!can('bank.write') || !s.removable} title={!s.removable ? 'Undo the decisions on its lines first' : can('bank.write') ? '' : 'Your role cannot remove statements'} onClick={() => void remove(s)}>Remove</button>
                 </div></td></tr>))}
-          </tbody></table>}
-      </div>
+          </tbody></table></div>}
+      </FitCard>
     </>
   );
 }
 
 // ================================================================== deciding about lines
-/** Sizes an element to the space left below it, so a table inside can scroll while everything around it stays put. */
-export function useFit(ref: React.RefObject<HTMLDivElement | null>) {
-  useLayoutEffect(() => {
-    const fit = () => {
-      const el = ref.current; if (!el) return;
-      const bottomMargin = parseFloat(getComputedStyle(el.closest('main') ?? document.body).paddingBottom) || 0;
-      el.style.height = `${Math.max(320, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - bottomMargin)}px`; // from the page's own top, not from wherever it happens to be scrolled
-    };
-    window.scrollTo(0, 0); fit(); window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
-  }, [ref]);
-}
-
 /** The lines of one statement, or every line still waiting, as a page of their own with the table filling the height. */
-function LinesPage({ statement, fmt, accounts, go, onChanged, onBack }: { statement: BankStatement | null; fmt: Fmt; accounts: Account[]; go: Go; onChanged: () => void; onBack: () => void }) {
+function LinesPage({ statement, fmt, accounts, go, onChanged, onAccountsChanged, onBack }: { statement: BankStatement | null; fmt: Fmt; accounts: Account[]; go: Go; onChanged: () => void; onAccountsChanged?: () => void; onBack: () => void }) {
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
+  const can = useCan()('bank.write');
+  const [suggesting, setSuggesting] = useState(false);
+  useExtraCrumbs([statement ? `Lines of ${statement.filename}` : 'Lines waiting for a decision'], onBack);
+  const waiting = statement ? statement.counts.new : 1;
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-        <div><button className="btn" onClick={onBack}>← Back to statements</button></div>
-        <h1 style={{ margin: 0, minWidth: 0, maxWidth: '65vw', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'center' }} title={statement?.filename}>{statement ? `Lines of ${statement.filename}` : 'Lines waiting for a decision'}</h1>
-        <span />
+      <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', gap: 12, marginTop: 12, marginBottom: 12 }}>
+        <div><button className="btn" onClick={onBack}>← Back</button></div>
+        <span /><h1 className="sronly" title={statement?.filename}>{statement ? `Lines of ${statement.filename}` : 'Lines waiting for a decision'}</h1>
+        <div style={{ textAlign: 'right' }}>
+          {!suggesting && <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={!can || waiting === 0} title={!can ? 'Your role cannot decide bank lines' : waiting === 0 ? 'No lines are waiting' : 'Propose an account for every waiting line'} onClick={() => setSuggesting(true)}>Suggest entries</button>}
+        </div>
       </div>
-      <Lines statement={statement} fmt={fmt} accounts={accounts} go={go} onChanged={onChanged} />
+      {suggesting
+        ? <Proposals statement={statement} fmt={fmt} accounts={accounts} onCancel={() => setSuggesting(false)} onDone={() => { setSuggesting(false); onChanged(); onAccountsChanged?.(); }} />
+        : <Lines statement={statement} fmt={fmt} accounts={accounts} go={go} onChanged={onChanged} />}
     </div>
   );
 }
@@ -169,6 +185,94 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
             </Fragment>))}
         </tbody></table></div>}
       {lines.data && lines.data.total > lines.data.lines.length && <div className="muted">Showing the first {lines.data.lines.length} of {lines.data.total}.</div>}
+    </div>
+  );
+}
+
+type Proposed = {
+  lineId: string; date: string; description: string; amount: string; action: 'match' | 'entry';
+  match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string } | null;
+  accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low';
+};
+type ProposedAccount = { key: string; code: string; name: string; type: 'asset' | 'liability' | 'revenue' | 'expense'; lines: number };
+
+/** The engine's proposal for every waiting line, to look through and change before anything is made. Only drafts are made; nothing is posted. */
+function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: BankStatement | null; fmt: Fmt; accounts: Account[]; onCancel: () => void; onDone: () => void }) {
+  const [data, setData] = useState<{ newAccounts: ProposedAccount[]; proposals: Proposed[] } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [newAccts, setNewAccts] = useState<ProposedAccount[] | null>(null);
+  const [pick, setPick] = useState<Record<string, string> | null>(null); // lineId -> 'skip' | 'match' | 'a:<id>' | 'n:<key>'
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<'lines' | 'accounts'>('lines');
+  const statementId = statement?.id;
+  useEffect(() => {
+    let live = true;
+    api<{ newAccounts: ProposedAccount[]; proposals: Proposed[] }>('POST', '/api/bank/proposals', statementId ? { statementId } : {}).then((d) => {
+      if (!live) return;
+      setData(d); setNewAccts(d.newAccounts);
+      setPick(Object.fromEntries(d.proposals.map((p) => [p.lineId, p.action === 'match' ? 'match' : p.accountId ? `a:${p.accountId}` : `n:${p.newAccountKey}`])));
+    }).catch((e) => { if (live) setLoadError(e instanceof Error ? e.message : 'Failed to load'); });
+    return () => { live = false; };
+  }, [statementId]);
+  const choices = accounts.filter((a) => !a.archived && !a.isControl);
+  const baseOptions: ComboOption[] = [
+    { value: 'skip', label: 'Leave for now' },
+    ...(newAccts ?? []).map((n) => ({ value: `n:${n.key}`, label: `New: ${n.code} ${n.name}`, hint: n.type })),
+    ...choices.map((a) => ({ value: `a:${a.id}`, label: `${a.code} ${a.name}`, hint: a.type })),
+  ];
+  const chosen = data && pick ? data.proposals.filter((p) => pick[p.lineId] !== 'skip') : [];
+  const usedKeys = new Set(chosen.map((p) => (pick![p.lineId]!.startsWith('n:') ? pick![p.lineId]!.slice(2) : '')).filter(Boolean));
+  const created = (newAccts ?? []).filter((n) => usedKeys.has(n.key));
+  const editAcct = (key: string, patch: Partial<ProposedAccount>) => setNewAccts((cur) => (cur ?? []).map((n) => (n.key === key ? { ...n, ...patch } : n)));
+  const apply = async () => {
+    if (!data || !pick) return;
+    setBusy(true); setError(null);
+    try {
+      const items = chosen.map((p) => {
+        const v = pick[p.lineId]!;
+        return v === 'match' ? { lineId: p.lineId, ...(p.match!.kind === 'payment' ? { paymentId: p.match!.id } : { billPaymentId: p.match!.id }) }
+          : v.startsWith('n:') ? { lineId: p.lineId, newAccountKey: v.slice(2) } : { lineId: p.lineId, accountId: v.slice(2) };
+      });
+      const r = await api<{ drafts: number; matched: number; newAccounts: number }>('POST', '/api/bank/proposals/apply', { newAccounts: created, items });
+      toast(`Made ${r.drafts} draft entr${r.drafts === 1 ? 'y' : 'ies'}${r.matched ? `, matched ${r.matched}` : ''}${r.newAccounts ? `, created ${r.newAccounts} account${r.newAccounts === 1 ? '' : 's'}` : ''}. Review and post them in the Journal.`);
+      onDone();
+    } catch (e) { fail(e, setError); } finally { setBusy(false); }
+  };
+  const conf = (c: Proposed['confidence']) => <span className={'chip ' + (c === 'high' ? 'posted' : c === 'medium' ? 'draft' : 'rev')}>{c === 'high' ? 'Sure' : c === 'medium' ? 'Likely' : 'Guess'}</span>;
+  return (
+    <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
+      <Err msg={error ?? loadError} />
+      {!data || !pick || !newAccts ? <p className="muted">Looking through the lines…</p> : data.proposals.length === 0 ? <p className="muted">No lines are waiting.</p> : <>
+        <p className="muted" style={{ marginTop: 0 }}>Proposed from payments already in your books, what you decided before for the same name, transfers between your accounts, and plain words in the description. Change anything you disagree with. This makes <b>draft</b> entries only; nothing is posted.</p>
+        <div className="tabs" role="tablist" style={{ marginBottom: 10 }}>
+          <button role="tab" aria-selected={tab === 'lines'} className={tab === 'lines' ? 'on' : ''} onClick={() => setTab('lines')}>Entries ({chosen.length} of {data.proposals.length})</button>
+          <button role="tab" aria-selected={tab === 'accounts'} className={tab === 'accounts' ? 'on' : ''} onClick={() => setTab('accounts')}>New accounts ({created.length})</button>
+        </div>
+        {tab === 'accounts' && (created.length === 0 ? <p className="muted">No new accounts are needed for the lines you have chosen.</p> : <div className="scrolltable" style={{ marginTop: 0 }}>
+          <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
+          <table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
+            {created.map((n) => <tr key={n.key}>
+              <td><input style={{ width: 80 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
+              <td><input style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
+              <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
+          </tbody></table></div>)}
+        {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
+          {data.proposals.map((p) => (
+            <tr key={p.lineId}>
+              <td style={{ whiteSpace: 'nowrap' }}>{p.date}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                <Combobox ariaLabel={`Account for ${p.date} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
+                  options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} /></td>
+              <td>{conf(p.confidence)} <span className="muted">{p.reason}</span></td></tr>))}
+        </tbody></table></div>}
+        <div className="row" style={{ marginTop: 12 }}>
+          <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
+          <span className="muted">{chosen.length} of {data.proposals.length} lines{created.length ? `, ${created.length} new account${created.length === 1 ? '' : 's'}` : ''}</span>
+          {created.length > 0 && tab === 'lines'
+            ? <button className="btn primary" disabled={chosen.length === 0} onClick={() => setTab('accounts')}>Next: review {created.length} new account{created.length === 1 ? '' : 's'}</button>
+            : <button className="btn primary" disabled={busy || chosen.length === 0 || created.some((n) => !n.code.trim() || !n.name.trim())} onClick={() => void apply()}>{busy ? 'Working…' : created.length ? `Create ${created.length} account${created.length === 1 ? '' : 's'} and ${chosen.length} draft${chosen.length === 1 ? '' : 's'}` : 'Create drafts'}</button>}
+        </div></>}
     </div>
   );
 }
@@ -271,7 +375,7 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
     }
     const text = await fileText(f);
     setCsv(text); setFilename(f.name);
-    setMapping(guessMapping(splitRows(text, guessDelimiter(text), 3)));
+    setMapping(guessMapping(splitRows(text, guessDelimiter(text), 300), accounts.find((a) => a.id === accountId)?.type === 'liability'));
   };
   const check = async () => {
     setBusy(true); setError(null); setProblems([]);
@@ -311,10 +415,11 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
         <p className="sub">Choose the account and the file (CSV or PDF). The statement must add up to the cent before anything is saved: opening balance plus every line equals the closing balance.</p>
         <div className="card">
           <b>Account and file</b>
-          <div className="row" style={{ alignItems: 'flex-end', marginTop: 8 }}>
-            <div><label className="f">Account</label><select value={accountId} onChange={(e) => { setAccountId(e.target.value); setPreview(null); }}><option value="">Choose…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}{a.type === 'liability' ? ' (card)' : ''}</option>)}</select><div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div></div>
-            <div><label className="f">CSV or PDF file</label><input type="file" accept=".csv,.txt,.pdf,text/csv,application/pdf" onChange={(e) => void pick(e.target.files?.[0])} /></div>
+          <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'nowrap', marginTop: 8, gap: 16 }}>
+            <div style={{ flex: '0 1 320px', minWidth: 0 }}><label className="f">Account</label><select style={{ width: '100%' }} value={accountId} onChange={(e) => { setAccountId(e.target.value); setPreview(null); const card = accounts.find((a) => a.id === e.target.value)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }}><option value="">Choose…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}{a.type === 'liability' ? ' (card)' : ''}</option>)}</select></div>
+            <div style={{ flex: '1 1 0', minWidth: 0 }}><label className="f">CSV or PDF file</label><input type="file" accept=".csv,.txt,.pdf,text/csv,application/pdf" onChange={(e) => void pick(e.target.files?.[0])} /></div>
           </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div>
         </div>
       {pdf?.mode === 'lines' && (
         <div className="card">

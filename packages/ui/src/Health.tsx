@@ -49,7 +49,7 @@ export function HealthScreen({ go }: { go: Go }) {
   const enc = company.data && company.data.open ? company.data.encrypted : null;
   return (
     <>
-      <div className="row"><h1>Health</h1><span className="spacer" /><button className="btn primary" disabled={busy} onClick={run}>{busy ? 'Checking…' : 'Check again'}</button></div>
+      <div className="row"><h1 className="sronly">Health</h1><span className="spacer" /><button className="btn primary" disabled={busy} onClick={run}>{busy ? 'Checking…' : 'Check again'}</button></div>
       <p className="sub">Every time you open the books, and whenever you ask, the program re-proves that the books add up and that its built-in protections are in place.</p>
       <Err msg={error} />
       {check && (

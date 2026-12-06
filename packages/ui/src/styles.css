@@ -2,10 +2,11 @@
   --accent: #2563eb;
   --bg: #f6f7f9; --panel: #fff; --ink: #1b1f27; --muted: #667085; --line: #e3e6eb;
   --ok: #16794c; --ok-bg: #e6f6ee; --bad: #b42318; --bad-bg: #fdecea; --warn-bg: #fff5e0; --warn: #8a5a00;
+  color-scheme: light;
   --radius: 10px; --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #14161a; --panel: #1d2026; --ink: #e8eaee; --muted: #9aa3b2; --line: #2d323b;
+  :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --ink: #e8eaee; --muted: #9aa3b2; --line: #2d323b;
     --ok: #5fd39a; --ok-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1a18; --warn-bg: #3a2c10; --warn: #f0c36a; }
 }
 * { box-sizing: border-box; }
@@ -24,7 +25,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(
 /* Peeking: the column stays 60px wide so the page does not move; the menu itself opens over it. */
 .app.menu-closed.peek #mainmenu { width: 264px; box-shadow: 6px 0 24px rgba(0, 0, 0, .28); }
 @media (prefers-reduced-motion: reduce) { .app, #mainmenu { transition: none; } }
-.crumbs { display: flex; align-items: center; gap: 6px; margin: 0 0 4px -8px; min-height: 32px; }
+.crumbs { display: flex; align-items: center; gap: 6px; margin: 0 0 20px -8px; min-height: 32px; }
 .app main { padding-top: 4px; }
 .crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
 .crumbs li { color: var(--muted); font-size: 14px; }
@@ -185,8 +186,8 @@ nav .whoswitch:hover { color: var(--ink); }
 .key.exp, .agebar.exp, .bar.exp { background: var(--viz-exp, #f47230); fill: var(--viz-exp, #f47230); }
 .key.none { background: none; }
 .legend { color: var(--muted); font-size: 13px; margin-left: 10px; }
-.chartwrap { position: relative; margin-top: 8px; }
-.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.chartwrap { position: relative; margin-top: 8px; flex: 1; min-height: 100px; }
+.chart { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
 .chart .grid { stroke: var(--viz-grid); stroke-width: 1; }
 .chart .axis { stroke: var(--viz-axis); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 11.5px; }
@@ -273,3 +274,80 @@ nav .whoswitch:hover { color: var(--ink); }
 .scrolltable .btn { white-space: nowrap; }
 button.btn.cancel { border-color: transparent; background: transparent; color: var(--muted); }
 button.btn.cancel:hover:not(:disabled), button.btn.cancel:focus-visible { border-color: var(--warn); color: var(--warn); }
+
+.dashframe { display: flex; flex-direction: column; overflow-y: auto; }
+.dashframe > * { flex-shrink: 0; }
+.dashframe > .chartcard { flex: 1 1 0; min-height: auto; display: flex; flex-direction: column; margin-bottom: 16px; }
+.dashframe .chartcard > .row, .dashframe .chartcard > p, .dashframe .chartcard > .tableview { flex-shrink: 0; }
+.dashframe > .twocol { margin-top: 0; }
+@media (max-height: 800px) { .dashframe .chartcaption { display: none; } } /* a short window gives the room to the chart; the figures speak for themselves */
+.dashframe > .twocol > .card { margin-bottom: 0; } /* the page's own bottom padding is the only gap below the cards */
+.app.menu-closed:not(.peek) nav .navgroup.bottom { margin-top: auto; } /* the company name is hidden here, and it is what pushed this group down */
+
+/* a panel sliding in from the right, over the page without moving it (journal entry detail) */
+.slideout { position: fixed; top: 0; right: 0; bottom: 0; width: min(780px, 100vw); background: var(--bg); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(0,0,0,.25);
+  z-index: 41; overflow-y: auto; padding: 0; box-sizing: border-box; animation: slideout-in .22s ease-out; }
+tr.selected td { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+@keyframes slideout-in { from { transform: translateX(100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .slideout { animation: none; } }
+
+.slideout-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.slideout-head h2 { margin: 0; font-size: 18px; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slideout-x { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.slideout-x:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
+.slideout-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.slideout-body { padding: 16px 22px 22px; }
+
+.slideout-head.draft { background: color-mix(in srgb, var(--warn) 9%, var(--bg)); border-bottom-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
+.slideout-head.draft h2, .slideout-head.draft .slideout-x { color: var(--warn); }
+.slideout-head.draft .slideout-x:hover { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+
+/* a card that fills the height left in the window only when its table would overflow it (FitCard.tsx) */
+.fitcard .scrolltable { border: 0; margin-top: 0; overflow: visible; min-height: 0; }
+.fitcard.fit { display: flex; flex-direction: column; margin-bottom: 0; }
+.fitcard.fit .scrolltable { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); }
+
+.slideout-head.posted { background: color-mix(in srgb, var(--ok) 9%, var(--bg)); border-bottom-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.slideout-head.posted h2, .slideout-head.posted .slideout-x { color: var(--ok); }
+.slideout-head.posted .slideout-x:hover { background: color-mix(in srgb, var(--ok) 18%, transparent); }
+
+/* a reversal: diagonal stripes alternating between the posted green and the danger red */
+.slideout-head.reversal { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ok) 20%, var(--bg)) 0 12px, color-mix(in srgb, var(--bad) 20%, var(--bg)) 12px 24px);
+  border-bottom-color: color-mix(in srgb, var(--bad) 30%, var(--line)); }
+.slideout-head.reversal h2 { color: var(--ink); }
+.slideout-head.reversal .slideout-x { color: var(--ink); }
+.slideout-head.reversal .slideout-x:hover { background: color-mix(in srgb, var(--ink) 14%, transparent); }
+
+.crumbs li { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumblink { border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; }
+.crumblink:hover { color: var(--ink); text-decoration: underline; }
+.crumblink:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+
+/* autocomplete (Combobox.tsx) */
+input.combo { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; text-overflow: ellipsis; }
+input.combo:hover:not(:disabled) { border-color: var(--accent); }
+input.combo:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+input.combo::placeholder { color: var(--ink); opacity: .75; }
+.combolist { position: fixed; z-index: 2000; margin: 0; padding: 4px; list-style: none; max-height: 260px; overflow-y: auto; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.35); box-sizing: border-box; }
+.comboopt { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.comboopt.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.comboopt.sel span:first-child { font-weight: 600; }
+.combohint { font-size: 12px; }
+.comboempty { padding: 8px 10px; color: var(--muted); }
+
+/* kept for screen readers and the page title, but not drawn: the breadcrumb already names the page */
+.sronly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* on/off switch (Toggle.tsx) */
+.toggle { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; font: inherit; font-size: 13px; line-height: 1; color: var(--muted); cursor: pointer; }
+.toggle:hover:not(:disabled) { color: var(--ink); }
+.toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 999px; }
+.toggle:disabled { opacity: .5; cursor: default; }
+.toggle-track { position: relative; width: 28px; height: 16px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 22%, var(--panel)); transition: background .15s; flex: none; }
+.toggle-knob { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.4); transition: transform .15s; }
+.toggle[aria-checked="true"] { color: var(--ink); }
+.toggle[aria-checked="true"] .toggle-track { background: var(--accent); }
+.toggle[aria-checked="true"] .toggle-knob { transform: translateX(12px); }
+@media (prefers-reduced-motion: reduce) { .toggle-track, .toggle-knob { transition: none; } }

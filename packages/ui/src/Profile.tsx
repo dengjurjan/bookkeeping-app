@@ -126,7 +126,7 @@ function SignIns() {
 export function ProfileScreen({ me, onChanged }: { me: PublicUser; onChanged: (u: PublicUser) => void }) {
   return (
     <>
-      <h1>My profile</h1>
+      <h1 className="sronly">My profile</h1>
       <p className="sub">How you appear to everyone who uses these books. Your work is recorded under this name in the audit trail.</p>
       <div className="card">
         <ProfileEditor user={me} onChanged={onChanged} />

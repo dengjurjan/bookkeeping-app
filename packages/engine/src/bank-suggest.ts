@@ -1,0 +1,168 @@
+// Proposing what to do with the lines of a statement (M10a, after the lines exist): which account an entry should be posted against, or whether a
+// line is already a payment in the books. Nothing here touches the database or decides anything: it reads what it is given (the waiting
+// lines, the chart of accounts, what the person decided before) and returns proposals with the reason for each. The person reviews them,
+// and only then does bank.ts create anything, through the same functions a click uses.
+//
+// What a proposal is built from, strongest first:
+//   1. a payment or bill payment already in the books with the same account, amount and a nearby date (a match, never an entry)
+//   2. what the person decided for the same merchant before (their own drafted lines)
+//   3. a transfer between their own accounts, recognised by digits in the description ("ending in 4433") that appear in an account's name or code
+//   4. a plain-words category (fuel, meals, software, ...) found in the description, mapped to an existing account whose name fits,
+//      or to a NEW account proposed with that name when none fits
+//   5. otherwise a NEW "Uncategorized" account, so nothing is left without a proposal and nothing is guessed silently
+// There is no learning from outside the books and no network: the same file in the same books always gets the same proposals.
+
+export type AcctRef = { id: string; code: string; name: string; type: string; archived: boolean; control: boolean };
+export type WaitingLine = { id: string; date: string; description: string; amount: bigint; accountId: string };
+export type History = { description: string; accountId: string; /** money came in (true) or went out (false): the same shop is a purchase one way and a refund the other */ inbound: boolean };
+export type Candidate = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string };
+
+export type Confidence = 'high' | 'medium' | 'low';
+export type NewAccountProposal = { key: string; code: string; name: string; type: 'expense' | 'revenue' | 'asset' | 'liability'; lines: number };
+export type Proposal = {
+  lineId: string;
+  action: 'match' | 'entry';
+  match: Candidate | null;
+  accountId: string | null;
+  newAccountKey: string | null;
+  reason: string;
+  confidence: Confidence;
+};
+
+type Kind = 'expense' | 'income';
+type Category = {
+  label: string; kind: Kind; words: RegExp; names: string[];
+  /** what the same words mean when the money goes the other way: payroll arriving is income, not a negative wage expense */
+  whenIn?: { label: string; kind: Kind; names: string[] };
+  whenOut?: { label: string; kind: Kind; names: string[] };
+};
+
+/** Plain-words categories. Deliberately short and general: a business that needs more says so by naming its accounts, and history takes over. */
+export const CATEGORIES: Category[] = [
+  { label: 'Fuel', kind: 'expense', words: /\b(fuel|gas station|shell|exxon|mobil|speedway|chevron|marathon|sunoco|citgo|wawa|sheetz|kwik trip|casey'?s|circle k|united dairy|bp)\b/i, names: ['fuel', 'gas', 'auto', 'vehicle'] },
+  { label: 'Meals and entertainment', kind: 'expense', words: /\b(restaurant|cafe|coffee|pizza|grill|diner|bistro|bakery|chipotle|mcdonald'?s|starbucks|subway|burger|taco|wendy'?s|doordash|ubereats|uber eats|grubhub|topgolf|bar & grill|brew)\b/i, names: ['meal', 'restaurant', 'entertainment', 'food'] },
+  { label: 'Supplies', kind: 'expense', words: /\b(kroger|walmart|target|costco|aldi|safeway|publix|meijer|home depot|lowe'?s|staples|office depot|supplies)\b/i, names: ['suppl', 'office', 'grocer'] },
+  { label: 'Software and subscriptions', kind: 'expense', words: /\b(godaddy|namecheap|google \*?(workspace|cloud|gsuite)|microsoft|adobe|dropbox|zoom|slack|github|aws|amazon web|openai|anthropic|apple\.com\/bill|icloud|netflix|spotify|subscription)\b/i, names: ['software', 'subscription', 'web', 'hosting', 'technology', 'computer'] },
+  { label: 'Telephone and internet', kind: 'expense', words: /\b(verizon|at&t|att\*|t-mobile|comcast|xfinity|spectrum|cricket|internet|wireless|cellular)\b/i, names: ['phone', 'telephone', 'internet', 'communication'] },
+  { label: 'Utilities', kind: 'expense', words: /\b(electric|duke energy|water works|sewer|utility|utilities|energy|waste management)\b/i, names: ['utilit'] },
+  { label: 'Insurance', kind: 'expense', words: /\b(insurance|geico|state farm|progressive|allstate|liberty mutual)\b/i, names: ['insurance'] },
+  { label: 'Bank charges', kind: 'expense', words: /\b(service charge|monthly fee|maintenance fee|overdraft|nsf fee|wire fee|bank fee|annual fee)\b/i, names: ['bank charge', 'bank fee', 'bank service', 'fees', 'charges'] },
+  { label: 'Rent', kind: 'expense', words: /\b(rent|lease)\b/i, names: ['rent', 'lease'] },
+  { label: 'Advertising', kind: 'expense', words: /\b(google ads|facebook ads|meta ads|advertis|mailchimp)\b/i, names: ['advertis', 'marketing'] },
+  { label: 'Travel', kind: 'expense', words: /\b(airline|airlines|delta air|united air|southwest|hotel|marriott|hilton|airbnb|uber|lyft|parking|amtrak)\b/i, names: ['travel'] },
+  { label: 'Wages', kind: 'expense', words: /\b(payroll|salary|salaries|gusto|adp)\b/i, names: ['wage', 'salar', 'payroll'], whenIn: { label: 'Wages income', kind: 'income', names: ['wage', 'salar', 'payroll'] } },
+  { label: 'Interest income', kind: 'income', words: /\b(interest|dividend)\b/i, names: ['interest', 'dividend'], whenOut: { label: 'Interest expense', kind: 'expense', names: ['interest'] } },
+];
+
+const NOISE = new Set(['the', 'and', 'purchase', 'pos', 'debit', 'card', 'payment', 'recurring', 'recur', 'ach', 'online', 'usa', 'inc', 'llc', 'com', 'www', 'tst', 'sq', 'sale']);
+
+/** The part of a description that names who was paid, without store numbers, dates, addresses or reference codes: the same shop gives the same key. */
+export function merchantKey(description: string): string {
+  const words = description.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && !NOISE.has(w));
+  return words.slice(0, 2).join(' ');
+}
+
+const BLOCKS: Record<NewAccountProposal['type'], [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
+
+/** The first free code in the type's usual block, in steps of 10 so there is room between accounts. Numbers already used by the books or by this batch are skipped. */
+export function nextCode(type: NewAccountProposal['type'], used: Set<string>): string {
+  const [lo, hi] = BLOCKS[type];
+  for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
+  for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
+  return `${hi}.${used.size}`; // a block that is completely full: still unique, and the person can rename it
+}
+
+export type SuggestInput = {
+  lines: WaitingLine[];
+  accounts: AcctRef[];
+  /** each waiting line's exact matches among posted payments (already computed by the engine) */
+  matches: Map<string, Candidate[]>;
+  history: History[];
+};
+
+export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccounts: NewAccountProposal[] } {
+  const { lines, accounts, matches } = input;
+  const usable = accounts.filter((a) => !a.archived && !a.control);
+  const usedCodes = new Set(accounts.map((a) => a.code));
+  const newAccounts = new Map<string, NewAccountProposal>();
+
+  // what was decided before, by merchant: account -> how many times
+  const learned = new Map<string, Map<string, number>>();
+  for (const h of input.history) {
+    const k = merchantKey(h.description) + (h.inbound ? ' +' : ' -');
+    if (!merchantKey(h.description)) continue;
+    const m = learned.get(k) ?? new Map<string, number>();
+    m.set(h.accountId, (m.get(h.accountId) ?? 0) + 1);
+    learned.set(k, m);
+  }
+
+  const lower = (s: string) => s.toLowerCase();
+  const typeOk = (a: AcctRef, kind: Kind) => (kind === 'expense' ? a.type === 'expense' : a.type === 'revenue');
+  const bare = (n: string) => lower(n).replace(/ (expense|income|revenue)s?$/, '');
+  const existingFor = (c: { label: string; kind: Kind; names: string[] }): AcctRef | undefined => {
+    const exact = usable.find((a) => typeOk(a, c.kind) && bare(a.name) === bare(c.label));
+    return exact ?? usable.find((a) => typeOk(a, c.kind) && c.names.some((n) => lower(a.name).includes(n)));
+  };
+  const propose = (type: NewAccountProposal['type'], name: string): NewAccountProposal => {
+    const key = `${type}:${lower(name)}`;
+    const have = newAccounts.get(key);
+    if (have) { have.lines++; return have; }
+    const code = nextCode(type, usedCodes);
+    usedCodes.add(code);
+    const p = { key, code, name, type, lines: 1 };
+    newAccounts.set(key, p);
+    return p;
+  };
+
+  const proposals: Proposal[] = lines.map((l): Proposal => {
+    const base = { lineId: l.id, match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
+    const own = (id: string) => id !== l.accountId;
+
+    // 1. already in the books as a payment: one candidate only, so there is nothing to choose between
+    const cands = matches.get(l.id) ?? [];
+    if (cands.length === 1) {
+      const c = cands[0]!;
+      return { ...base, action: 'match', match: c, reason: `Same amount and account as ${c.kind === 'payment' ? 'payment' : 'bill payment'} #${c.number ?? 'draft'} (${c.party}), within 30 days`, confidence: 'high' };
+    }
+
+    // 2. the same merchant decided before
+    const k = merchantKey(l.description);
+    const seen = k ? learned.get(k + (l.amount > 0n ? ' +' : ' -')) : undefined;
+    if (seen) {
+      const ranked = [...seen.entries()].filter(([id]) => own(id) && usable.some((a) => a.id === id)).sort((a, b) => b[1] - a[1]);
+      if (ranked.length) {
+        const [id, n] = ranked[0]!;
+        const a = usable.find((x) => x.id === id)!;
+        const agree = n === [...seen.values()].reduce((s, v) => s + v, 0);
+        return { ...base, action: 'entry', accountId: id, reason: `You posted “${k}” to ${a.code} ${a.name} before${n > 1 ? ` (${n} times)` : ''}`, confidence: agree && n > 1 ? 'high' : 'medium' };
+      }
+    }
+
+    // 3. a transfer between the person's own accounts: four or more digits that an account carries in its name or code
+    const digits = [...l.description.matchAll(/\d{4,}/g)].map((m) => m[0]);
+    for (const d of digits) {
+      const hit = usable.find((a) => own(a.id) && (a.type === 'asset' || a.type === 'liability') && (a.name.includes(d) || a.code === d));
+      if (hit) return { ...base, action: 'entry', accountId: hit.id, reason: `The description mentions ${d}, which is in the name of ${hit.code} ${hit.name}: a transfer between your accounts`, confidence: 'high' };
+    }
+
+    // 4. a plain-words category
+    const found = CATEGORIES.find((c) => c.words.test(l.description));
+    const cat = found && (l.amount > 0n ? found.whenIn : found.whenOut) ? { ...found, ...(l.amount > 0n ? found.whenIn : found.whenOut)! } : found;
+    if (cat) {
+      const have = existingFor(cat);
+      if (have) return { ...base, action: 'entry', accountId: have.id, reason: `“${cat.label}” in the description fits ${have.code} ${have.name}`, confidence: 'medium' };
+      const np = propose(cat.kind === 'expense' ? 'expense' : 'revenue', cat.label);
+      return { ...base, action: 'entry', newAccountKey: np.key, reason: `Looks like ${cat.label.toLowerCase()}, and there is no such account yet`, confidence: 'medium' };
+    }
+
+    // 5. nothing recognised: an Uncategorized account, existing or new, for the direction of the money
+    const income = l.amount > 0n;
+    const label = income ? 'Uncategorized income' : 'Uncategorized expense';
+    const have = usable.find((a) => typeOk(a, income ? 'income' : 'expense') && /uncategori[sz]ed|suspense/i.test(a.name));
+    if (have) return { ...base, action: 'entry', accountId: have.id, reason: 'Nothing in the description says what this is; parked in your uncategorized account to sort out later', confidence: 'low' };
+    const np = propose(income ? 'revenue' : 'expense', label);
+    return { ...base, action: 'entry', newAccountKey: np.key, reason: 'Nothing in the description says what this is; a new uncategorized account is proposed to hold it until you decide', confidence: 'low' };
+  });
+
+  return { proposals, newAccounts: [...newAccounts.values()] };
+}

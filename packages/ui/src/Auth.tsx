@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { FitCard } from './FitCard.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
@@ -85,11 +86,11 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
 
   return (
     <>
-      <h1>Users</h1>
+      <h1 className="sronly">Users</h1>
       <p className="sub">Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do.</p>
       <Problem error={error} issues={issues} />
-      <div className="card">
-        <table>
+      <FitCard>
+        <div className="scrolltable"><table>
           <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th /></tr></thead>
           <tbody>
             {users.map((u) => (
@@ -131,8 +132,8 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
               );
             })()}
           </tbody>
-        </table>
-      </div>
+        </table></div>
+      </FitCard>
 
       <div className="card">
         <b>Add a user</b>

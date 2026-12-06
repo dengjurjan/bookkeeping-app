@@ -1,6 +1,7 @@
 // M7 screens: attachments on records, recurring templates, and data in and out.
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
 import { confirmBox } from './Confirm';
+import { FitCard } from './FitCard.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -65,11 +66,11 @@ const KIND = { invoice: 'Invoice', bill: 'Bill', journal_entry: 'Journal entry' 
 const FREQ = { weekly: 'Every week', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' } as const;
 type PLine = { description: string; quantity: string; unitPrice: string; accountId: string; debit: string; credit: string };
 
-export function Recurring({ accounts, go }: { accounts: Account[]; go: Go }) {
+export function Recurring({ accounts, go, create }: { accounts: Account[]; go: Go; create?: boolean }) {
   const canSales = useCan()('sales.write');
   const canEntries = useCan()('entries.write');
   const list = useGet<RecurringTemplate[]>('/api/recurring');
-  const [view, setView] = useState<string | null>(null);
+  const [view, setView] = useState<string | null>(create ? 'new' : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (view) return <TemplateForm id={view} accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => setView(i)} />;
@@ -86,17 +87,16 @@ export function Recurring({ accounts, go }: { accounts: Account[]; go: Go }) {
   };
   return (
     <>
-      <div className="row"><h1>Recurring</h1><span className="spacer" />
-        <button className="btn primary" disabled={!canSales && !canEntries} onClick={() => setView('new')}>New template</button></div>
+      <h1 className="sronly">Recurring</h1>
       <p className="sub">Invoices, bills and journal entries that repeat. Nothing runs by itself: press Run when you want what is due to be created.</p>
       <Err msg={error ?? list.error} />
       <div className="card">
         <div className="row"><b>{dueTotal === 0 ? 'Nothing is due' : `${dueTotal} due`}</b><span className="spacer" />
           <button className="btn primary" disabled={busy || dueTotal === 0 || (!canSales && !canEntries)} onClick={run}>{busy ? 'Running…' : 'Run what is due'}</button></div>
       </div>
-      <div className="card">
+      <FitCard>
         {(list.data ?? []).length === 0 ? <span className="muted">No templates yet.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>Name</th><th>Makes</th><th>Repeats</th><th>Next</th><th>Then</th><th>Status</th><th className="num">Due</th></tr></thead>
             <tbody>{(list.data ?? []).map((t) => (
               <tr key={t.id} className="click" onClick={() => setView(t.id)}>
@@ -106,9 +106,9 @@ export function Recurring({ accounts, go }: { accounts: Account[]; go: Go }) {
                 <td className="num">{t.due || ''}</td>
               </tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -167,7 +167,7 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
   const destination = (r: RecurringRun) => (r.docKind === 'invoice' ? 'invoices' : r.docKind === 'bill' ? 'bills' : 'journal');
   return (
     <>
-      <div className="row"><h1>{isNew ? 'New recurring template' : t?.name ?? 'Template'}</h1>{t && <span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>}<span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
+      <div className="row"><h1>{isNew ? 'New recurring template' : t?.name ?? 'Template'}</h1>{t && <span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>}</div>
       <Err msg={error ?? existing.error} issues={issues} />
       {t?.lastError && <div className="banner err">Stopped: {t.lastError}. Fix the cause (for example a closed period or an archived customer) and run again; no date is skipped.</div>}
       <div className="card"><div className="grid2">
@@ -214,12 +214,13 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
         <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>The engine checks the document this would create (amounts, accounts, balance) when you save, exactly as if you had entered it by hand. {used && 'The first date and repeat interval are fixed because this template has already created documents.'}</p>
       </div>
       <div className="row">
-        <button className="btn primary" disabled={!can || !name.trim()} onClick={save}>{isNew ? 'Create template' : 'Save changes'}</button>
+        <button className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
         {t && t.status !== 'finished' && (t.active
           ? <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/pause`, {}))}>Pause</button>
           : <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/resume`, {}))}>Resume</button>)}
         {t && t.active && t.due > 0 && <button className="btn" disabled={!can} onClick={() => act(async () => { const r = await api<RunResult>('POST', `/api/recurring/${id}/run`, {}); if (r.errors.length) setError(`Stopped: ${r.errors[0].message}`); else toast(`Created ${r.created.length}.`); })}>Run now ({t.due})</button>}
         {t && !t.hasRuns && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
+        <button className="btn primary" disabled={!can || !name.trim()} onClick={save}>{isNew ? 'Create template' : 'Save changes'}</button>
       </div>
       {t && (runs.data ?? []).length > 0 && (
         <div className="card" style={{ marginTop: 12 }}><b>What it has created</b>
@@ -280,7 +281,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
   const ready = !!preview && preview.errors.length === 0 && previewedText === csv && preview.created > 0;
   return (
     <>
-      <h1>Data</h1>
+      <h1 className="sronly">Data</h1>
       <p className="sub">Take your books out in open formats, and bring setup data in from a spreadsheet.</p>
       <Err msg={error} />
       <div className="card">

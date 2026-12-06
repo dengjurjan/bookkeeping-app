@@ -1,6 +1,7 @@
 // Purchase screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { confirmBox } from './Confirm';
+import { FitCard } from './FitCard.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import {
   api,
@@ -26,13 +27,13 @@ export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; p
   const rows = (list.data ?? []).filter((v) => showArchived || !v.archived);
   return (
     <>
-      <div className="row"><h1>Vendors</h1><span className="spacer" />
+      <div className="row"><h1 className="sronly">Vendors</h1><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
       <p className="sub">Who you buy from, what you owe them, and any credit they hold for you.</p>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {rows.length === 0 ? <span className="muted">No vendors yet. Add your first one.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>Vendor</th><th>Terms</th><th className="num">You owe</th><th className="num">Vendor credits</th><th className="num">Prepayments</th><th /></tr></thead>
             <tbody>{rows.map((v) => (
               <tr key={v.id} className="click" onClick={() => setView(v.id)}>
@@ -41,9 +42,9 @@ export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; p
                 <td>{v.archived && <span className="chip draft">archived</span>}</td>
               </tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -140,13 +141,13 @@ export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }:
   if (view) return <DocView kind={kind} id={view} prefillVendor={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   return (
     <>
-      <div className="row"><h1>{kind === 'bill' ? 'Bills' : 'Vendor credits'}</h1></div>
+      <h1 className="sronly">{kind === 'bill' ? 'Bills' : 'Vendor credits'}</h1>
       <p className="sub">{kind === 'bill' ? 'Once posted, a bill is locked. A mistake is fixed by voiding it and entering a new one.' : 'A vendor credit reduces what you owe a vendor. Apply it to a bill or take a refund.'}</p>
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {(list.data ?? []).length === 0 ? <span className="muted">Nothing here yet.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Vendor</th><th>Their number</th><th>Date</th>{kind === 'bill' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'bill' ? 'Balance' : 'Unused'}</th></tr></thead>
             <tbody>{(list.data ?? []).map((d) => (
               <tr key={d.id} className="click" onClick={() => setView(d.id)}>
@@ -155,9 +156,9 @@ export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }:
                 <td className="num">{fmt(d.total)}</td><td className="num">{fmt(kind === 'bill' ? (d as Bill).balance : (d as VendorCredit).remainder)}</td>
               </tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -458,20 +459,20 @@ export function BillPayments({ fmt, go, params, accounts, settings }: { fmt: Fmt
   if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
   return (
     <>
-      <div className="row"><h1>Bill payments</h1></div>
+      <h1 className="sronly">Bill payments</h1>
       <p className="sub">Money you paid to vendors. Anything not applied to a bill stays as a prepayment on the vendor's account.</p>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {(list.data ?? []).length === 0 ? <span className="muted">No payments yet.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Vendor</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Prepaid</th></tr></thead>
             <tbody>{(list.data ?? []).map((p) => (
               <tr key={p.id} className="click" onClick={() => setView(p.id)}><td>{p.label}</td><td>{p.vendorName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
                 <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -604,11 +605,11 @@ export function ApAgingView({ fmt }: { fmt: Fmt }) {
   const a = useGet<ApAging>('/api/reports/ap-aging');
   const cols: [keyof ApAging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
-    <div className="card">
+    <FitCard>
       <div className="row"><b>Payables aging</b><span className="muted">as of {a.data?.asOf ?? 'today'}</span><span className="spacer" /><button className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
-        <>
+        <div className="scrolltable">
           <table style={{ marginTop: 8 }}>
             <thead><tr><th>Vendor</th>{cols.map(([, l]) => <th key={l} className="num">{l}</th>)}<th className="num">You owe</th><th className="num">Vendor credits</th><th className="num">Prepayments</th></tr></thead>
             <tbody>
@@ -627,8 +628,8 @@ export function ApAgingView({ fmt }: { fmt: Fmt }) {
               <tr><td>Vendor prepayments in the ledger</td><td className="num">{fmt(a.data.reconciliation.prepaymentsLedger)} {a.data.reconciliation.prepaymentsAgree ? <span className="chip posted">agrees</span> : <span className="chip rev">does not agree</span>}</td></tr>
             </tbody></table>
           </div>
-        </>
+        </div>
       )}
-    </div>
+    </FitCard>
   );
 }

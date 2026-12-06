@@ -1,5 +1,6 @@
 // The M6 reports. They only display what the engine returns, and each shows the engine's own proof that it ties to the books.
 import { useState } from 'react';
+import { FitCard } from './FitCard.tsx';
 import type { CashFlow, CashFlowLine, EquityStatement, SalesTaxSummary } from './api.ts';
 import { Err, useGet, type Fmt } from './Sales.tsx';
 
@@ -34,10 +35,10 @@ export function CashFlowView({ fmt }: { fmt: Fmt }) {
   const q = useGet<CashFlow>('/api/reports/cash-flow' + qs(r));
   const d = q.data;
   return (
-    <div className="card">
+    <FitCard>
       <div className="row"><b>Cash flow statement</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
-      {d && (<>
+      {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}><tbody>
           <CfSection title="Operating activities" lines={d.operating.lines} total={d.operating.total} totalLabel="Cash from operating activities" fmt={fmt} />
           <CfSection title="Investing activities" lines={d.investing.lines} total={d.investing.total} totalLabel="Cash from investing activities" fmt={fmt} />
@@ -52,8 +53,8 @@ export function CashFlowView({ fmt }: { fmt: Fmt }) {
           {d.cashAccounts.length === 0 ? 'No account is classed as cash yet. Set the cash flow class on the Accounts screen. ' : `Cash accounts: ${d.cashAccounts.map((a) => `${a.code} ${a.name}`).join(', ')}. `}
           Indirect method: net income plus the movement of every other account, grouped by the cash flow class set on the Accounts screen.
         </p>
-      </>)}
-    </div>
+      </div>)}
+    </FitCard>
   );
 }
 
@@ -64,10 +65,10 @@ export function EquityStatementView({ fmt }: { fmt: Fmt }) {
   const q = useGet<EquityStatement>('/api/reports/equity-statement' + qs(r));
   const d = q.data;
   return (
-    <div className="card">
+    <FitCard>
       <div className="row"><b>Statement of owner's equity</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
-      {d && (<>
+      {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}><tbody>
           <tr><td><b>Equity at the start</b></td><td className="num"><b>{fmt(d.openingEquity)}</b></td></tr>
           <tr><td>Net income for the period</td><td className="num">{fmt(d.netIncome)}</td></tr>
@@ -84,8 +85,8 @@ export function EquityStatementView({ fmt }: { fmt: Fmt }) {
           <tr><td>Equity on the balance sheet</td><td className="num">{fmt(d.ledgerClosingEquity)} <Proof ok={d.agrees} good="agrees" bad="does not agree" /></td></tr>
         </tbody></table>
         <p className="muted" style={{ marginBottom: 0 }}>Year-end closing entries are left out of the movements, so the result does not depend on when a year was closed. The start includes earnings not yet closed to equity.</p>
-      </>)}
-    </div>
+      </div>)}
+    </FitCard>
   );
 }
 
@@ -96,10 +97,10 @@ export function SalesTaxView({ fmt }: { fmt: Fmt }) {
   const q = useGet<SalesTaxSummary>('/api/reports/sales-tax' + qs(r));
   const d = q.data;
   return (
-    <div className="card">
+    <FitCard>
       <div className="row"><b>Sales tax summary</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
-      {d && (<>
+      {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}>
           <thead><tr><th>Tax rate</th><th className="num">Taxable sales</th><th className="num">Tax charged</th><th className="num">Credit memos</th><th className="num">Tax credited</th><th className="num">Net taxable</th><th className="num">Net tax due</th></tr></thead>
           <tbody>
@@ -117,7 +118,7 @@ export function SalesTaxView({ fmt }: { fmt: Fmt }) {
           </table>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>Accrual basis: tax is counted when a document is posted. A voided document is counted on its own date and reversed on the date it was voided. Whether a sale is taxable at all is your call and the authority's.</p>
-      </>)}
-    </div>
+      </div>)}
+    </FitCard>
   );
 }

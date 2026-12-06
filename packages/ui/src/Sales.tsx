@@ -1,6 +1,7 @@
 // Sales screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { confirmBox } from './Confirm';
+import { FitCard } from './FitCard.tsx';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   api, ApiFailure, openFile,
@@ -50,13 +51,13 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
   const rows = (list.data ?? []).filter((c) => showArchived || !c.archived);
   return (
     <>
-      <div className="row"><h1>Customers</h1><span className="spacer" />
+      <div className="row"><h1 className="sronly">Customers</h1><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
       <p className="sub">Who you sell to, what they owe, and any credit they hold with you.</p>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {rows.length === 0 ? <span className="muted">No customers yet. Add your first one.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>Customer</th><th>Terms</th><th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th><th /></tr></thead>
             <tbody>{rows.map((c) => (
               <tr key={c.id} className="click" onClick={() => setView(c.id)}>
@@ -65,9 +66,9 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
                 <td>{c.archived && <span className="chip draft">archived</span>}</td>
               </tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -165,13 +166,13 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
   if (view) return <DocView kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   return (
     <>
-      <div className="row"><h1>{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1></div>
+      <h1 className="sronly">{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1>
       <p className="sub">{kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'}</p>
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {(list.data ?? []).length === 0 ? <span className="muted">Nothing here yet.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th>{kind === 'invoice' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'invoice' ? 'Balance' : 'Unused'}</th></tr></thead>
             <tbody>{(list.data ?? []).map((d) => (
               <tr key={d.id} className="click" onClick={() => setView(d.id)}>
@@ -180,9 +181,9 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
                 <td className="num">{fmt(d.total)}</td><td className="num">{fmt(kind === 'invoice' ? (d as Invoice).balance : (d as CreditMemo).remainder)}</td>
               </tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -508,20 +509,20 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
   if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
   return (
     <>
-      <div className="row"><h1>Payments</h1></div>
+      <h1 className="sronly">Payments</h1>
       <p className="sub">Money received from customers. Anything not applied to an invoice stays as credit on the customer's account.</p>
       <Err msg={list.error} />
-      <div className="card">
+      <FitCard>
         {(list.data ?? []).length === 0 ? <span className="muted">No payments yet.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Unapplied</th></tr></thead>
             <tbody>{(list.data ?? []).map((p) => (
               <tr key={p.id} className="click" onClick={() => setView(p.id)}><td>{p.label}</td><td>{p.customerName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
                 <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
     </>
   );
 }
@@ -700,11 +701,11 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
   const a = useGet<Aging>('/api/reports/ar-aging');
   const cols: [keyof Aging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
-    <div className="card">
+    <FitCard>
       <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ?? 'today'}</span><span className="spacer" /><button className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
-        <>
+        <div className="scrolltable">
           <table style={{ marginTop: 8 }}>
             <thead><tr><th>Customer</th>{cols.map(([, l]) => <th key={l} className="num">{l}</th>)}<th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th></tr></thead>
             <tbody>
@@ -723,9 +724,9 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
               <tr><td>Customer deposits in the ledger</td><td className="num">{fmt(a.data.reconciliation.depositsLedger)} {a.data.reconciliation.depositsAgree ? <span className="chip posted">agrees</span> : <span className="chip rev">does not agree</span>}</td></tr>
             </tbody></table>
           </div>
-        </>
+        </div>
       )}
-    </div>
+    </FitCard>
   );
 }
 void Fragment;

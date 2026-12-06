@@ -187,6 +187,8 @@ export const newCompanyInput = z.object({
 });
 export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional() });
 export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });
+/** `confirm` is the company's name as typed by the person (its file name when the name cannot be read because the file is encrypted). */
+export const deleteCompanyInput = z.object({ file: companyFileName, confirm: z.string().max(200), keepBackup: z.boolean().default(true) });
 export const filePasswordInput = z.object({ currentPassword: z.string().max(200).optional(), newPassword: passwordField.optional() });
 
 // ---------------------------------------------------------------- sales: customers, tax, documents
@@ -441,5 +443,21 @@ export const bankMatchInput = z.object({
 export const bankCodeInput = z.object({
   accountId: z.string().min(1, 'Choose the account').max(64),
   memo: z.string().trim().max(200).optional(),
+});
+export const bankProposeInput = z.object({ statementId: z.string().min(1).max(64).optional() });
+export const bankApplyInput = z.object({
+  newAccounts: z.array(z.object({
+    key: z.string().min(1).max(120),
+    code: z.string().trim().min(1, 'Give the new account a code').max(20),
+    name: z.string().trim().min(1, 'Give the new account a name').max(120),
+    type: z.enum(['asset', 'liability', 'revenue', 'expense']),
+  })).max(200).default([]),
+  items: z.array(z.object({
+    lineId: z.string().min(1).max(64),
+    paymentId: z.string().min(1).max(64).optional(),
+    billPaymentId: z.string().min(1).max(64).optional(),
+    accountId: z.string().min(1).max(64).optional(),
+    newAccountKey: z.string().min(1).max(120).optional(),
+  })).min(1, 'Choose at least one line').max(5000),
 });
 export const bankIgnoreInput = z.object({ reason: z.string().trim().min(1, 'Say why this line is being ignored').max(200) });

@@ -473,14 +473,47 @@ export function createService(
   function postEntry(id: string) {
     requirePerm('entries.write');
     const e = requireDraft(id);
-    if (e.lines.length < 2) throw new ApiError(422, 'cannot_post', 'An entry needs at least two lines');
-    requireOpenPeriod(e.date);
-    if (e.totalDebit !== e.totalCredit)
-      throw new ApiError(422, 'not_balanced', `Entry is not balanced: debits ${e.totalDebit} and credits ${e.totalCredit} must be equal`);
+    checkPostable(e);
     return tx(() => {
       postCore(id);
       return loadEntry(id);
     });
+  }
+
+  /** The rules a draft must meet to be posted; throws the reason when it does not. The one place for them, used by posting and by "which drafts could be posted". */
+  function checkPostable(e: { lines: unknown[]; date: string; totalDebit: string; totalCredit: string }) {
+    if (e.lines.length < 2) throw new ApiError(422, 'cannot_post', 'An entry needs at least two lines');
+    requireOpenPeriod(e.date);
+    if (e.totalDebit !== e.totalCredit)
+      throw new ApiError(422, 'not_balanced', `Entry is not balanced: debits ${e.totalDebit} and credits ${e.totalCredit} must be equal`);
+  }
+
+  /** The drafts that would post right now, so the screen can offer "Post all" only when it would do something. */
+  function postableDrafts() {
+    requirePerm('entries.write');
+    const ids = (db.prepare("SELECT id FROM journal_entries WHERE status = 'draft' ORDER BY date, created_at, id").all() as Row[]).map((r) => r.id as string);
+    const ok = ids.filter((id) => { try { checkPostable(requireDraft(id)); return true; } catch { return false; } });
+    return { count: ok.length, ids: ok };
+  }
+
+  /**
+   * Posts every draft entry, oldest date first. Each is posted exactly as postEntry would (same checks, same locked-period rule, same triggers),
+   * on its own savepoint: one that cannot be posted is left as a draft and reported with the reason, and does not stop or undo the others.
+   */
+  function postAllDrafts() {
+    requirePerm('entries.write');
+    const drafts = db.prepare("SELECT id, date, memo FROM journal_entries WHERE status = 'draft' ORDER BY date, created_at, id").all() as Row[];
+    const posted: { id: string; number: number | null; date: string; memo: string }[] = [];
+    const skipped: { id: string; date: string; memo: string; reason: string }[] = [];
+    for (const d of drafts) {
+      try {
+        const e = postEntry(d.id) as { number: number | null };
+        posted.push({ id: d.id, number: e.number, date: d.date, memo: d.memo });
+      } catch (err) {
+        skipped.push({ id: d.id, date: d.date, memo: d.memo, reason: err instanceof Error ? err.message : 'Could not be posted' });
+      }
+    }
+    return { posted, skipped };
   }
 
   /** Gives the draft its next number and posts it. Runs inside the caller's transaction. */
@@ -1090,7 +1123,7 @@ export function createService(
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any,
-    ops: () => ({ createDraft, deleteDraft }),
+    ops: () => ({ createDraft, deleteDraft, createAccount }),
   });
 
   const payables = createPayables({
@@ -1540,7 +1573,7 @@ export function createService(
 
   return {
     getSettings, updateSettings, listAccounts, createAccount, updateAccount, setArchived, deleteAccount,
-    listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, reverseEntry, reverseAndReenter, checkReversal,
+    listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
     as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, auditChain, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,

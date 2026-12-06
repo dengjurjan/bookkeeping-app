@@ -1,4 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { FitCard } from './FitCard.tsx';
+import { Modal } from './Modal.tsx';
+import { ReasonModal } from './ReasonModal.tsx';
+import { Toggle } from './Toggle.tsx';
+import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
 import { formatAmount, formatCompact } from '@shared';
 import {
@@ -14,7 +19,8 @@ import { ProfileScreen } from './Profile.tsx';
 import { ChooseCompany, CompanyScreen } from './Company.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
-import { BankScreen, useFit } from './Bank.tsx';
+import { BankScreen } from './Bank.tsx';
+import { useFit } from './fit.ts';
 import { HealthScreen, useHealth } from './Health.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
@@ -144,6 +150,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
     document.title = settings.productName;
   }, [settings]);
 
+  const [extraCrumbs, setExtraCrumbs] = useState<ExtraCrumbs | null>(null);
   if (fatal) return <main><div className="banner err">{fatal}</div><button className="btn" onClick={reload}>Try again</button></main>;
   if (!settings) return <main className="muted">Loading…</main>;
 
@@ -158,12 +165,14 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
   };
   // [page, label, params]: every report is its own menu item and opens the Reports page on that report
   type NavItem = [Tab, string, { report: ReportTab }?];
+  // submenus are in alphabetical order; "All reports" stays first because it is the overview of the rest
+  const alpha = (items: NavItem[], first = 0): NavItem[] => [...items.slice(0, first), ...items.slice(first).sort((a, b) => a[1].localeCompare(b[1]))];
   const groups: { title: string; items: NavItem[] }[] = [
     { title: 'Dashboard', items: [['dashboard', 'Dashboard']] },
-    { title: 'Sales', items: [['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']] },
-    { title: 'Purchases', items: [['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']] },
-    { title: 'Accounting', items: [['journal', 'Journal'], ['bank', 'Bank'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']] },
-    { title: 'Reports', items: [['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])] },
+    { title: 'Sales', items: alpha([['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']]) },
+    { title: 'Purchases', items: alpha([['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']]) },
+    { title: 'Accounting', items: alpha([['journal', 'Journal'], ['bank', 'Bank'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']]) },
+    { title: 'Reports', items: alpha([['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])], 1) },
     { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
   ];
 
@@ -181,6 +190,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
 
   return (
     <CanContext.Provider value={can}>
+     <ExtraCrumbsContext.Provider value={setExtraCrumbs}>
       <div className={'app' + (devOpen ? ' dev-open' : '') + (menuOpen ? '' : ' menu-closed') + (!menuOpen && peek ? ' peek' : '')}>
         <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to the page</a>
         <nav id="mainmenu" aria-label="Main"
@@ -224,7 +234,13 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
             </button>
             <div role="navigation" aria-label="You are here">
-              <ol>{crumbTrail.map((c, i) => <li key={i} aria-current={i === crumbTrail.length - 1 ? 'page' : undefined}>{c}</li>)}</ol>
+              <ol>{(() => {
+                const all = [...crumbTrail, ...(extraCrumbs?.items ?? [])];
+                return all.map((c, i) => {
+                  const step = extraCrumbs && i === crumbTrail.length - 1; // the page that the extra steps came from: a way back
+                  return <li key={i} title={c} aria-current={i === all.length - 1 ? 'page' : undefined}>{step ? <button className="crumblink" onClick={extraCrumbs.back}>{c}</button> : c}</li>;
+                });
+              })()}</ol>
             </div>
             <NewMenu can={can} go={go} />
           </div>
@@ -243,8 +259,8 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
             </div>
           )}
           {tab === 'health' && <HealthScreen go={go} />}
-          {tab === 'recurring' && <Recurring accounts={accounts} go={go} />}
-          {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} />}
+          {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
+          {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} onAccountsChanged={reload} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
           {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
           {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}
@@ -259,6 +275,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
         </main>
         {SHOW_DEV_PANEL && devOpen && <DevPanel />}
       </div>
+     </ExtraCrumbsContext.Provider>
     </CanContext.Provider>
   );
 }
@@ -276,26 +293,37 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
     catch (e) { setError(e instanceof Error ? e.message : 'Failed to load'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
-
-  if (open) {
-    const existing = open === 'new' ? undefined : entries.find((e) => e.id === open);
-    return <EntryEditor key={open} accounts={accounts} settings={settings} fmt={fmt} entry={existing}
-      onClose={() => { setOpen(null); void load(); }}
-      onOpen={async (id) => { await load(); setOpen(id); }} />;
-  }
+  const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
+  useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
+  const drafts = entries.filter((e) => e.status === 'draft').length;
+  const [posting, setPosting] = useState(false);
+  const postAll = async () => {
+    if (!await confirmBox(`Post ${postable} draft ${postable === 1 ? 'entry' : 'entries'}${drafts > postable ? ` (${drafts - postable} more cannot be posted and stay drafts)` : ''}? Posted entries are locked.`)) return;
+    setPosting(true);
+    try {
+      const r = await api<{ posted: unknown[]; skipped: { date: string; memo: string; reason: string }[] }>('POST', '/api/entries/post-all');
+      if (r.posted.length) toast(`Posted ${r.posted.length} ${r.posted.length === 1 ? 'entry' : 'entries'}.`);
+      setError(r.skipped.length ? `${r.skipped.length} left as ${r.skipped.length === 1 ? 'a draft' : 'drafts'}: ${r.skipped.map((s) => `${s.date} ${s.memo || '(no memo)'} — ${s.reason}`).join(' · ')}` : null);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not post'); }
+    finally { setPosting(false); await load(); }
+  };
 
   return (
     <>
-      <div className="row"><h1>Journal</h1></div>
-      <p className="sub">Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.</p>
+      <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, marginBottom: 12 }}>
+        <div><h1 className="sronly">Journal</h1><p className="sub" style={{ margin: 0 }}>Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.</p></div>
+        <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
+          title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
+          onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>
+      </div>
       <Notify kind="err" message={error} />
-      <div className="card">
+      <FitCard>
         {entries.length === 0 ? <span className="muted">No entries yet. Create your first one.</span> : (
-          <table>
+          <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Date</th><th>Memo</th><th>Status</th><th className="num">Amount</th></tr></thead>
             <tbody>
               {entries.map((e) => (
-                <tr key={e.id} className="click" onClick={() => setOpen(e.id)}>
+                <tr key={e.id} className={'click' + (open === e.id ? ' selected' : '')} aria-selected={open === e.id} onClick={() => setOpen(e.id)}>
                   <td>{e.number ?? '—'}</td><td>{e.date}</td><td>{e.memo || <span className="muted">(no memo)</span>}</td>
                   <td>
                     <span className={'chip ' + e.status}>{e.status}</span>{' '}
@@ -306,10 +334,31 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
-      </div>
+      </FitCard>
+      {open && <Slideout tone={open === 'new' || entries.find((x) => x.id === open)?.status === 'draft' ? 'draft' : entries.find((x) => x.id === open)?.status === 'posted' ? (entries.find((x) => x.id === open)?.reversalOf ? 'reversal' : 'posted') : undefined} title={open === 'new' ? 'New journal entry' : (() => { const e = entries.find((x) => x.id === open); return `${e?.status === 'posted' ? 'Posted' : 'Draft'} - ${e?.memo || '(no memo)'}`; })()}
+        onClose={() => { setOpen(null); void load(); }}>
+        <EntryEditor key={open} accounts={accounts} settings={settings} fmt={fmt} entry={open === 'new' ? undefined : entries.find((e) => e.id === open)}
+          onClose={() => { setOpen(null); void load(); }}
+          onOpen={async (id) => { await load(); setOpen(id); }} />
+      </Slideout>}
     </>
+  );
+}
+
+/** A panel that slides in over the right of the page without moving it; the page stays usable: another row can be opened without closing it. It closes only through its own Back button. */
+function Slideout({ title, tone, onClose, children }: { title: string; tone?: 'draft' | 'posted' | 'reversal'; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <aside className="slideout" role="complementary" aria-label={title}>
+      <div className={'slideout-head' + (tone ? ' ' + tone : '')}>
+        <h2 title={title}>{title}</h2>
+        <button className="slideout-x" aria-label="Close" title="Close" onClick={onClose}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" /></svg>
+        </button>
+      </div>
+      <div className="slideout-body">{children}</div>
+    </aside>
   );
 }
 
@@ -334,6 +383,7 @@ function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [busy, setBusy] = useState(false);
   const [reverseDate, setReverseDate] = useState(todayIso());
+  const [correcting, setCorrecting] = useState(false);
   const [reversal, setReversal] = useState<ReversalCheck | null>(null);
 
   const body = useMemo(() => ({
@@ -423,13 +473,20 @@ function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
 
   return (
     <div onKeyDown={onKey}>
-      <div className="row">
-        <h1>{entry ? (posted ? `Entry ${entry.number}` : 'Edit draft') : 'New journal entry'}</h1>
-        {entry && <span className={'chip ' + entry.status}>{entry.status}</span>}
-        {entry?.reversalOf && <span className="chip rev">reversal</span>}
-        <span className="spacer" /><button className="btn" onClick={onClose}>Back</button>
+      <div className="row" style={{ marginBottom: 14, minHeight: 36, alignItems: 'center' }}>
+        <span className="muted">{settings.amountDecimals} decimal places · {settings.currency}</span><span className="spacer" />
+        {!locked && <>
+          {postBlock && <span className="muted">{postBlock}</span>}
+          <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
+          <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
+          {entry && <button className="btn danger" disabled={busy} onClick={del}>Delete draft</button>}
+        </>}
+        {posted && entry && (() => {
+          const why = !canWrite ? 'Your role cannot correct entries' : entry.reversalOf ? 'This entry is itself a reversal, so it cannot be corrected' : entry.reversedBy !== null ? `This entry was already reversed by entry ${entry.reversedBy}` : '';
+          return <button className="btn primary" disabled={!!why} title={why} onClick={() => setCorrecting(true)}>Correct this entry</button>;
+        })()}
       </div>
-      <p className="sub">{posted ? 'This entry is posted and locked.' : !canWrite ? 'You can look at this entry but your role cannot change it.' : 'Ctrl or Cmd + Enter saves and posts. Totals below are calculated by the engine.'}</p>
+      {(!posted) && <p className="sub">{!canWrite ? 'You can look at this entry but your role cannot change it.' : 'Ctrl or Cmd + Enter saves and posts. Totals below are calculated by the engine.'}</p>}
       <Notify kind="err" message={error} />
       {!locked && preview?.periodClosed && <div className="banner warn">This date is in a closed period. You can save a draft, but it cannot be posted until the period is reopened or the date is changed.</div>}
       <div className="card">
@@ -474,26 +531,18 @@ function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
             </>) : <span className="muted">Fill in the lines to see totals{preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}</span>}
         </div>
       </div>
-      <div className="row">
-        {!locked && <>
-          <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
-          <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
-          {postBlock && <span className="muted">{postBlock}</span>}
-          {entry && <button className="btn danger" disabled={busy} onClick={del}>Delete draft</button>}
-        </>}
-        <span className="spacer" /><span className="muted">{settings.amountDecimals} decimal places · {settings.currency}</span>
-      </div>
-      {posted && canWrite && entry && !entry.reversalOf && entry.reversedBy === null && (
-        <div className="card" style={{ marginTop: 16 }}>
-          <b>Correct this entry</b>
-          <p className="muted" style={{ margin: '4px 0 10px' }}>Posted entries are never edited. A reversing entry cancels this one, and you can enter the corrected version. Pick a date in an open period.</p>
-          <div className="row">
-            <input type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />
-            <button className="btn primary" disabled={busy || cannotReverse} onClick={reverseAndReenter}>Reverse and re-enter</button>
-            <button className="btn danger" disabled={busy || cannotReverse} onClick={reverse}>Reverse only</button>
-          </div>
+      {correcting && posted && canWrite && entry && !entry.reversalOf && entry.reversedBy === null && (
+        <Modal title="Correct this entry" onClose={() => setCorrecting(false)} dismissible={false}>
+          <p className="muted" style={{ marginTop: 0 }}>Posted entries are never edited. A reversing entry cancels this one, and you can enter the corrected version. Pick a date in an open period.</p>
+          <label className="f">Date of the reversal</label>
+          <input type="date" value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} />
           {reversal && !reversal.ok && <div className="fielderr" style={{ marginTop: 8 }}>{reversal.message}</div>}
-        </div>
+          <div className="row" style={{ marginTop: 16 }}>
+            <button className="btn cancel" onClick={() => setCorrecting(false)}>Cancel</button><span className="spacer" />
+            <button className="btn danger" disabled={busy || cannotReverse} onClick={reverse}>Reverse only</button>
+            <button className="btn primary" disabled={busy || cannotReverse} onClick={reverseAndReenter}>Reverse and re-enter</button>
+          </div>
+        </Modal>
       )}
       {posted && entry?.reversedBy !== null && entry?.reversedBy !== undefined && <div className="banner warn" style={{ marginTop: 16 }}>This entry was reversed by entry {entry.reversedBy}.</div>}
       {entry && <Attachments kind="journal_entry" id={entry.id} perm="entries.write" />}
@@ -534,13 +583,12 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
   useFit(frame);
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
-      <div className="row"><h1>Accounts</h1><span className="spacer" />
-        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
+      <h1 className="sronly">Accounts</h1>
       <p className="sub">Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.</p>
       <Notify kind="err" message={error} />
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
         <div className="scrolltable" style={{ marginTop: 0 }}><table>
-          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" /></th></tr></thead>
           <tbody>{shown.map((a) => (
             <tr key={a.id}>
               {editing?.id === a.id ? (<>
@@ -574,7 +622,7 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
         </table></div>
       </div>
       {w && adding && (
-        <Modal title="New account" onClose={() => { setAdding(false); setIssues([]); }}>
+        <Modal title="New account" dismissible={false} onClose={() => { setAdding(false); setIssues([]); }}>
           <p className="sub" style={{ marginTop: 0 }}>Accounts are where every transaction is recorded. Pick the type carefully: it cannot be changed once the account has history.</p>
           <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
             <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
@@ -650,7 +698,7 @@ function Reports({ report: tab, fmt, accounts, go }: { report: ReportTab; fmt: (
   if (tab === 'home') {
     return (
       <>
-        <h1>Reports</h1>
+        <h1 className="sronly">Reports</h1>
         <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
         {REPORT_SECTIONS.map((sec) => (
           <section key={sec.title} className="reportsec" aria-label={sec.title}>
@@ -669,7 +717,7 @@ function Reports({ report: tab, fmt, accounts, go }: { report: ReportTab; fmt: (
   }
   return (
     <>
-      <h1>{REPORTS.find(([r]) => r === tab)?.[1] ?? 'Reports'}</h1>
+      <h1 className="sronly">{REPORTS.find(([r]) => r === tab)?.[1] ?? 'Reports'}</h1>
       <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
       {tab === 'is' && <IncomeStatementView fmt={fmt} />}
       {tab === 'bs' && <BalanceSheetView fmt={fmt} />}
@@ -699,7 +747,7 @@ function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
   const { data, error, refresh } = useReport<IncomeStatement>('/api/reports/income-statement' + qs(r));
   const cash = r.basis === 'cash';
   return (
-    <div className="card">
+    <FitCard>
       <div className="row">
         <b>Income statement</b>
         <button className={'btn' + (!cash ? ' primary' : '')} onClick={() => setR({ ...r, basis: undefined })}>Accrual</button>
@@ -710,12 +758,12 @@ function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
         <button className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <table style={{ marginTop: 8 }}><tbody>
+      {data && <div className="scrolltable"><table><tbody>
         <Section title="Revenue" rows={data.revenue} total={data.totalRevenue} fmt={fmt} />
         <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} fmt={fmt} />
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>{data.netIncome.startsWith('-') ? 'Net loss' : 'Net income'}</b></td><td className="num"><b>{fmt(data.netIncome)}</b></td></tr>
-      </tbody></table>}
+      </tbody></table></div>}
       {cash && data?.bridge && (
         <div style={{ marginTop: 14 }}>
           <b>What changed from the accrual figures</b>
@@ -726,7 +774,7 @@ function IncomeStatementView({ fmt }: { fmt: (v: string) => string }) {
       )}
       <p className="muted" style={{ marginBottom: 0 }}>Year-end closing entries are not included, so a closed year still shows its full results.
         {cash && ' Cash basis recognises each payment in proportion to what it settles (tax is never revenue). Money held as a deposit or prepayment counts only once it is applied. Manual entries count as posted.'}</p>
-    </div>
+    </FitCard>
   );
 }
 
@@ -734,22 +782,22 @@ function BalanceSheetView({ fmt }: { fmt: (v: string) => string }) {
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
   const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf }));
   return (
-    <div className="card">
+    <FitCard>
       <div className="row">
         <b>Balance sheet</b><span className="spacer" />
         <label className="muted">As of <input type="date" value={asOf ?? data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value)} /></label>
         <button className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <table style={{ marginTop: 8 }}><tbody>
+      {data && <div className="scrolltable"><table><tbody>
         <Section title="Assets" rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
         <Section title="Liabilities" rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
         <Section title="Equity" rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
         <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>
-      </tbody></table>}
-    </div>
+      </tbody></table></div>}
+    </FitCard>
   );
 }
 
@@ -758,7 +806,7 @@ function TrialBalanceView({ fmt }: { fmt: (v: string) => string }) {
   const [pre, setPre] = useState(false);
   const { data, error, refresh } = useReport<TrialBalance>('/api/reports/trial-balance' + qs({ asOf, preClosing: pre ? '1' : undefined }));
   return (
-    <div className="card">
+    <FitCard>
       <div className="row">
         <b>Trial balance</b><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={pre} onChange={(e) => setPre(e.target.checked)} /> Before year-end closing</label>
@@ -766,14 +814,14 @@ function TrialBalanceView({ fmt }: { fmt: (v: string) => string }) {
         <button className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <table style={{ marginTop: 8 }}>
+      {data && <div className="scrolltable"><table>
         <thead><tr><th>Code</th><th>Account</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
           {data.accounts.map((a) => <tr key={a.accountId}><td>{a.code}</td><td>{a.name}</td><td className="num">{fmt(a.debit)}</td><td className="num">{fmt(a.credit)}</td><td className="num">{fmt(a.balance)}</td></tr>)}
           <tr><td /><td><b>Total</b></td><td className="num"><b>{fmt(data.totalDebit)}</b></td><td className="num"><b>{fmt(data.totalCredit)}</b></td>
             <td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance</span>}</td></tr>
-        </tbody></table>}
-    </div>
+        </tbody></table></div>}
+    </FitCard>
   );
 }
 
@@ -783,7 +831,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
   const { data, error, refresh } = useReport<GeneralLedger>(accountId ? '/api/reports/general-ledger' + qs({ accountId, ...r }) : null);
   const acc = data?.accounts[0];
   return (
-    <div className="card">
+    <FitCard>
       <div className="row">
         <b>General ledger</b><span className="spacer" />
         <select value={accountId} onChange={(e) => setAccountId(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}{a.archived ? ' (archived)' : ''}</option>)}</select>
@@ -792,7 +840,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
         <button className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {acc && <table style={{ marginTop: 8 }}>
+      {acc && <div className="scrolltable"><table>
         <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
           <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>
@@ -802,8 +850,8 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
               <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
           ))}
           <tr><td colSpan={3}><b>Totals and closing balance</b></td><td className="num"><b>{fmt(acc.totalDebit)}</b></td><td className="num"><b>{fmt(acc.totalCredit)}</b></td><td className="num"><b>{fmt(acc.closingBalance)}</b></td></tr>
-        </tbody></table>}
-    </div>
+        </tbody></table></div>}
+    </FitCard>
   );
 }
 
@@ -833,7 +881,7 @@ function AdminHome({ go, healthBad, devOpen, onToggleDev }: { go: (t: string, p?
   }, []);
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
-      <h1>Administration</h1>
+      <h1 className="sronly">Administration</h1>
       <p className="sub">Looking after the books themselves: their health, history, people and preferences.</p>
       <div className="reportcards">
         {pages.filter(([, , , show]) => show).map(([t, title, text]) => (
@@ -925,7 +973,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
 
   return (
     <>
-      <h1>Settings</h1>
+      <h1 className="sronly">Settings</h1>
       <p className="sub">{canEdit ? 'Each setting saves by itself when you leave it. The engine checks every change against the others.' : 'Only an owner can change settings.'}</p>
       <Notify kind="err" message={error} issues={failed} />
 
@@ -1058,9 +1106,11 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
   const m = useCan()('periods.manage');
   const [data, setData] = useState<PeriodsResult | null>(null);
   const [fy, setFy] = useState<number | undefined>(undefined);
+  const [reopening, setReopening] = useState<string | null>(null);
+  const [currentFy, setCurrentFy] = useState<number | undefined>(undefined); // the fiscal year that today falls in, as the engine says when no year is asked for
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async (year?: number) => {
-    try { setData(await api<PeriodsResult>('GET', '/api/periods' + (year ? `?fy=${year}` : ''))); setError(null); }
+    try { const r = await api<PeriodsResult>('GET', '/api/periods' + (year ? `?fy=${year}` : '')); setData(r); if (!year) setCurrentFy(r.fiscalYearStart); setError(null); }
     catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
   }, []);
   useEffect(() => { void load(fy); }, [load, fy]);
@@ -1071,8 +1121,9 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
   const year = fy ?? data.fiscalYearStart;
   return (
     <>
-      <div className="row"><h1>Periods</h1><span className="spacer" />
-        <button className="btn" onClick={() => setFy(year - 1)}>←</button><b>Fiscal year {data.label}</b><button className="btn" onClick={() => setFy(year + 1)}>→</button></div>
+      <div className="row"><h1 className="sronly">Periods</h1>
+        <button className="btn" onClick={() => setFy(year - 1)}>←</button><b>Fiscal year {data.label}</b><button className="btn" onClick={() => setFy(year + 1)}>→</button>
+        <button className="btn" disabled={currentFy === undefined || year === currentFy} title={year === currentFy ? 'This is the current fiscal year' : 'Go to the fiscal year that today falls in'} onClick={() => setFy(undefined)}>Current</button></div>
       <p className="sub">Closing a month locks it: nothing can be posted into it. Reopening needs a reason, which is written to the audit trail.</p>
       <Notify kind="err" message={error} />
       <div className="card">
@@ -1088,7 +1139,7 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
                   {p.status === 'open'
                     ? <button className="btn" disabled={!p.ended || !m || p.drafts > 0}
                       title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={() => act(() => api('POST', `/api/periods/${p.key}/close`))}>Close</button>
-                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={() => { const reason = prompt(`Why reopen ${p.key}?`); if (reason !== null) void act(() => api('POST', `/api/periods/${p.key}/reopen`, { reason })); }}>Reopen…</button>}
+                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={() => setReopening(p.key)}>Reopen…</button>}
                 </td>
               </tr>
             ))}
@@ -1096,6 +1147,8 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
         </table>
       </div>
       <FiscalYears fmt={fmt} onChanged={() => load(fy)} />
+      {reopening && <ReasonModal title={`Reopen ${reopening}`} prompt={`Why reopen ${reopening}?`} confirmLabel="Reopen" onClose={() => setReopening(null)}
+        onConfirm={(reason) => { const k = reopening; setReopening(null); void act(() => api('POST', `/api/periods/${k}/reopen`, { reason })); }} />}
     </>
   );
 }
@@ -1104,6 +1157,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
   const m = useCan()('periods.manage');
   const [years, setYears] = useState<YearClose[]>([]);
   const [open, setOpen] = useState<number | null>(null);
+  const [reopening, setReopening] = useState<YearClose | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try { setYears(await api<YearClose[]>('GET', '/api/fiscal-years')); setError(null); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); }
@@ -1126,7 +1180,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
                 <td className="num">{fmt(y.netIncome)}</td>
                 <td className="num">
                   {y.closed
-                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={() => { const reason = prompt(`Why reopen fiscal year ${y.label}?`); if (reason !== null) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/reopen`, { reason })); }}>Reopen…</button>
+                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={() => setReopening(y)}>Reopen…</button>
                     : <button className="btn" onClick={() => setOpen(open === y.startYear ? null : y.startYear)}>{open === y.startYear ? 'Hide' : 'Year-end close…'}</button>}
                 </td>
               </tr>
@@ -1145,6 +1199,8 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
           ))}
         </tbody>
       </table>
+      {reopening && <ReasonModal title={`Reopen fiscal year ${reopening.label}`} prompt={`Why reopen fiscal year ${reopening.label}?`} confirmLabel="Reopen" onClose={() => setReopening(null)}
+        onConfirm={(reason) => { const y = reopening; setReopening(null); void act(() => api('POST', `/api/fiscal-years/${y.startYear}/reopen`, { reason })); }} />}
     </div>
   );
 }
@@ -1159,11 +1215,11 @@ function Audit() {
   useEffect(() => { load(); }, [load]);
   return (
     <>
-      <div className="row"><h1>Audit trail</h1><span className="spacer" /><button className="btn" onClick={load}>Refresh</button></div>
+      <div className="row"><h1 className="sronly">Audit trail</h1><span className="spacer" /><button className="btn" onClick={load}>Refresh</button></div>
       <p className="sub">Every change, newest first. This record is append-only: it cannot be edited or deleted.</p>
       <Notify kind="err" message={error} />
-      <div className="card">
-        <table>
+      <FitCard>
+        <div className="scrolltable"><table>
           <thead><tr><th>When</th><th>Who</th><th>What</th><th>Record</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -1175,8 +1231,8 @@ function Audit() {
               </Fragment>
             ))}
           </tbody>
-        </table>
-      </div>
+        </table></div>
+      </FitCard>
     </>
   );
 }
@@ -1187,7 +1243,7 @@ type NewItem = { label: string; tab: Tab; perm: string };
 const NEW_GROUPS: { title: string; items: NewItem[] }[] = [
   { title: 'Sales', items: [{ label: 'Invoice', tab: 'invoices', perm: 'sales.write' }, { label: 'Customer', tab: 'customers', perm: 'sales.write' }, { label: 'Payment received', tab: 'payments', perm: 'sales.write' }, { label: 'Credit memo', tab: 'creditmemos', perm: 'sales.write' }] },
   { title: 'Purchases', items: [{ label: 'Bill', tab: 'bills', perm: 'sales.write' }, { label: 'Vendor', tab: 'vendors', perm: 'sales.write' }, { label: 'Vendor payment', tab: 'billpayments', perm: 'sales.write' }, { label: 'Vendor credit', tab: 'vendorcredits', perm: 'sales.write' }] },
-  { title: 'Accounting', items: [{ label: 'Journal entry', tab: 'journal', perm: 'entries.write' }, { label: 'Account', tab: 'accounts', perm: 'accounts.write' }, { label: 'Bank statement import', tab: 'bank', perm: 'bank.write' }] },
+  { title: 'Accounting', items: [{ label: 'Journal entry', tab: 'journal', perm: 'entries.write' }, { label: 'Account', tab: 'accounts', perm: 'accounts.write' }, { label: 'Bank statement import', tab: 'bank', perm: 'bank.write' }, { label: 'Recurring template', tab: 'recurring', perm: 'entries.write' }] },
 ];
 
 /** One place, on every page, to start something new. It only opens the right screen on a blank form; what you may do is still decided by your role there. */
@@ -1220,15 +1276,3 @@ function NewMenu({ can, go }: { can: (p: string) => boolean; go: (t: string, p?:
   );
 }
 
-/** A modal dialog on the browser's own <dialog>: it traps focus, closes on Esc, and is announced as a dialog. A click on the dimmed backdrop closes it too. */
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
-  return (
-    <dialog ref={ref} className="modal" aria-label={title} onCancel={(e) => { e.preventDefault(); onClose(); }}
-      onMouseDown={(e) => { if (e.target === ref.current) onClose(); }}>
-      <h2 style={{ marginTop: 0 }}>{title}</h2>
-      {children}
-    </dialog>
-  );
-}

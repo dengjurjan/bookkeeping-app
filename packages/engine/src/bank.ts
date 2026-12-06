@@ -11,7 +11,8 @@ import { ApiError } from './errors.ts';
 import { parseCsv } from './dataio.ts';
 import { extractPdfTable, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
-import { bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
+import { suggest, type Candidate } from './bank-suggest.ts';
+import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'bank.write';
@@ -26,7 +27,7 @@ export type BankCtx = {
   now: () => string;
   getSettings: () => Row;
   /** The same functions a person's click uses. Entries made from bank lines go through them, so they get the same rules and safeguards. */
-  ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown };
+  ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown; createAccount: (i: unknown) => { id: string; code: string; name: string } };
 };
 
 const refuse = (status: number, code: string, message: string, issues: Issue[] = []) => new ApiError(status, code, message, issues);
@@ -459,6 +460,65 @@ export function createBank(ctx: BankCtx) {
     });
   }
 
+  // ================================================================= proposing and applying for many lines at once
+  /** What the engine would do with every waiting line. Reads only; the person looks at it, changes what they like, and sends back what to apply. */
+  function proposeEntries(input: unknown) {
+    requirePerm('bank.write');
+    const q = ctx.validate(bankProposeInput, input ?? {});
+    const st = ctx.getSettings();
+    const control = new Set([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId]);
+    const accounts = (db.prepare('SELECT id, code, name, type, archived FROM accounts ORDER BY code').all() as Row[])
+      .map((a) => ({ id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, archived: a.archived === 1, control: control.has(a.id) }));
+    const rows = db.prepare(`SELECT l.id, l.date, l.description, CAST(l.amount AS TEXT) AS amount, l.account_id FROM bank_lines l
+      WHERE l.state = 'new'${q.statementId ? ' AND l.statement_id = ?' : ''} ORDER BY l.date, l.statement_id, l.seq`).all(...(q.statementId ? [q.statementId] : [])) as Row[];
+    const lines = rows.map((r) => ({ id: r.id as string, date: r.date as string, description: r.description as string, amount: num(r.amount), accountId: r.account_id as string }));
+    const matches = new Map<string, Candidate[]>();
+    const taken = new Set<string>(); // one payment is offered to one line only
+    for (const l of lines) {
+      const c = suggestions(l.id).filter((x) => !taken.has(x.id)).map((x) => ({ kind: x.kind as 'payment' | 'bill_payment', id: x.id, number: x.number, party: x.party }));
+      if (c.length === 1) taken.add(c[0]!.id);
+      matches.set(l.id, c);
+    }
+    const history = (db.prepare(`SELECT l.description, CAST(l.amount AS TEXT) AS amount, (SELECT jl.account_id FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id != l.account_id LIMIT 1) AS account_id
+      FROM bank_lines l WHERE l.state = 'drafted' AND l.entry_id IS NOT NULL`).all() as Row[]).filter((h) => h.account_id).map((h) => ({ description: h.description as string, accountId: h.account_id as string, inbound: num(h.amount) > 0n }));
+    const out = suggest({ lines, accounts, matches, history });
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    return {
+      newAccounts: out.newAccounts,
+      proposals: out.proposals.map((p) => { const l = byId.get(p.lineId)!; return { ...p, date: l.date, description: l.description, amount: show(l.amount) }; }),
+    };
+  }
+
+  /** Creates the accounts the person agreed to, then a draft entry or a match for each chosen line. All of it or none of it; nothing is posted. */
+  function applyProposals(input: unknown) {
+    requirePerm('bank.write');
+    const a = ctx.validate(bankApplyInput, input);
+    return tx(() => {
+      const made = new Map<string, string>();
+      const needed = new Set(a.items.map((i) => i.newAccountKey).filter(Boolean) as string[]);
+      for (const n of a.newAccounts) {
+        if (!needed.has(n.key)) continue; // an account no chosen line uses is not created
+        made.set(n.key, ctx.ops().createAccount({ code: n.code, name: n.name, type: n.type }).id);
+      }
+      let drafts = 0, matched = 0;
+      for (const i of a.items) {
+        const l = lineRow(i.lineId);
+        try {
+          if (i.paymentId || i.billPaymentId) { matchLine(i.lineId, { paymentId: i.paymentId, billPaymentId: i.billPaymentId }); matched++; continue; }
+          const accountId = i.accountId ?? (i.newAccountKey ? made.get(i.newAccountKey) : undefined);
+          if (!accountId) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accountId', message: 'Choose an account' }]);
+          codeLine(i.lineId, { accountId });
+          drafts++;
+        } catch (e) {
+          if (e instanceof ApiError) throw refuse(e.status, e.code, `${l.date} ${String(l.description).slice(0, 40)}: ${e.message}`, e.issues);
+          throw e;
+        }
+      }
+      ctx.log('bank_lines', 'batch', 'apply_proposals', { drafts, matched, newAccounts: made.size });
+      return { drafts, matched, newAccounts: made.size };
+    });
+  }
+
   function ignoreLine(id: string, input: unknown) {
     requirePerm('bank.write');
     const g = ctx.validate(bankIgnoreInput, input);
@@ -536,7 +596,7 @@ export function createBank(ctx: BankCtx) {
   return {
     api: {
       readPdfTable, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
-      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,
     healthProblems,
