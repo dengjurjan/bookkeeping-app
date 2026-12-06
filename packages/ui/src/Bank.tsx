@@ -1,5 +1,7 @@
 // M10a: bank and card statements. Nothing here decides anything: the engine reads the file, proves the statement adds up, and refuses
 // every decision it should refuse. These screens show what it says, in the order a person works: choose, check, import, decide.
+import { Toggle } from './Toggle.tsx';
+import { Modal } from './Modal.tsx';
 import { confirmBox } from './Confirm';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -192,27 +194,84 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
 type Proposed = {
   lineId: string; date: string; description: string; amount: string; action: 'match' | 'entry';
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string } | null;
-  accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low';
+  accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple';
 };
+type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number };
+const BLOCKS: Record<ProposedAccount['type'], [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
+/** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). */
+function freeCode(type: ProposedAccount['type'], used: Set<string>): string {
+  const [lo, hi] = BLOCKS[type];
+  for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
+  for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
+  return `${hi}.${used.size}`;
+}
+
+/** Adds an account of the person's own for one line. Nothing is created yet: like the proposed ones, it is made when the drafts are. */
+function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description: string; inbound: boolean }; taken: Set<string>; onAdd: (a: Omit<ProposedAccount, 'key' | 'lines'>) => void; onClose: () => void }) {
+  const [type, setType] = useState<ProposedAccount['type']>(line.inbound ? 'revenue' : 'expense');
+  const [code, setCode] = useState(() => freeCode(line.inbound ? 'revenue' : 'expense', taken));
+  const [codeEdited, setCodeEdited] = useState(false);
+  const [name, setName] = useState('');
+  const problem = !name.trim() ? 'Give the account a name' : !code.trim() ? 'Give the account a code' : taken.has(code.trim()) ? `Code ${code.trim()} is already used by another account` : null;
+  return (
+    <Modal title="Add account" onClose={onClose} dismissible={false}>
+      <p className="sub" style={{ marginTop: 0 }}>For “{line.description}”. The account is created when you make the draft entries, not before.</p>
+      <form onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
+        <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+          <div style={{ width: 90 }}><label className="f">Code</label><input value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></div>
+          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} /></div>
+          <div><label className="f">Type</label>
+            <select value={type} onChange={(e) => { const t = e.target.value as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(freeCode(t, taken)); }}>
+              {(['expense', 'revenue', 'asset', 'liability'] as const).map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
+            </select></div>
+        </div>
+        {name.trim() && problem && <div className="fielderr" style={{ marginTop: 8 }}>{problem}</div>}
+        <div className="row" style={{ marginTop: 14, justifyContent: 'space-between' }}>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={!!problem}>Add account</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 type ProposedAccount = { key: string; code: string; name: string; type: 'asset' | 'liability' | 'revenue' | 'expense'; lines: number };
 
 /** The engine's proposal for every waiting line, to look through and change before anything is made. Only drafts are made; nothing is posted. */
 function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: BankStatement | null; fmt: Fmt; accounts: Account[]; onCancel: () => void; onDone: () => void }) {
-  const [data, setData] = useState<{ newAccounts: ProposedAccount[]; proposals: Proposed[] } | null>(null);
+  const [data, setData] = useState<{ newAccounts: ProposedAccount[]; proposals: Proposed[]; assist: Assist } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; current: string | null } | null>(null);
   const [newAccts, setNewAccts] = useState<ProposedAccount[] | null>(null);
   const [pick, setPick] = useState<Record<string, string> | null>(null); // lineId -> 'skip' | 'match' | 'a:<id>' | 'n:<key>'
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'lines' | 'accounts'>('lines');
+  const [adding, setAdding] = useState<Proposed | null>(null); // the line an account is being added for
+  const [onlyUnrecognized, setOnlyUnrecognized] = useState(false); // a view only: hidden lines keep their choice and are still made when you press the button
   const statementId = statement?.id;
   useEffect(() => {
     let live = true;
-    api<{ newAccounts: ProposedAccount[]; proposals: Proposed[] }>('POST', '/api/bank/proposals', statementId ? { statementId } : {}).then((d) => {
-      if (!live) return;
-      setData(d); setNewAccts(d.newAccounts);
-      setPick(Object.fromEntries(d.proposals.map((p) => [p.lineId, p.action === 'match' ? 'match' : p.accountId ? `a:${p.accountId}` : `n:${p.newAccountKey}`])));
-    }).catch((e) => { if (live) setLoadError(e instanceof Error ? e.message : 'Failed to load'); });
+    type Result = { newAccounts: ProposedAccount[]; proposals: Proposed[]; assist: Assist };
+    const fail = (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'Failed to load'); };
+    const poll = async (jobId: string) => {
+      try {
+        while (live) {
+          const r = await api<{ done: boolean; total: number; processed: number; current: string | null; result: Result | null }>('GET', `/api/bank/proposals/${jobId}`);
+          if (!live) return;
+          if (r.done && r.result) {
+            const d = r.result;
+            setData(d); setNewAccts(d.newAccounts);
+            setPick(Object.fromEntries(d.proposals.map((p) => [p.lineId, p.action === 'match' ? 'match' : p.accountId ? `a:${p.accountId}` : `n:${p.newAccountKey}`])));
+            return;
+          }
+          setProgress({ done: r.processed, total: r.total, current: r.current });
+          await new Promise((res) => setTimeout(res, 350));
+        }
+      } catch (e) { fail(e); }
+    };
+    api<{ jobId: string; total: number }>('POST', '/api/bank/proposals/start', statementId ? { statementId } : {})
+      .then((j) => { if (live) { setProgress({ done: 0, total: j.total, current: null }); void poll(j.jobId); } }).catch(fail);
     return () => { live = false; };
   }, [statementId]);
   const choices = accounts.filter((a) => !a.archived && !a.isControl);
@@ -243,11 +302,22 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
   return (
     <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
       <Err msg={error ?? loadError} />
-      {!data || !pick || !newAccts ? <p className="muted">Looking through the lines…</p> : data.proposals.length === 0 ? <p className="muted">No lines are waiting.</p> : <>
+      {!data || !pick || !newAccts ? (loadError ? null : <div role="status" aria-live="polite" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, textAlign: 'center', minHeight: 0 }}>
+        <div style={{ fontWeight: 600 }}>Looking through the lines…</div>
+        {progress && progress.total > 0 && <>
+          <progress max={progress.total} value={progress.done} aria-label="Lines looked at" style={{ width: 260 }} />
+          <div className="muted">{progress.done} of {progress.total} looked at · {progress.total - progress.done} left</div>
+          <div className="muted" style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minHeight: '1.4em' }}>{progress.current ? `Now: ${progress.current}` : ''}</div>
+        </>}
+      </div>) : data.proposals.length === 0 ? <p className="muted">No lines are waiting.</p> : <>
         <p className="muted" style={{ marginTop: 0 }}>Proposed from payments already in your books, what you decided before for the same name, transfers between your accounts, and plain words in the description. Change anything you disagree with. This makes <b>draft</b> entries only; nothing is posted.</p>
-        <div className="tabs" role="tablist" style={{ marginBottom: 10 }}>
+        {data.assist.status === 'used' && <p className="muted" style={{ marginTop: 0 }}>{data.assist.placed > 0 ? `Apple’s on-device model suggested an account for ${data.assist.placed} line${data.assist.placed === 1 ? '' : 's'} the rules could not place. It runs on this Mac and nothing is sent anywhere. Check those ones.` : 'Apple’s on-device model was asked about the lines the rules could not place and had no confident answer.'}</p>}
+        {data.assist.status === 'unavailable' && <p className="muted" style={{ marginTop: 0 }}>Apple Intelligence is not available on this computer, so lines the rules cannot place go to an uncategorized account.</p>}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 10, minHeight: 30 }}><div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'lines'} className={tab === 'lines' ? 'on' : ''} onClick={() => setTab('lines')}>Entries ({chosen.length} of {data.proposals.length})</button>
           <button role="tab" aria-selected={tab === 'accounts'} className={tab === 'accounts' ? 'on' : ''} onClick={() => setTab('accounts')}>New accounts ({created.length})</button>
+        </div>
+          {tab === 'lines' && <Toggle checked={onlyUnrecognized} onChange={setOnlyUnrecognized} label={onlyUnrecognized ? 'Unrecognized only' : 'All'} labelFirst />}
         </div>
         {tab === 'accounts' && (created.length === 0 ? <p className="muted">No new accounts are needed for the lines you have chosen.</p> : <div className="scrolltable" style={{ marginTop: 0 }}>
           <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
@@ -257,15 +327,20 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
               <td><input style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
           </tbody></table></div>)}
+        {tab === 'lines' && onlyUnrecognized && !data.proposals.some((p) => p.confidence === 'low') && <p className="muted">Every line was recognized.</p>}
         {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
-          {data.proposals.map((p) => (
+          {data.proposals.filter((p) => !onlyUnrecognized || p.confidence === 'low').map((p) => (
             <tr key={p.lineId}>
               <td style={{ whiteSpace: 'nowrap' }}>{p.date}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
                 <Combobox ariaLabel={`Account for ${p.date} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
-                  options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} /></td>
-              <td>{conf(p.confidence)} <span className="muted">{p.reason}</span></td></tr>))}
+                  options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
+                {p.confidence === 'low' && <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${p.date} ${p.description}`} onClick={() => setAdding(p)}>Add</button>}</td>
+              <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
+        {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
+          taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} onClose={() => setAdding(null)}
+          onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setPick((cur) => ({ ...(cur ?? {}), [adding.lineId]: `n:${key}` })); setAdding(null); }} />}
         <div className="row" style={{ marginTop: 12 }}>
           <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
           <span className="muted">{chosen.length} of {data.proposals.length} lines{created.length ? `, ${created.length} new account${created.length === 1 ? '' : 's'}` : ''}</span>

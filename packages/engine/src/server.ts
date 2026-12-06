@@ -227,6 +227,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
       return service.listLines({ accountId: query.get('accountId') ?? undefined, statementId: query.get('statementId') ?? undefined, state: query.get('state') ?? undefined, limit: Number(query.get('limit') ?? 200), offset: Number(query.get('offset') ?? 0) });
     }
     if (method === 'POST' && path === '/api/bank/proposals') return service.proposeBankEntries(body);
+    if (method === 'POST' && path === '/api/bank/proposals/start') return service.startBankProposals(body);
+    if (method === 'GET' && (m = at(`/api/bank/proposals/${ID}`))) return service.bankProposalProgress(m[1]);
     if (method === 'POST' && path === '/api/bank/proposals/apply') return service.applyBankProposals(body);
     if (method === 'GET' && (m = at(`/api/bank/lines/${ID}/suggestions`))) return service.bankLineSuggestions(m[1]);
     if (method === 'POST' && (m = at(`/api/bank/lines/${ID}/(match|code|ignore|undo)`))) {

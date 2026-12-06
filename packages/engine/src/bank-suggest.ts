@@ -27,6 +27,8 @@ export type Proposal = {
   newAccountKey: string | null;
   reason: string;
   confidence: Confidence;
+  /** who proposed it: the plain rules, or Apple's on-device model for a line the rules could not place */
+  source: 'rules' | 'apple';
 };
 
 type Kind = 'expense' | 'income';
@@ -78,13 +80,16 @@ export type SuggestInput = {
   /** each waiting line's exact matches among posted payments (already computed by the engine) */
   matches: Map<string, Candidate[]>;
   history: History[];
+  /** answers from the on-device model for lines the rules could not place (already checked by ai-suggest) */
+  ai?: Map<string, { accountId: string; why: string }>;
 };
 
-export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccounts: NewAccountProposal[] } {
+export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccounts: NewAccountProposal[]; /** lines nothing recognised: the ones worth asking the model about */ unplaced: string[] } {
   const { lines, accounts, matches } = input;
   const usable = accounts.filter((a) => !a.archived && !a.control);
   const usedCodes = new Set(accounts.map((a) => a.code));
   const newAccounts = new Map<string, NewAccountProposal>();
+  const unplaced: string[] = [];
 
   // what was decided before, by merchant: account -> how many times
   const learned = new Map<string, Map<string, number>>();
@@ -115,7 +120,7 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
   };
 
   const proposals: Proposal[] = lines.map((l): Proposal => {
-    const base = { lineId: l.id, match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
+    const base = { source: 'rules' as 'rules' | 'apple', lineId: l.id, match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
     const own = (id: string) => id !== l.accountId;
 
     // 1. already in the books as a payment: one candidate only, so there is nothing to choose between
@@ -155,7 +160,13 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
       return { ...base, action: 'entry', newAccountKey: np.key, reason: `Looks like ${cat.label.toLowerCase()}, and there is no such account yet`, confidence: 'medium' };
     }
 
-    // 5. nothing recognised: an Uncategorized account, existing or new, for the direction of the money
+    // 5. nothing recognised: Apple's on-device model, if it was asked and gave an acceptable answer
+    const ai = input.ai?.get(l.id);
+    const aiAcct = ai && usable.find((a) => a.id === ai.accountId);
+    if (ai && aiAcct) return { ...base, source: 'apple', action: 'entry', accountId: aiAcct.id, reason: `Apple’s on-device model suggests ${aiAcct.code} ${aiAcct.name}${ai.why ? `: ${ai.why}` : ''}. Check it`, confidence: 'low' };
+    unplaced.push(l.id);
+
+    // 6. nothing recognised: an Uncategorized account, existing or new, for the direction of the money
     const income = l.amount > 0n;
     const label = income ? 'Uncategorized income' : 'Uncategorized expense';
     const have = usable.find((a) => typeOk(a, income ? 'income' : 'expense') && /uncategori[sz]ed|suspense/i.test(a.name));
@@ -164,5 +175,5 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
     return { ...base, action: 'entry', newAccountKey: np.key, reason: 'Nothing in the description says what this is; a new uncategorized account is proposed to hold it until you decide', confidence: 'low' };
   });
 
-  return { proposals, newAccounts: [...newAccounts.values()] };
+  return { proposals, newAccounts: [...newAccounts.values()], unplaced };
 }

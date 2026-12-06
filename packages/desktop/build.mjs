@@ -35,6 +35,8 @@ cpSync(join(root, 'packages', 'engine', 'src', 'pdf-worker.mjs'), join(stage, 'p
 // the text recognition helper for scanned statements (macOS only: it uses Apple's Vision framework)
 if (process.platform === 'darwin') {
   run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-ocr.swift'), '-o', join(stage, 'books-ocr')]);
+  // the account suggestion helper (Apple's on-device language model; needs macOS 26 or later at run time, else the plain rules are used)
+  run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-suggest.swift'), '-o', join(stage, 'books-suggest')]);
 } else console.log('Skipping the text recognition helper: it is built on a Mac only, so scanned statements are not readable in this build.');
 
 // 3. what the installed app is made of

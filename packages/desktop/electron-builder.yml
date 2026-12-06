@@ -25,6 +25,7 @@ asarUnpack:
   - "pdf-worker.mjs"
   - "node_modules/pdfjs-dist/**"
   - "books-ocr"
+  - "books-suggest"
 mac:
   category: public.app-category.finance
   target: [dmg, zip]

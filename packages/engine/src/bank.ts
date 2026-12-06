@@ -12,6 +12,7 @@ import { parseCsv } from './dataio.ts';
 import { extractPdfTable, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
 import { suggest, type Candidate } from './bank-suggest.ts';
+import { askModel, askModelLive, type AiOutcome } from './ai-suggest.ts';
 import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
@@ -461,8 +462,8 @@ export function createBank(ctx: BankCtx) {
   }
 
   // ================================================================= proposing and applying for many lines at once
-  /** What the engine would do with every waiting line. Reads only; the person looks at it, changes what they like, and sends back what to apply. */
-  function proposeEntries(input: unknown) {
+  /** Reads everything the proposals are made from. Reads only. */
+  function gatherForProposals(input: unknown) {
     requirePerm('bank.write');
     const q = ctx.validate(bankProposeInput, input ?? {});
     const st = ctx.getSettings();
@@ -481,12 +482,56 @@ export function createBank(ctx: BankCtx) {
     }
     const history = (db.prepare(`SELECT l.description, CAST(l.amount AS TEXT) AS amount, (SELECT jl.account_id FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id != l.account_id LIMIT 1) AS account_id
       FROM bank_lines l WHERE l.state = 'drafted' AND l.entry_id IS NOT NULL`).all() as Row[]).filter((h) => h.account_id).map((h) => ({ description: h.description as string, accountId: h.account_id as string, inbound: num(h.amount) > 0n }));
-    const out = suggest({ lines, accounts, matches, history });
-    const byId = new Map(lines.map((l) => [l.id, l]));
+    // the plain rules first; the lines they could not place are the ones worth putting to Apple's on-device model
+    const first = suggest({ lines, accounts, matches, history });
+    const unplaced = new Set(first.unplaced);
+    return { lines, accounts, matches, history, ask: lines.filter((l) => unplaced.has(l.id)) };
+  }
+  type Gathered = ReturnType<typeof gatherForProposals>;
+
+  /** The rules run again with whatever the model answered, and the result is shaped for the screen. */
+  function finishProposals(g: Gathered, ai: AiOutcome) {
+    const out = suggest({ lines: g.lines, accounts: g.accounts, matches: g.matches, history: g.history, ...(ai.picks.size ? { ai: ai.picks } : {}) });
+    const byId = new Map(g.lines.map((l) => [l.id, l]));
     return {
       newAccounts: out.newAccounts,
+      /** whether Apple's on-device model was available and how many lines it placed, so the screen can say so */
+      assist: { status: ai.status, placed: ai.picks.size },
       proposals: out.proposals.map((p) => { const l = byId.get(p.lineId)!; return { ...p, date: l.date, description: l.description, amount: show(l.amount) }; }),
     };
+  }
+
+  /** What the engine would do with every waiting line. Reads only; the person looks at it, changes what they like, and sends back what to apply. */
+  function proposeEntries(input: unknown) {
+    const g = gatherForProposals(input);
+    return finishProposals(g, askModel(g.ask, g.accounts));
+  }
+
+  // ---- the same, as a background job the screen can watch: how many lines have been looked at, which one is next
+  type Job = { id: string; total: number; done: number; current: string | null; result: ReturnType<typeof finishProposals> | null; failed: boolean; at: number };
+  const jobs = new Map<string, Job>();
+  const JOB_KEEP_MS = 10 * 60_000;
+
+  function startProposals(input: unknown) {
+    const g = gatherForProposals(input);
+    for (const [k, j] of jobs) if (Date.now() - j.at > JOB_KEEP_MS) jobs.delete(k);
+    const total = g.lines.length;
+    const alreadyDone = total - g.ask.length; // lines the rules placed need no waiting
+    const job: Job = { id: randomUUID(), total, done: alreadyDone, current: null, result: null, failed: false, at: Date.now() };
+    jobs.set(job.id, job);
+    askModelLive(g.ask, g.accounts, (done, _n, next) => { job.done = alreadyDone + done; job.current = next ? next.description : null; })
+      .then((ai) => { job.result = finishProposals(g, ai); job.done = total; job.current = null; })
+      .catch(() => { job.failed = true; });
+    return { jobId: job.id, total };
+  }
+
+  function proposalProgress(id: string) {
+    requirePerm('bank.write');
+    const j = jobs.get(id);
+    if (!j) throw refuse(404, 'not_found', 'That search is no longer running. Start it again.');
+    if (j.failed) { jobs.delete(id); throw refuse(500, 'internal', 'The search could not be completed. Try again.'); }
+    if (j.result) { jobs.delete(id); return { done: true as const, total: j.total, processed: j.total, current: null, result: j.result }; }
+    return { done: false as const, total: j.total, processed: j.done, current: j.current, result: null };
   }
 
   /** Creates the accounts the person agreed to, then a draft entry or a match for each chosen line. All of it or none of it; nothing is posted. */
@@ -596,7 +641,7 @@ export function createBank(ctx: BankCtx) {
   return {
     api: {
       readPdfTable, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
-      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,
     healthProblems,
