@@ -235,3 +235,86 @@ test('a bookkeeper can do bookkeeping but reaches none of the owner-only areas',
   assert.equal((await call('GET', '/api/accounts', { token })).status, 200);
   assert.equal((await call('POST', '/api/customers', { token, body: { name: 'A customer' } })).status < 300, true);
 });
+
+// ---------------------------------------------------------------- second phase: injection, hostile input, hosting
+test('hostile bodies and addresses on every route never crash the engine or leak a server error', async (t) => {
+  const { call } = await start(t);
+  const oid = (await call('GET', '/api/users')).json[0].id;
+  await call('POST', `/api/users/${oid}/password`, { body: { newPassword: 'purple tractor window 99' } });
+  await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } });
+  const token = (await call('POST', '/api/session/login', { body: { username: 'owner', password: 'purple tractor window 99' } })).json.token as string;
+  const bodies: unknown[] = [null, [], 'str', 5, {}, { name: "x'); DROP TABLE users;--" }, { __proto__: { admin: true }, constructor: { prototype: { x: 1 } } }, JSON.parse('{"__proto__":{"polluted":1}}'),
+    { amount: 1e308, quantity: -1, name: 'a'.repeat(100000) }, { lines: 'x', items: [[[[[]]]]], date: '2026-02-30', id: { $ne: 1 } }, { csv: '\0\0', name: '\u0000bad', email: ['a'] },
+    { lines: Array.from({ length: 3000 }, () => ({ description: 'x', quantity: '1', unitPrice: '1' })) }];
+  const bad: string[] = [];
+  const evil = ["x'%20OR%201=1--", '..%2f..%2fetc%2fpasswd', '%00', 'a'.repeat(300), '%E0%A4%A', ';DROP'];
+  const paths = allPaths();
+  for (const p of paths) for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    if (/\/session\/(logout)$|sign-out|sign-out-others|company\/(new|open|restore|delete)|auto-sign-in/.test(p)) continue;
+    for (const b of (method === 'GET' || method === 'DELETE' ? [undefined] : bodies)) {
+      const r = await call(method, p, { token, body: b }).catch((e) => ({ status: -1, json: String(e) }));
+      if (r.status >= 500 || r.status === -1) bad.push(`${method} ${p} ${JSON.stringify(b)?.slice(0, 40)} -> ${r.status} ${JSON.stringify((r as any).json)?.slice(0, 80)}`);
+    }
+    if (p.includes('/x')) for (const e of evil) {
+      const q = p.replace(/\/x(?=\/|$)/g, '/' + e);
+      for (const method2 of ['GET', 'POST', 'PUT', 'DELETE']) {
+        const r = await call(method2, q, { token, body: method2 === 'GET' || method2 === 'DELETE' ? undefined : {} }).catch((er) => ({ status: -1, json: String(er) }));
+        if (r.status >= 500 || r.status === -1) bad.push(`${method2} ${q} -> ${r.status} ${JSON.stringify((r as any).json)?.slice(0, 80)}`);
+      }
+    }
+  }
+  const users = (await call('GET', '/api/users', { token })).status;
+  assert.equal(users, 200, 'the engine is still up and the tables still there afterwards');
+  assert.deepEqual([...new Set(bad)].slice(0, 30), [], `${bad.length} server errors`);
+});
+
+function rawGet(port: number, path: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, unknown>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path, method: 'GET', headers, setHost: false }, (res) => {
+      let b = ''; res.on('data', (d) => (b += d)); res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: b }));
+    });
+    req.on('error', reject); req.end();
+  });
+}
+
+test('a name that merely starts like localhost cannot reach the engine (DNS rebinding)', async (t) => {
+  const { port } = await start(t);
+  const bad: string[] = [];
+  for (const host of ['evil.example.com', 'localhost.evil.com', 'localhost@evil.com', '127.0.0.1.evil.com', 'localhostx', '127.0.0.12', '[::2]', '', 'localhost:99999x', 'localhost evil']) {
+    const r = await rawGet(port, '/api/session', { host });
+    if (r.status !== 403) bad.push(`${JSON.stringify(host)} -> ${r.status}`);
+  }
+  assert.deepEqual(bad, []);
+  for (const host of ['localhost', `localhost:${port}`, `127.0.0.1:${port}`]) assert.equal((await rawGet(port, '/api/session', { host })).status, 200, host);
+});
+
+test('every answer says not to guess its type, and errors and downloads do too', async (t) => {
+  const { port, call } = await start(t);
+  const host = `127.0.0.1:${port}`;
+  for (const p of ['/api/session', '/api/nothing-here', '/api/export/csv/accounts', '/%2e%2e/%2e%2e/etc/passwd', '/api/accounts/%']) {
+    const r = await rawGet(port, p, { host });
+    assert.equal(r.headers['x-content-type-options'], 'nosniff', p);
+  }
+  void call;
+});
+
+test('the page server stays inside its folder whatever the address says', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'books-ui-'));
+  const data = mkdtempSync(join(tmpdir(), 'books-data-'));
+  const { writeFileSync, mkdirSync } = await import('node:fs');
+  mkdirSync(join(dir, 'ui'));
+  writeFileSync(join(dir, 'ui', 'index.html'), '<p>home</p>');
+  writeFileSync(join(dir, 'secret.txt'), 'outside the folder');
+  const ws = createWorkspace({ dataDir: data });
+  const server = createServer(createApp(ws, { uiDir: join(dir, 'ui') }));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); });
+  const port = (server.address() as AddressInfo).port;
+  const leaks: string[] = [];
+  for (const p of ['/../secret.txt', '/%2e%2e/secret.txt', '/..%2fsecret.txt', '/%2e%2e%2fsecret.txt', '/....//secret.txt', '/ui/../secret.txt', '/%252e%252e/secret.txt', '/..\\secret.txt', '/%5c..%5csecret.txt', '/index.html%00.txt', '//etc/passwd']) {
+    const r = await rawGet(port, p, { host: `127.0.0.1:${port}` });
+    if (r.body.includes('outside the folder') || r.body.includes('root:')) leaks.push(`${p} -> ${r.status}`);
+  }
+  assert.deepEqual(leaks, []);
+  assert.match((await rawGet(port, '/', { host: `127.0.0.1:${port}` })).body, /home/);
+});
