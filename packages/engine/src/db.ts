@@ -453,6 +453,42 @@ export function verifyFile(path: string, key?: string): string | null {
   }
 }
 
+/**
+ * Proves a file is one of this application's company files, before anything is opened or migrated from it: the right tables, a schema version
+ * this program knows, no broken references, and posted entries whose debits equal their credits. A database that is merely a healthy SQLite
+ * file (some other program's, or a damaged copy) is refused here instead of being turned into a company file. Returns null when fine, else why not.
+ */
+export function inspectCompanyFile(path: string, key?: string): string | null {
+  let raw: InstanceType<typeof Database> | null = null;
+  try {
+    raw = new Database(path, { readonly: true });
+    if (key) {
+      raw.pragma("cipher = 'sqlcipher'");
+      raw.pragma('legacy = 4');
+      raw.pragma(`key = '${sqlQuote(key)}'`);
+    }
+    const version = (raw.pragma('user_version') as { user_version: number }[])[0]!.user_version;
+    if (version < 1) return 'it is not a company file made by this program';
+    if (version > MIGRATIONS.length) return `it was made by a newer version of this program (file version ${version}, this program knows ${MIGRATIONS.length})`;
+    const have = new Set((raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+    const missing = ['company_settings', 'users', 'accounts', 'journal_entries', 'journal_lines', 'change_log'].filter((t) => !have.has(t));
+    if (missing.length) return `it is not a company file made by this program (missing ${missing.join(', ')})`;
+    if (!raw.prepare('SELECT 1 FROM company_settings WHERE id = 1').get()) return 'it has no company settings';
+    const broken = raw.pragma('foreign_key_check') as unknown[];
+    if (broken.length) return `${broken.length} record(s) point at something that does not exist`;
+    const unbalanced = raw.prepare(
+      `SELECT COUNT(*) AS n FROM journal_entries e WHERE e.status = 'posted' AND
+         (SELECT COALESCE(SUM(debit),0) FROM journal_lines WHERE entry_id = e.id) <> (SELECT COALESCE(SUM(credit),0) FROM journal_lines WHERE entry_id = e.id)`).get() as { n: number };
+    if (unbalanced.n) return `${unbalanced.n} posted entr${unbalanced.n === 1 ? 'y has' : 'ies have'} debits that do not equal credits`;
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : 'unreadable';
+  } finally {
+    try { raw?.close(); } catch { /* ignore */ }
+    for (const extra of [`${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
+  }
+}
+
 /** Existing company files are backed up automatically before any structure change. */
 function backupBeforeMigration(db: Db, path: string, fromVersion: number): string | null {
   if (path === ':memory:' || fromVersion === 0) return null;

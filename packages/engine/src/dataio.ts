@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 import { crc32, deflateRawSync } from 'node:zlib';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { formatDocNumber } from '../../shared/src/index.ts';
+import { formatDocNumber, passwordIssue } from '../../shared/src/index.ts';
+import { sealExport } from './seal.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'data.export' | 'entries.write' | 'sales.write' | 'accounts.write' | 'files.manage';
@@ -300,8 +301,14 @@ export function createDataIo(ctx: DataIoCtx) {
   }
 
   // ================================================================= full open export
-  function exportFull() {
+  function exportFull(input?: unknown) {
     requirePerm('files.manage');
+    const pw = input && typeof input === 'object' ? (input as { password?: unknown }).password : undefined;
+    if (pw !== undefined && pw !== null && pw !== '') {
+      const bad = typeof pw === 'string' ? passwordIssue(pw) : 'Password must be text';
+      if (bad) throw refuse(422, 'validation_failed', bad, [{ path: 'password', message: bad }]);
+    }
+    const password = typeof pw === 'string' && pw !== '' ? pw : null;
     const files: { name: string; data: Buffer }[] = [];
     const add = (name: string, data: string | Buffer) => files.push({ name, data: Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8') });
     const counts: Record<string, number> = {};
@@ -334,7 +341,8 @@ export function createDataIo(ctx: DataIoCtx) {
     };
     add('manifest.json', JSON.stringify(manifest, null, 2));
     const stamp = ctx.today();
-    return { filename: `books-export-${stamp}.zip`, bytes: zip(files) };
+    const zipped = zip(files);
+    return password ? { filename: `books-export-${stamp}.zip.obx`, bytes: sealExport(zipped, password), sealed: true } : { filename: `books-export-${stamp}.zip`, bytes: zipped, sealed: false };
   }
 
   // ================================================================= import

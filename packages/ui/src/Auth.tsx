@@ -28,7 +28,7 @@ function Problem({ error, issues }: { error: string | null; issues?: Issue[] }) 
 
 // ---------------------------------------------------------------- Login
 
-export function Login({ companyName, autoUserName, onDone, onContinueAuto, onChangeCompany }: { companyName: string; autoUserName?: string; onDone: () => void; onContinueAuto: () => void; onChangeCompany: () => void }) {
+export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { companyName: string; autoUserName?: string; onDone: () => void; onContinueAuto: () => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -45,19 +45,18 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto, onCha
     finally { setBusy(false); }
   };
   return (
-    <main style={{ margin: '12vh auto 0', maxWidth: 380 }}>
-      <h1>Sign in</h1>
+    <main style={{ minHeight: '100vh', boxSizing: 'border-box', padding: '0 14px', margin: '0 auto', maxWidth: 380, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+      <h1 className="sronly">Sign in</h1>
       <p className="sub">{companyName}</p>
       <form className="card" onSubmit={submit}>
         <Problem error={error} />
         <label className="f" htmlFor="u">Username</label>
         <input placeholder="Username" id="u" autoFocus autoComplete="username" style={{ width: '100%', marginBottom: 12 }} value={username} onChange={(e) => setUsername(e.target.value)} />
         <label className="f" htmlFor="p">Password</label>
-        <input placeholder="12 or more characters" id="p" type="password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input placeholder="Password" id="p" type="password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
         <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
       </form>
       {autoUserName && <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onContinueAuto}>Continue as {autoUserName} (automatic sign-in)</button>}
-      <button className="btn" onClick={onChangeCompany}>Open a different company</button>
     </main>
   );
 }

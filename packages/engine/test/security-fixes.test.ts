@@ -73,8 +73,13 @@ test('S2: once someone is signed in, only a person who may manage files can list
   assert.ok(asOwner.folder && asOwner.sizeBytes);
   assert.deepEqual(Object.keys(asViewer).sort(), ['encrypted', 'name', 'open']);
   assert.deepEqual(Object.keys(nobody).sort(), ['encrypted', 'name', 'open']);
-  // at the sign-in screen the file chooser still works (that is how a person changes company)
-  assert.equal((await call('GET', '/api/company/files')).status, 200);
+  // V02: at the sign-in screen nothing about the files can be listed, opened or created; the open company cannot be swapped by someone who has not signed in
+  for (const [method, path, body] of [['GET', '/api/company/files', undefined], ['POST', '/api/company/new', { name: 'Planted' }], ['POST', '/api/company/open', { file: 'fix-co.books' }]] as const) {
+    const r = await call(method, path, { body });
+    assert.equal(r.status, 401, `${method} ${path} without signing in`);
+    assert.equal(r.json.error.code, 'login_required');
+  }
+  assert.equal((await call('GET', '/api/company/files', { token: ownerToken })).json.some((f: any) => f.current), true, 'and the company is still the one that was open');
 });
 
 test('S2: a signed-out engine lets a person choose a file, and automatic sign-in cannot be given to one of several users', async (t) => {

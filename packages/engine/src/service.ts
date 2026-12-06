@@ -32,6 +32,7 @@ import {
 
 export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
+import type { CheckpointStore } from './checkpoints.ts';
 
 /** Run a shared schema. This is the engine's own, independent re-validation of every input. */
 function validate<T>(schema: ZodType<T>, input: unknown): T {
@@ -102,19 +103,25 @@ function verifyPassword(pw: string, stored: string): boolean {
   const h = scryptSync(pw, Buffer.from(salt, 'hex'), hash.length / 2, { N: Number(n), r: Number(r), p: Number(p) });
   return timingSafeEqual(h, Buffer.from(hash, 'hex'));
 }
+const ANCHOR_EVERY = 20; // audit records between checkpoints
 let dummyHash: string | null = null; // used so a missing user takes as long to reject as a wrong password
 
 export function createService(
   db: Db,
-  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit } = {},
+  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore } = {},
 ) {
   const deviceId = opts.deviceId ?? 'device-local';
   const now = () => (opts.clock ? opts.clock() : new Date()).toISOString();
   const today = opts.today ?? (() => now().slice(0, 10));
 
-  // Who is acting. The server sets this around each request. Direct callers (tests) act as the seeded owner.
+  // Who is acting. The server sets this around each request. With `strictActor` (every real company file) nothing runs without one: work that
+  // outlives its request has to carry its user with it. Direct callers (tests) leave it off and act as the seeded owner.
   let actorId: string | null = null;
-  const actor = () => actorId ?? SEED_OWNER_ID;
+  const actor = () => {
+    if (actorId) return actorId;
+    if (opts.strictActor) throw new ApiError(401, 'login_required', 'This action has no signed-in user.');
+    return SEED_OWNER_ID;
+  };
   function as<T>(userId: string, fn: () => T): T {
     const prev = actorId;
     actorId = userId;
@@ -136,6 +143,7 @@ export function createService(
       const r = fn();
       txDepth--;
       db.exec(txDepth === 0 ? 'COMMIT' : `RELEASE ${name}`);
+      if (txDepth === 0 && opts.checkpoints && writesSinceAnchor >= ANCHOR_EVERY) { try { anchorAudit(); } catch { /* the books are saved; the next time will do */ } }
       return r;
     } catch (e) {
       txDepth--;
@@ -150,6 +158,7 @@ export function createService(
   function log(table: string, recordId: string, action: string, detail: unknown, asUser?: string) {
     const row = { at: now(), user_id: asUser ?? actor(), device_id: deviceId, table_name: table, record_id: recordId, action, detail: JSON.stringify(detail) };
     const prev = (db.prepare('SELECT hash FROM change_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get() as Row | undefined)?.hash ?? '';
+    writesSinceAnchor++;
     db.prepare('INSERT INTO change_log(at, user_id, device_id, table_name, record_id, action, detail, hash) VALUES (?,?,?,?,?,?,?,?)')
       .run(row.at, row.user_id, row.device_id, row.table_name, row.record_id, row.action, row.detail, auditHash(prev, row));
   }
@@ -165,6 +174,42 @@ export function createService(
       prev = r.hash; n++;
     }
     return { problem: null, rows: n, head: prev };
+  }
+  /** The fingerprint of the nth chained record (1 is the first), or null when the chain is shorter. */
+  const chainHashAt = (n: number): string | null =>
+    (db.prepare('SELECT hash FROM change_log WHERE hash IS NOT NULL ORDER BY id LIMIT 1 OFFSET ?').get(n - 1) as Row | undefined)?.hash as string | null ?? null;
+  /**
+   * Compares the chain with the checkpoints kept outside the file: every one must still be exactly where it was written down.
+   * Returns what is wrong, or null (also when this setup keeps no checkpoints).
+   */
+  function checkAnchors(): { problem: string | null; count: number } {
+    const store = opts.checkpoints;
+    if (!store) return { problem: null, count: 0 };
+    const list = store.load();
+    const forged = list.find((c) => !c.genuine);
+    if (forged) return { problem: `a checkpoint kept outside the company file (after ${forged.rows} records) was changed`, count: list.length };
+    for (const c of list) {
+      const have = chainHashAt(c.rows);
+      if (have === null) return { problem: `the audit trail was cut short: ${c.rows} records were written down on ${c.at.slice(0, 10)} but the file has fewer`, count: list.length };
+      if (have !== c.head) return { problem: `the audit trail was rewritten: record ${c.rows} is not the one written down on ${c.at.slice(0, 10)}`, count: list.length };
+    }
+    return { problem: null, count: list.length };
+  }
+  /** Writes down where the chain stands now, but only when the newest checkpoint still holds (a damaged trail is never blessed). */
+  let writesSinceAnchor = 0;
+  function anchorAudit(whole = false): void {
+    const store = opts.checkpoints;
+    if (!store) return;
+    if (whole && auditChain().problem) return; // opening a file: the whole trail must be sound before it is written down
+    const list = store.load();
+    const last = list[list.length - 1];
+    if (last && (!last.genuine || chainHashAt(last.rows) !== last.head)) return;
+    const row = db.prepare('SELECT COUNT(*) AS n FROM change_log WHERE hash IS NOT NULL').get() as Row;
+    const rows = Number(row.n);
+    if (rows === 0 || (last && last.rows === rows)) return;
+    const head = chainHashAt(rows);
+    if (head) store.save(rows, head, now());
+    writesSinceAnchor = 0;
   }
 
   // ---------- setup / seed ----------
@@ -1140,7 +1185,7 @@ export function createService(
 
   // Dropping a vendor's bill: read it, find or make the vendor, make a draft bill, attach the file. It uses the same functions a person's click does.
   const billScan = createBillScan({
-    db, tx, requirePerm: () => requirePerm('sales.write'), getSettings: () => getSettings() as any, today,
+    db, tx, requirePerm: () => requirePerm('sales.write'), getSettings: () => getSettings() as any, today, actor, as,
     ops: () => ({
       createVendor: (i) => payables.api.createVendor(i) as { id: string; name: string },
       createBillDraft: (i) => payables.api.createBillDraft(i) as unknown as { id: string; label: string },
@@ -1538,6 +1583,10 @@ export function createService(
     add('audit_chain', 'The audit trail is unbroken: no record was removed, changed or slipped in', chain.problem === null,
       chain.problem ?? `${chain.rows} chained record${chain.rows === 1 ? '' : 's'}${chain.rows ? `, ending ${chain.head.slice(0, 12)}` : ''}`);
 
+    const anchors = checkAnchors();
+    add('audit_anchor', 'The audit trail still matches the checkpoints kept outside the company file', anchors.problem === null,
+      anchors.problem ?? (anchors.count ? `${anchors.count} checkpoint${anchors.count === 1 ? '' : 's'} agree` : 'No outside checkpoints are kept here'));
+
     const bankProblems = bank.healthProblems();
     add('bank_totals', 'Every imported bank statement adds up: opening balance plus its lines equals the closing balance', bankProblems.totals.length === 0,
       bankProblems.totals.length ? bankProblems.totals.slice(0, 3).join('; ') : 'Statements add up');
@@ -1593,17 +1642,15 @@ export function createService(
     return { ok: checks.every((c) => c.ok), checks };
   }
 
-  seedIfEmpty();
-  ensureRetainedEarnings();
-  ensureSalesAccounts();
-  ensurePayablesAccounts();
+  // Setting a file up (a new file's first owner and starter accounts, and the special accounts every file needs) is the engine's own work, recorded under the seeded owner.
+  as(SEED_OWNER_ID, () => { seedIfEmpty(); ensureRetainedEarnings(); ensureSalesAccounts(); ensurePayablesAccounts(); });
 
   return {
     getSettings, updateSettings, listAccounts, createAccount, updateAccount, setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, auditChain, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

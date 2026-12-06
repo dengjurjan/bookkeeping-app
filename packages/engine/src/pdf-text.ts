@@ -9,6 +9,7 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import type { BankMapping } from '../../shared/src/index.ts';
 import { extractOcrItems } from './ocr.ts';
+import { inSlot } from './helpers.ts';
 
 /** A piece of text and where it sits (PDF points, origin bottom-left). `word` marks recognition output, where every item is one whole word. */
 export type PdfItem = { s: string; x: number; y: number; w: number; h: number; word?: boolean };
@@ -41,13 +42,41 @@ export function extractPdfItems(bytes: Buffer): PdfItem[][] {
   port1.close();
   if (waited === 'timed-out' && !msg) throw new PdfProblem('unreadable', 'Reading this PDF took too long and was stopped. It may be damaged or unusually complex.');
   if (!msg) throw new PdfProblem('unreadable', failed ? 'This PDF could not be read. It may be damaged.' : 'This PDF could not be read. It may be damaged.');
-  const o = msg;
+  return pagesFrom(msg);
+}
+
+/** What the worker said, as pages, or the plain-worded reason the file is refused. */
+function pagesFrom(o: { pages?: PdfItem[][]; error?: string }): PdfItem[][] {
   if (o.error === 'encrypted') throw new PdfProblem('encrypted', 'This PDF is password protected. Save an unprotected copy from your bank and import that.');
   if (o.error === 'too_many_pages') throw new PdfProblem('too_big', 'This PDF has more than 60 pages. Download a shorter period.');
   if (o.error === 'too_much_text') throw new PdfProblem('too_big', 'This PDF has too much text to read safely. Download a shorter period.');
   if (o.error || !o.pages) throw new PdfProblem('unreadable', 'This PDF could not be read. It may be damaged.');
   if (!o.pages.some((p) => p.length > 0)) throw new PdfProblem('no_text', 'This PDF has no text in it, which usually means it is a scan or a photo. Download the statement as a PDF or CSV from your bank’s website instead.');
   return o.pages;
+}
+
+/**
+ * The same reading, without holding the engine still: the worker is awaited instead of waited for, so other requests keep being answered
+ * meanwhile. Same time limit, same memory limit, and it takes one of the few reading slots (see helpers.ts).
+ */
+export function extractPdfItemsAsync(bytes: Buffer): Promise<PdfItem[][]> {
+  if (bytes.subarray(0, 1024).indexOf('%PDF-') < 0) return Promise.reject(new PdfProblem('not_pdf', 'This is not a PDF file.'));
+  return inSlot(() => new Promise<PdfItem[][]>((resolve, reject) => {
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    const { port1, port2 } = new MessageChannel();
+    const copy = new Uint8Array(bytes);
+    const worker = new Worker(WORKER, {
+      workerData: { bytes: copy, signal, port: port2 }, transferList: [port2, copy.buffer],
+      resourceLimits: { maxOldGenerationSizeMb: 768, maxYoungGenerationSizeMb: 64 }, env: {}, stdout: false, stderr: false,
+    });
+    let settled = false;
+    const done = (f: () => void) => { if (settled) return; settled = true; clearTimeout(timer); void worker.terminate(); port1.close(); f(); };
+    const damaged = () => new PdfProblem('unreadable', 'This PDF could not be read. It may be damaged.');
+    const timer = setTimeout(() => done(() => reject(new PdfProblem('unreadable', 'Reading this PDF took too long and was stopped. It may be damaged or unusually complex.'))), TIME_LIMIT_MS);
+    port1.on('message', (m: { pages?: PdfItem[][]; error?: string }) => done(() => { try { resolve(pagesFrom(m)); } catch (e) { reject(e); } }));
+    worker.on('error', () => done(() => reject(damaged())));
+    worker.on('exit', () => setTimeout(() => done(() => reject(damaged())), 50)); // a message already on its way is delivered first
+  }));
 }
 
 // ---------------------------------------------------------------- layout (pure)

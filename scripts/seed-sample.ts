@@ -21,7 +21,9 @@ mkdirSync(dir, { recursive: true });
 
 const ws = createWorkspace({ dataDir: dir });
 ws.create({ name: NAME });
-const svc = ws.service!;
+const engine = ws.service!;
+// Every call is made as the file's owner, which is who sets up a company.
+const svc = new Proxy(engine, { get: (t, k) => { const v = (t as any)[k]; return typeof v === 'function' && k !== 'as' ? (...args: unknown[]) => t.as('user-owner', () => v(...args)) : v; } });
 const acct = (c: string) => svc.listAccounts().find((a) => a.code === c)!.id;
 
 let seed = 20260101;

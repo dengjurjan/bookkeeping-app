@@ -3,12 +3,13 @@
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
 import { Field } from './Field.tsx';
+import { passwordIssue } from '@shared';
 import { Combobox } from './Combobox.tsx';
 import { DateInput, fd, fdText } from './dates.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, downloadFile, fetchFile,
+  api, downloadFile, downloadFilePost, fetchFile,
   type Account, type AttachmentInfo, type Customer, type ImportInfo, type ImportResult, type Issue, type RecurringRun, type RecurringTemplate, type RunResult, type Vendor,
 } from './api.ts';
 import { toast } from './Toast.tsx';
@@ -311,6 +312,8 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
   const [previewedText, setPreviewedText] = useState('');
   const [done, setDone] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exportPw, setExportPw] = useState('');
+  const exportWeak = exportPw ? passwordIssue(exportPw) : null;
   const def = info.data?.[kind];
   const qs = new URLSearchParams(Object.entries({ from: range.from, to: range.to, asOf: range.to, basis: range.basis === 'cash' ? 'cash' : '' }).filter(([, v]) => v)).toString();
   const dl = (path: string, file: string) => downloadFile(path, file).catch((e) => fail(e, setError));
@@ -349,7 +352,12 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
       <div className="card">
         <b>Full export (leave with everything)</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>One ZIP with every record as CSV, the complete audit trail, every attached file as it was stored, a README and a manifest that fingerprints each file. Readable without this program. Owners only.</p>
-        <button className="btn primary" disabled={!can('files.manage')} title={can('files.manage') ? '' : 'Only an owner can do this'} onClick={() => dl('/api/export/full', 'books-export.zip')}>Download the full export</button>
+        <div className="row" style={{ alignItems: 'flex-end' }}>
+          <div style={{ minWidth: 260 }}><label className="f">Password (optional)</label>
+            <Field bare error={exportWeak ?? undefined}><input type="password" autoComplete="new-password" placeholder="Leave empty for an unprotected ZIP" value={exportPw} onChange={(e) => setExportPw(e.target.value)} /></Field></div>
+          <button className="btn primary" disabled={!can('files.manage') || !!exportWeak} title={can('files.manage') ? '' : 'Only an owner can do this'} onClick={() => (exportPw ? downloadFilePost('/api/export/full', { password: exportPw }, 'books-export.zip.obx') : downloadFile('/api/export/full', 'books-export.zip')).then(() => setExportPw('')).catch((e) => fail(e, setError))}>{exportPw ? 'Download protected export' : 'Download the full export'}</button>
+        </div>
+        <p className="muted" style={{ margin: '8px 0 0' }}>{exportPw ? 'The file is sealed with this password and can only be opened with it. Keep the password safe: it cannot be recovered.' : 'Without a password the ZIP holds all your records in plain text. Keep it somewhere safe.'}</p>
       </div>
       <div className="card">
         <b>Import from CSV</b>

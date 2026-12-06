@@ -19,6 +19,7 @@ import { createWorkspace, type Workspace } from './workspace.ts';
 import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
 import type { VoidKind } from './sales.ts';
 import { sameOrigin } from './origin.ts';
+import { engineSecret } from './secret.ts';
 
 const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
@@ -216,7 +217,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'POST' && (m = at(`/api/recurring/${ID}/run`))) return service.runRecurring(m[1]);
     if (method === 'GET' && (m = at(`/api/recurring/${ID}/runs`))) return service.listRecurringRuns(m[1]);
     if (method === 'GET' && path === '/api/export') return service.exportNames();
-    if (method === 'GET' && path === '/api/export/full') { const z = service.exportFull(); return { binary: z.bytes, filename: z.filename, contentType: 'application/zip' } satisfies Binary; }
+    if ((method === 'GET' || method === 'POST') && path === '/api/export/full') { const z = service.exportFull(method === 'POST' ? body : undefined); return { binary: z.bytes, filename: z.filename, contentType: z.sealed ? 'application/octet-stream' : 'application/zip' } satisfies Binary; }
     if (method === 'GET' && (m = at(`/api/export/csv/([a-z_]{1,40})`))) { const c = service.exportCsv(m[1], Object.fromEntries(query)); return { binary: Buffer.from(c.csv, 'utf8'), filename: c.filename, contentType: 'text/csv; charset=utf-8' } satisfies Binary; }
     if (method === 'GET' && path === '/api/import') return service.importInfo();
     if (method === 'POST' && (m = at(`/api/import/([a-z_]{1,40})/(preview|run)`))) {
@@ -395,8 +396,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
   /**
    * The company file routes (File, Open). They work before anyone is signed in, because choosing the file comes first. Once somebody is
    * signed in (by token, or automatically) only a person who may manage files can list, open or create company files: a viewer cannot
-   * log everyone out by creating a company. Before sign-in (no company open, or the sign-in screen of one that needs a login) opening
-   * another file is allowed, and that file asks for its own sign-in.
+   * log everyone out by creating a company. While a company is open, nobody who has not signed in to it can use these routes at all.
+   * Only when no company is open (first start, or a file that still waits for its password) can anyone choose a file.
    */
   function companyRoute(req: IncomingMessage, method: string, path: string, body: unknown): unknown | undefined {
     const isInfo = method === 'GET' && path === '/api/company';
@@ -416,6 +417,9 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     } else if (isInfo) {
       const i = workspace.info();
       return i.open ? { open: true as const, name: i.name, encrypted: i.encrypted } : { open: false as const };
+    } else if (service) {
+      // A company is open and nobody is signed in to it: listing, opening or creating files would let anyone who can reach the engine swap or close it.
+      throw new ApiError(401, 'login_required', 'Sign in before changing company files.');
     }
     if (isFiles) return workspace.listFiles();
     return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
@@ -547,7 +551,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const port = Number(arg('--port') ?? process.env.PORT ?? 4000);
   // The developer log keeps (redacted) request and response bodies in memory, so it is off unless asked for: BOOKS_DEV_LOG=1 (the `engine` script sets it).
-  limitRequests(createServer(createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1' }))).listen(port, '127.0.0.1', () => {
+  // Every request needs the secret (see secret.ts); the development proxy reads it from .engine-secret-<port> at the project root.
+  const secret = engineSecret(resolve(here, `../../../.engine-secret-${port}`)); // one file per port: several engines can run side by side
+  limitRequests(createServer(createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on http://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
 }

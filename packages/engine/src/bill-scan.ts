@@ -5,15 +5,16 @@
 // Nothing the model or the recognition says is trusted. A value is used only if it can be found in the bill's own text, every amount is
 // checked, the lines must add up to the total (or the difference is shown as its own line, with a warning), and the vendor, draft and
 // attachment are made together or not at all. The person reviews the draft before anything is posted.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { extractPdfItems, PdfProblem, type PdfItem } from './pdf-text.ts';
-import { extractOcrItems } from './ocr.ts';
+import { extractPdfItems, extractPdfItemsAsync, PdfProblem, type PdfItem } from './pdf-text.ts';
+import { extractOcrItems, extractOcrItemsAsync } from './ocr.ts';
+import { helperReady, inSlot, runHelper } from './helpers.ts';
 import { askModelLive } from './ai-suggest.ts';
 import type { AcctRef } from './bank-suggest.ts';
 import { parseAmount, toCanonical } from '../../shared/src/index.ts';
@@ -75,6 +76,18 @@ export function readFileText(bytes: Buffer, kind: FileKind): Read {
     if (text.replace(/\s/g, '').length >= 40) return { text, how: 'text' };
   }
   const pages = extractOcrItems(bytes);
+  return { text: layoutText(pages), how: 'recognition' };
+}
+
+/** The same, without holding the engine still while the file is read (the worker and the helper are awaited, in the few reading slots). */
+export async function readFileTextAsync(bytes: Buffer, kind: FileKind): Promise<Read> {
+  if (kind === 'pdf') {
+    let pages: PdfItem[][] = [];
+    try { pages = await extractPdfItemsAsync(bytes); } catch (e) { if (!(e instanceof PdfProblem) || e.code === 'encrypted') throw e; }
+    const text = layoutText(pages);
+    if (text.replace(/\s/g, '').length >= 40) return { text, how: 'text' };
+  }
+  const pages = await extractOcrItemsAsync(bytes);
   return { text: layoutText(pages), how: 'recognition' };
 }
 
@@ -233,24 +246,14 @@ export function askAboutBill(text: string): Promise<ModelBill | null> { return a
 export type ModelStatement = { kind?: string; institution?: string; last4?: string };
 export function askAboutStatement(text: string): Promise<ModelStatement | null> { return askModel<ModelStatement>({ task: 'statement', text }); }
 
-function askModel<T>(request: { task?: string; text: string }): Promise<T | null> {
-  if (process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return Promise.resolve(null);
+async function askModel<T>(request: { task?: string; text: string }): Promise<T | null> {
+  if (process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return null;
   const bin = helperPath();
-  if (!bin || spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), stdio: 'ignore' }).status !== 0) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    let out = '';
-    const child = spawn(bin, [], { shell: false, env: env(), stdio: ['pipe', 'pipe', 'ignore'] });
-    const timer = setTimeout(() => child.kill('SIGKILL'), MODEL_TIME_MS);
-    child.stdout.on('data', (d: Buffer) => { if (out.length < 200_000) out += d.toString('utf8'); });
-    const end = () => {
-      clearTimeout(timer);
-      const s = out.indexOf('{'), e = out.lastIndexOf('}');
-      try { resolve(s >= 0 && e > s ? (JSON.parse(out.slice(s, e + 1)) as T) : null); } catch { resolve(null); }
-    };
-    child.on('error', end); child.on('close', end);
-    child.stdin.on('error', () => { /* it ended early; what it said still counts */ });
-    child.stdin.end(JSON.stringify(request));
-  });
+  if (!bin || !(await helperReady(bin, env()))) return null;
+  const r = await inSlot(() => runHelper(bin, [], { input: JSON.stringify(request), timeoutMs: MODEL_TIME_MS, maxBuffer: 200_000, env: env() }));
+  const out = r.stdout.toString('utf8');
+  const s = out.indexOf('{'), e = out.lastIndexOf('}');
+  try { return s >= 0 && e > s ? (JSON.parse(out.slice(s, e + 1)) as T) : null; } catch { return null; }
 }
 
 // ------------------------------------------------------------------ the whole drop
@@ -275,6 +278,9 @@ export type BillScanCtx = {
   requirePerm: (p: 'sales.write') => void;
   getSettings: () => Row;
   today: () => string;
+  /** Who is acting now, and a way to act as someone else for a while: a job that outlives its request commits as the person who started it. */
+  actor: () => string;
+  as: <T>(userId: string, fn: () => T) => T;
   ops: () => {
     createVendor: (i: unknown) => { id: string; name: string };
     createBillDraft: (i: unknown) => { id: string; label: string };
@@ -286,11 +292,12 @@ export type BillScanCtx = {
 
 export function createBillScan(ctx: BillScanCtx) {
   const { db, tx, requirePerm } = ctx;
-  const jobs = new Map<string, { stage: string; result: DropResult | null; at: number }>();
+  const jobs = new Map<string, { stage: string; result: DropResult | null; at: number; user: string }>();
   const KEEP_MS = 10 * 60_000;
+  const MAX_JOBS = 20; // bills being read at once; the reading itself takes a few slots at a time (helpers.ts)
   const fail = (filename: string, message: string): DropResult => ({ filename, status: 'failed', billId: null, billLabel: null, vendorName: null, vendorCreated: false, accountCreated: false, total: null, warnings: [], message });
 
-  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void): Promise<DropResult> {
+  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void, starter: string): Promise<DropResult> {
     const kind = fileKind(bytes);
     if (!kind) return fail(filename, 'This is not a PDF, PNG or JPEG file.');
     const sha = createHash('sha256').update(bytes).digest('hex');
@@ -299,8 +306,8 @@ export function createBillScan(ctx: BillScanCtx) {
 
     set('Reading the file');
     let read: Read;
-    try { read = readFileText(bytes, kind); } catch (e) {
-      if (e instanceof PdfProblem) return fail(filename, e.message);
+    try { read = await readFileTextAsync(bytes, kind); } catch (e) {
+      if (e instanceof PdfProblem || e instanceof ApiError) return fail(filename, e.message);
       return fail(filename, 'The file could not be read.');
     }
     if (read.text.replace(/\s/g, '').length < 20) return fail(filename, 'No text could be found in this file. It may be blank, too faint, or not a bill.');
@@ -345,7 +352,9 @@ export function createBillScan(ctx: BillScanCtx) {
       for (const [id, p] of out.picks) picks.set(id, p.accountId);
     }
 
-    return tx(() => {
+    // The reading above took time and ran after the request ended: the draft is made as the person who dropped the file, and only if they
+    // may still do it (a role changed or an account switched off in the meantime stops it here).
+    return ctx.as(starter, () => { requirePerm('sales.write'); return tx(() => {
       let vendor = existing;
       let created = false;
       if (!vendor) {
@@ -381,7 +390,7 @@ export function createBillScan(ctx: BillScanCtx) {
       if (usual) warnings.push(`Lines were charged to the account ${vendor.name}’s bills were charged to before. Check them.`);
       else if (picks.size) warnings.push('Apple’s on-device model chose the accounts. Check them.');
       return { filename, status: 'created' as const, billId: bill.id, billLabel: bill.label, vendorName: vendor.name, vendorCreated: created, accountCreated: fallback !== '' && accountCreated, total: toCanonical(facts.total!), warnings, message: null };
-    });
+    }); });
   }
   const nextExpenseCode = (used: string[]) => { for (let n = 6000; n <= 6989; n += 10) if (!used.includes(String(n))) return String(n); return `6990.${used.length}`; };
 
@@ -395,11 +404,13 @@ export function createBillScan(ctx: BillScanCtx) {
     const bytes = Buffer.from(o.fileBase64, 'base64');
     if (bytes.length === 0 || bytes.length > MAX_BYTES) throw new ApiError(422, 'file_too_large', 'A bill file must be between 1 byte and 10 MB.');
     for (const [k, j] of jobs) if (Date.now() - j.at > KEEP_MS) jobs.delete(k);
+    if ([...jobs.values()].filter((j) => !j.result).length >= MAX_JOBS) throw new ApiError(429, 'busy', 'Too many bills are being read at once. Wait for some to finish, then drop the rest.');
     const id = randomUUID();
-    const job = { stage: 'Starting', result: null as DropResult | null, at: Date.now() };
+    const starter = ctx.actor();
+    const job = { stage: 'Starting', result: null as DropResult | null, at: Date.now(), user: starter };
     jobs.set(id, job);
     const filename = o.filename.replace(/[\\/]/g, '_').trim();
-    handle(filename, bytes, (s) => { job.stage = s; })
+    handle(filename, bytes, (s) => { job.stage = s; }, starter)
       .then((r) => { job.result = r; }).catch((e) => { job.result = fail(filename, e instanceof ApiError ? e.message : 'The bill could not be read.'); });
     return { jobId: id };
   }
@@ -407,7 +418,7 @@ export function createBillScan(ctx: BillScanCtx) {
   function progress(id: string): DropProgress {
     requirePerm('sales.write');
     const j = jobs.get(id);
-    if (!j) throw new ApiError(404, 'not_found', 'That bill is no longer being read. Drop it again.');
+    if (!j || j.user !== ctx.actor()) throw new ApiError(404, 'not_found', 'That bill is no longer being read. Drop it again.'); // a job belongs to whoever dropped the file
     if (j.result) { jobs.delete(id); return { stage: 'Done', done: true, result: j.result }; }
     return { stage: j.stage, done: false, result: null };
   }

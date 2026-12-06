@@ -259,7 +259,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
                 <tr><td colSpan={4}>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
                     <div><label className="f">Name for the restored company</label><input placeholder="Name for the restored company" style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
-                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><input placeholder="12 or more characters" type="password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
+                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><input placeholder="Password" type="password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
                     <button className="btn primary" onClick={async () => {
                       setError(null);
                       try {

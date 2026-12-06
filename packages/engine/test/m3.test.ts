@@ -375,7 +375,7 @@ test('data stays in its own company file', (t) => {
   const ws = createWorkspace({ dataDir: tmp(t) });
   ws.create({ name: 'One' });
   const one = ws.service!;
-  one.postEntry(one.createDraft(draft(one, (c) => one.listAccounts().find((a) => a.code === c)!.id)).id);
+  one.as('user-owner', () => one.postEntry(one.createDraft(draft(one, (c) => one.listAccounts().find((a) => a.code === c)!.id)).id));
   ws.create({ name: 'Two' });
   assert.equal(ws.service!.listEntries().length, 0);
   ws.open({ file: 'one.books' });
@@ -389,12 +389,12 @@ test('backup is verified, and restore makes a new company without touching the o
   ws.create({ name: 'Main Co' });
   let svc = ws.service!;
   const acct = (c: string) => svc.listAccounts().find((a) => a.code === c)!.id;
-  svc.postEntry(svc.createDraft(draft(svc, acct, '123.45')).id);
+  svc.as('user-owner', () => svc.postEntry(svc.createDraft(draft(svc, acct, '123.45')).id));
   const b = ws.backupNow();
   assert.equal(b.verified, true);
   assert.ok(ws.listBackups().some((x) => x.file === b.file));
   // the original keeps changing after the backup
-  svc.postEntry(svc.createDraft(draft(svc, acct, '5')).id);
+  svc.as('user-owner', () => svc.postEntry(svc.createDraft(draft(svc, acct, '5')).id));
   const r = ws.restore({ backup: b.file, name: 'Main Co restored' });
   assert.equal(r.healthy, true);
   assert.notEqual(r.file, 'main-co.books');
@@ -425,7 +425,7 @@ test('encryption: enable, reopen with the password, change it, remove it', (t) =
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Secret Co' });
   const svc = ws.service!;
-  svc.postEntry(svc.createDraft(draft(svc, (c) => svc.listAccounts().find((a) => a.code === c)!.id, '77')).id);
+  svc.as('user-owner', () => svc.postEntry(svc.createDraft(draft(svc, (c) => svc.listAccounts().find((a) => a.code === c)!.id, '77')).id));
   assert.equal(code(() => ws.setPassword({ newPassword: 'short' })), 'validation_failed');
   assert.equal(ws.setPassword({ newPassword: PW }).encrypted, true);
   assert.equal(ws.info().open && ws.info().encrypted, true);

@@ -5,7 +5,7 @@
 // the cent, or nothing is stored. It does not matter what read the file (a CSV mapping now, a PDF and a language model later): they all
 // end here, so a misread digit, a flipped sign or a lost row is refused with the exact difference, never saved.
 import { addModelHints, type StatementHints, readHints, rankAccounts, suggestedAccountName } from './bank-detect.ts';
-import { askAboutStatement, readFileText } from './bill-scan.ts';
+import { askAboutStatement, readFileTextAsync } from './bill-scan.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
@@ -109,24 +109,28 @@ export function createBank(ctx: BankCtx) {
     requirePerm('bank.write');
     const v = (input ?? {}) as { filename?: unknown; csv?: unknown; pdfBase64?: unknown };
     const filename = typeof v.filename === 'string' ? v.filename.slice(0, 200) : '';
-    let text = '';
+    // The file is read without holding the engine still (see helpers.ts); everything after that only looks things up, so nothing needs the signed-in person again.
+    const finish = (text: string) => {
+      const rules = readHints(text, filename);
+      const st = ctx.getSettings();
+      const control = new Set([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId]);
+      const accounts = (db.prepare("SELECT id, code, name, type, cash_flow FROM accounts WHERE archived = 0 AND type IN ('asset', 'liability') ORDER BY code").all() as Row[])
+        .filter((a) => !control.has(a.id)).map((a) => ({ id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, cashFlow: (a.cash_flow ?? null) as string | null }));
+      const answer = (hints: StatementHints) => ({ ...hints, candidates: rankAccounts(hints, accounts), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' });
+      // the rules missed the bank or the digits: ask the on-device model, and keep only what the statement's own words confirm
+      if (!text || (rules.institution && rules.last4)) return Promise.resolve(answer(rules));
+      return askAboutStatement(text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));
+    };
     if (typeof v.pdfBase64 === 'string') {
       const bytes = decodePdf(v.pdfBase64);
-      try { text = readFileText(bytes, 'pdf').text; } catch (e) {
+      return readFileTextAsync(bytes, 'pdf').then((r) => finish(r.text), (e) => {
         if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
-        text = ''; // no text layer and no recognition on this computer: the file name alone is used
-      }
-    } else if (typeof v.csv === 'string') text = v.csv.slice(0, 6000);
-    else throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'csv', message: 'Send the file as csv or pdfBase64' }]);
-    const rules = readHints(text, filename);
-    const st = ctx.getSettings();
-    const control = new Set([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId]);
-    const accounts = (db.prepare("SELECT id, code, name, type, cash_flow FROM accounts WHERE archived = 0 AND type IN ('asset', 'liability') ORDER BY code").all() as Row[])
-      .filter((a) => !control.has(a.id)).map((a) => ({ id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, cashFlow: (a.cash_flow ?? null) as string | null }));
-    const answer = (hints: StatementHints) => ({ ...hints, candidates: rankAccounts(hints, accounts), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' });
-    // the rules missed the bank or the digits: ask the on-device model, and keep only what the statement's own words confirm
-    if (!text || (rules.institution && rules.last4)) return Promise.resolve(answer(rules));
-    return askAboutStatement(text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));
+        if (e instanceof ApiError) throw e; // too busy right now
+        return finish(''); // no text layer and no recognition on this computer: the file name alone is used
+      });
+    }
+    if (typeof v.csv === 'string') return Promise.resolve(finish(v.csv.slice(0, 6000)));
+    throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'csv', message: 'Send the file as csv or pdfBase64' }]);
   }
 
   function analyze(raw: unknown): Analysis {

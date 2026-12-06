@@ -5,8 +5,9 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { extname, isAbsolute, join } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, type Db,
+  EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
+import { createCheckpointStore } from './checkpoints.ts';
 import { ApiError, createService, type Service } from './service.ts';
 import {
   companyFileName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
@@ -75,11 +76,27 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, ...(init as object) });
+    const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), ...(init as object) });
+    try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;
     cur = { file, path: filePath(file), db, service, key };
     try { previous?.db.close(); } catch { /* ignore */ }
     return info();
+  }
+
+  /** Wrong-password limits, shared by opening a file and restoring a backup: after a few misses that file waits, longer each time. */
+  function refuseWhileLocked(key: string, what: string) {
+    const t = tries.get(key);
+    if (t && t.until > nowMs()) {
+      const secs = Math.max(1, Math.ceil((t.until - nowMs()) / 1000));
+      throw new ApiError(429, 'locked', `Too many wrong passwords for this ${what}. Try again in ${secs} seconds.`);
+    }
+  }
+  function recordWrongPassword(key: string) {
+    const n = tries.get(key) ?? { fails: 0, until: 0, rounds: 0 };
+    n.fails += 1;
+    if (n.fails >= MAX_FILE_PASSWORD_TRIES) { n.until = nowMs() + FILE_LOCK_SECONDS[Math.min(n.rounds, FILE_LOCK_SECONDS.length - 1)] * 1000; n.fails = 0; n.rounds += 1; }
+    tries.set(key, n);
   }
 
   function open(input: unknown) {
@@ -89,21 +106,14 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!existsSync(path)) throw new ApiError(404, 'not_found', 'That company file does not exist');
     const encrypted = isEncryptedFile(path);
     if (encrypted && !password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
-    const t = tries.get(file);
-    if (encrypted && t && t.until > nowMs()) {
-      const secs = Math.max(1, Math.ceil((t.until - nowMs()) / 1000));
-      throw new ApiError(429, 'locked', `Too many wrong passwords for this file. Try again in ${secs} seconds.`);
-    }
+    if (encrypted) refuseWhileLocked(file, 'file');
     try {
       const db = openDb(path, encrypted ? { key: password } : {});
       tries.delete(file);
       return makeCurrent(file, db, encrypted ? password : undefined);
     } catch (e) {
       if (e instanceof WrongPasswordError) {
-        const n = tries.get(file) ?? { fails: 0, until: 0, rounds: 0 };
-        n.fails += 1;
-        if (n.fails >= MAX_FILE_PASSWORD_TRIES) { n.until = nowMs() + FILE_LOCK_SECONDS[Math.min(n.rounds, FILE_LOCK_SECONDS.length - 1)] * 1000; n.fails = 0; n.rounds += 1; }
-        tries.set(file, n);
+        recordWrongPassword(file);
         throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.');
       }
       if (e instanceof EncryptedFileError) throw new ApiError(401, 'password_required', e.message);
@@ -116,6 +126,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const c = validate(newCompanyInput, input);
     const file = uniqueFile(slug(c.name), dataDir);
     const path = filePath(file);
+    createCheckpointStore(dataDir, file).clear(); // a brand-new file starts with no history
     const db = openDb(path);
     try {
       const out = makeCurrent(file, db, undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
@@ -144,6 +155,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!cur) throw new ApiError(423, 'no_company', 'Open a company file first.');
     const file = `${cur.file.replace(/\.books$/, '')}-${stamp()}.books`;
     const dest = join(backupDir, file);
+    try { cur.service.anchorAudit(true); } catch { /* ignore */ }
     copyDatabase(cur.db, cur.path, dest);
     const problem = verifyFile(dest, cur.key);
     if (problem) {
@@ -185,7 +197,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const encrypted = isEncryptedFile(dest);
     // An encrypted file cannot be checked without its password; that check happens when it is restored.
     // An encrypted file looks like random bytes, but is always whole 4096-byte pages, which random junk or a text file is not.
-    const problem = encrypted ? (st.size >= 4096 && st.size % 4096 === 0 ? null : 'the size does not fit an encrypted company file') : verifyFile(dest);
+    const problem = encrypted ? (st.size >= 4096 && st.size % 4096 === 0 ? null : 'the size does not fit an encrypted company file') : (verifyFile(dest) ?? inspectCompanyFile(dest));
     if (problem) {
       try { unlinkSync(dest); } catch { /* ignore */ }
       throw new ApiError(422, 'bad_backup', `That file is not a healthy company file, so it was not added: ${problem}`);
@@ -200,14 +212,21 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!existsSync(src)) throw new ApiError(404, 'not_found', 'That backup does not exist');
     const encrypted = isEncryptedFile(src);
     if (encrypted && !r.password) throw new ApiError(401, 'password_required', 'This backup is encrypted. Enter its password.');
+    const lockKey = `backup:${r.backup}`;
+    if (encrypted) refuseWhileLocked(lockKey, 'backup');
     const file = uniqueFile(slug(r.name), dataDir);
     const dest = filePath(file);
+    createCheckpointStore(dataDir, file).clear(); // the restored copy is a new file with its own history
     copyFileSync(src, dest);
-    const problem = verifyFile(dest, encrypted ? r.password : undefined);
+    // Checked as a copy, before anything is opened: it must be a healthy database, one of ours, with a ledger that balances.
+    const problem = verifyFile(dest, encrypted ? r.password : undefined) ?? inspectCompanyFile(dest, encrypted ? r.password : undefined);
     if (problem) {
       try { unlinkSync(dest); } catch { /* ignore */ }
-      throw new ApiError(422, 'bad_backup', encrypted && /not a database|encrypted/i.test(problem) ? 'Wrong password for this backup.' : `This backup is not a healthy company file: ${problem}`);
+      const wrong = encrypted && /not a database|encrypted/i.test(problem);
+      if (wrong) recordWrongPassword(lockKey);
+      throw new ApiError(422, 'bad_backup', wrong ? 'Wrong password for this backup.' : `This backup is not a healthy company file: ${problem}`);
     }
+    if (encrypted) tries.delete(lockKey);
     const out = open({ file, password: encrypted ? r.password : undefined });
     const health = cur!.service.checkBooks();
     return { ...out, restoredFrom: r.backup, healthy: health.ok, failedChecks: health.checks.filter((c) => !c.ok).map((c) => c.name) };
@@ -234,6 +253,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (statSync(dest).size !== statSync(path).size) { try { unlinkSync(dest); } catch { /* ignore */ } throw new ApiError(500, 'backup_failed', 'The safety copy could not be made, so nothing was deleted.'); }
     }
     for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
+    createCheckpointStore(dataDir, r.file).clear(); // a new file of the same name must not be judged by the old one's checkpoints
     tries.delete(r.file);
     return { file: r.file, name: expected, backup };
   }

@@ -192,3 +192,65 @@ test('a quantity misread by the model is corrected from the printed line, and a 
   assert.equal(f.lines[0].qty, 40000000n);
   assert.equal(f.due, null);
 });
+
+// ---- V04: a dropped bill is made by the person who dropped it, not by whoever the engine falls back to
+function strictWorld(model: object | string) {
+  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', strictActor: true });
+  delete process.env.BOOKS_NO_AI; process.env.BOOKS_BILL_BIN = fakeModel(model); process.env.BOOKS_SUGGEST_BIN = silentSuggest();
+  const PW = 'a long enough passphrase';
+  const bea = svc.as('user-owner', () => {
+    svc.setPassword('user-owner', { newPassword: 'the first passphrase of all' });
+    svc.setAutoSignIn(null);
+    return svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW });
+  });
+  return { svc, bea };
+}
+const settle = (ms = 400) => new Promise((r) => setTimeout(r, ms));
+
+test('V04: the draft, the vendor and the attachment are recorded under the person who dropped the file', async () => {
+  const { svc, bea } = strictWorld(GOOD);
+  try {
+    const bytes = await pdf(BILL);
+    const r = await svc.as(bea.id, async () => {
+      const { jobId } = svc.startBillDrop({ filename: 'a.pdf', fileBase64: bytes.toString('base64') });
+      for (let i = 0; i < 200; i++) { const p = await svc.as(bea.id, () => svc.billDropProgress(jobId)); if (p.done) return p.result!; await settle(25); }
+      throw new Error('never finished');
+    });
+    assert.equal(r.status, 'created', r.message ?? '');
+    const rows = svc.as('user-owner', () => svc.listAudit({}) as any[]);
+    const made = rows.filter((a) => (a.table === 'bills' && a.action === 'create_draft') || (a.table === 'attachments' && a.action === 'add') || (a.table === 'accounts' && a.action === 'create') || a.table === 'vendors');
+    assert.ok(made.length >= 3, 'the draft, its attachment and the vendor are all in the audit trail');
+    assert.ok(made.every((a) => a.user === 'bea'), 'every one names the person who dropped the file, never the owner');
+  } finally { done(); }
+});
+
+test('V04: a job whose starter lost the right to add bills while it was reading makes nothing', async () => {
+  const { svc, bea } = strictWorld(GOOD);
+  try {
+    const bytes = await pdf(BILL);
+    svc.as(bea.id, () => svc.startBillDrop({ filename: 'a.pdf', fileBase64: bytes.toString('base64') }));
+    svc.as('user-owner', () => svc.updateUser(bea.id, { role: 'viewer' })); // before the reading finishes
+    await settle(1500);
+    assert.equal(svc.as('user-owner', () => svc.listBills({}) as unknown[]).length, 0, 'no draft was made');
+    assert.equal(svc.as('user-owner', () => svc.listVendors() as unknown[]).length, 0, 'and no vendor either');
+  } finally { done(); }
+});
+
+test('V04: only the person who dropped a file can see how its reading is going', async () => {
+  const { svc, bea } = strictWorld(GOOD);
+  try {
+    const bytes = await pdf(BILL);
+    const { jobId } = svc.as(bea.id, () => svc.startBillDrop({ filename: 'a.pdf', fileBase64: bytes.toString('base64') }));
+    const code = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e: any) { return e.code; } };
+    assert.equal(code(() => svc.as('user-owner', () => svc.billDropProgress(jobId))), 'not_found');
+    assert.equal(code(() => svc.as(bea.id, () => svc.billDropProgress(jobId))), 'ok');
+    await settle(800);
+  } finally { done(); }
+});
+
+test('V04: a company file never acts without a signed-in user', () => {
+  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', strictActor: true });
+  const code = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e: any) { return e.code; } };
+  assert.equal(code(() => svc.createDraft({ date: '2026-05-01', memo: 'x', lines: [] })), 'login_required');
+  assert.equal(code(() => svc.as('user-owner', () => svc.listAccounts().length)), 'ok');
+});

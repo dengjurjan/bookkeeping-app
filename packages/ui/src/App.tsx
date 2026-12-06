@@ -74,7 +74,7 @@ export function App() {
   if (boot.phase === 'company') return <ChooseCompany onOpened={() => { forceLogin.current = false; setToken(null); void start(); }} />;
   if (boot.phase === 'login')
     return <Login companyName={boot.company} autoUserName={boot.autoUserName} onDone={() => { forceLogin.current = false; void start(); }}
-      onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} onChangeCompany={() => setBoot({ phase: 'company' })} />;
+      onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} />;
   return (
     <Main key={epoch} session={boot.session}
       onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
