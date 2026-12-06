@@ -1029,13 +1029,14 @@ export function createService(
 
   /** Owners can set anyone's password. Everyone else can change only their own, with the current password. */
   function setPassword(id: string, input: unknown) {
+    // Who may do this is settled first, so someone who may not learns nothing about which users exist or what rules a password must meet.
+    const self = id === actor();
+    const isOwner = (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage');
+    if (!isOwner && !self) throw new ApiError(403, 'forbidden', 'You can only change your own password.');
     const target = userById(id);
     if (!target) throw new ApiError(404, 'not_found', 'User not found');
     const { newPassword, currentPassword } = validate(setPasswordInput, input);
     refuseUsernameInPassword(String(target.username), newPassword);
-    const self = id === actor();
-    const isOwner = (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage');
-    if (!isOwner && !self) throw new ApiError(403, 'forbidden', 'You can only change your own password.');
     if (self && target.password_hash) {
       if (!currentPassword || !verifyPassword(currentPassword, target.password_hash))
         throw new ApiError(401, 'bad_credentials', 'The current password is not right.');

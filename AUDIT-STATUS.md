@@ -1,0 +1,48 @@
+# Audit status
+
+Source: `bookkeeping-comprehensive-audit-plan.md` (preliminary audit, 2026-12-06). Updated as work lands.
+
+## Done (V01–V13, in code with tests)
+
+| ID | What was done | Notes |
+|---|---|---|
+| V01 | Engine requires `x-books-secret`; dev proxy injects it; no auto owner on the standalone listener | secret per port |
+| V02 | Sign-in required before file management once a company is open | |
+| V03 | `scripts/package-source.mjs` excludes data/`*.books*` | **not run** (sandbox blocked); checked statically |
+| V04 | Explicit actor context (`strictActor`), bill jobs scoped to the starter, permission revalidated at commit | |
+| V05 | Body limits enforced promptly, request limiter | |
+| V06 | Restore/import validate app identity, schema, ledger before accepting | |
+| V07 | Dev payload logging opt-in | |
+| V08 | Optional password on full export (scrypt + AES-256-GCM, `.zip.obx`) | own format; no in-app opener yet |
+| V09 | Exact origin comparison + main-frame check | |
+| V10 | Wrong-password throttle on restore | |
+| V11 | Signed audit checkpoints outside the file, health check `audit_anchor` | stored in app data folder only, not beside backups |
+| V12 | Async, bounded helper runs (2 running, 6 waiting, then 429) | bank `extractPdfTable` still synchronous |
+| V13 | Release guard for unsigned builds / update URL | |
+
+Also done: hard rule (one user → optional auto sign-in; no new users until owner has a password and auto sign-in is off).
+
+## Second phase
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Route / permission inventory, role probes | **done**: every route tried as nobody, viewer, bookkeeper (owner-only areas all 403), foreign origin; horizontal checks (password, profile, avatar, sign-out of another person; sessions list scoped to self). Fixed: `setPassword` answered 404/422 before checking permission, so a non-owner could learn which users exist; permission now first. Tests in `security.test.ts`. Session lifetime and revocation also verified (`sessions.test.ts`): 12 h hard limit, 2 h idle limit, logout / new password / deactivation / role change end sign-ins at once and reactivation does not revive them, only a hash of the token is stored. No code change needed |
+| 2 | Accounting checks (balancing, rounding, closed periods, reversals, duplicate imports, concurrency, rollback, crash recovery, reconciliation) | pending |
+| 3 | Dependency scan | **done 2026-12-06**: prod 0 vulnerabilities; dev-only: 12 (1 high `tar` 7.5.24 via electron-builder → node-gyp, 11 moderate minimatch/glob/rimraf/temp). No safe fix yet; recheck when electron-builder moves to tar 8. Run `npm audit --omit=dev` before each release |
+| 4 | Injection, XSS, CSRF, origin/host, traversal, upload parsing, CSV formulas, malformed input, exhaustion | pending |
+| 5 | Electron preload, sandbox, isolation, navigation, links, packaging, update trust | pending |
+| 6 | Encryption at rest, key lifecycle, password storage, temp files, log redaction | pending |
+| 7 | AI bill processing: prompt injection, wrong amounts, unsafe account creation, duplicates, human approval | pending |
+| 8 | Live testing, standalone and packaged | pending |
+
+## Next candidates inside item 1
+
+- (done) Session expiry, idle timeout and revocation.
+- IPC handler inventory (desktop) — overlaps with item 5.
+
+## Loose ends
+
+- Verify `npm run package:source` outside the sandbox.
+- `packages/desktop/.DS_Store` is tracked; consider untracking.
+- Bank `extractPdfTable` async conversion.
+- Optional: in-app opener for sealed exports; checkpoint copies beside backups.

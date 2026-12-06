@@ -158,3 +158,80 @@ test('file passwords cannot hide a control character that would shorten the key'
   assert.equal(r.status, 422);
   assert.equal((await call('POST', '/api/users', { body: { username: 'zed', name: 'Zed', role: 'viewer', password: 'bad\u0007password' } })).status, 422);
 });
+
+// ---------------------------------------------------------------- second phase: who may touch whose
+async function withPeople(t: { after: (f: () => void) => void }) {
+  const h = await start(t);
+  const { call } = h;
+  const oid = (await call('GET', '/api/users')).json[0].id as string;
+  await call('POST', `/api/users/${oid}/password`, { body: { newPassword: 'purple tractor window 99' } });
+  await call('PUT', '/api/session/auto-sign-in', { body: { userId: null } });
+  const login = async (username: string, password: string) => (await call('POST', '/api/session/login', { body: { username, password } })).json.token as string;
+  const ownerTk = await login('owner', 'purple tractor window 99');
+  const PWD = 'a long enough passphrase';
+  const ids: Record<string, string> = { owner: oid };
+  for (const [u, role] of [['bookie', 'bookkeeper'], ['viewer1', 'viewer'], ['bookie2', 'bookkeeper']]) {
+    ids[u] = (await call('POST', '/api/users', { token: ownerTk, body: { username: u, name: u, role, password: PWD } })).json.id as string;
+  }
+  return { ...h, ids, ownerTk, tokens: { bookie: await login('bookie', PWD), viewer1: await login('viewer1', PWD), bookie2: await login('bookie2', PWD) } };
+}
+
+test('nobody below an owner can read or change another person, and a missing person looks the same as an existing one', async (t) => {
+  const { call, ids, tokens, ownerTk } = await withPeople(t);
+  const missing = 'user-does-not-exist';
+  const gaps: string[] = [];
+  for (const who of ['bookie', 'viewer1'] as const) {
+    const token = tokens[who];
+    for (const target of [ids.owner, ids.bookie2, missing]) {
+      if (target === ids.bookie2 && who === 'bookie') { /* another bookkeeper: still somebody else */ }
+      const tries: [string, string, unknown][] = [
+        ['POST', `/api/users/${target}/password`, { newPassword: 'another long passphrase 7' }],
+        ['POST', `/api/users/${target}/password`, {}],
+        ['PUT', `/api/users/${target}`, { role: 'owner' }],
+        ['PUT', `/api/users/${target}/profile`, { firstName: 'X', lastName: 'Y' }],
+        ['PUT', `/api/users/${target}/avatar`, { contentType: 'image/png', contentBase64: 'AAAA' }],
+        ['DELETE', `/api/users/${target}/avatar`, undefined],
+        ['GET', `/api/users/${target}/avatar`, undefined],
+        ['POST', `/api/users/${target}/sign-out`, {}],
+      ];
+      for (const [m, p, b] of tries) {
+        const r = await call(m, p, { token, body: b });
+        if (r.status !== 403) gaps.push(`${who}: ${m} ${p} -> ${r.status} ${r.json?.error?.code ?? ''}`);
+      }
+    }
+  }
+  assert.deepEqual(gaps, [], gaps.join('\n'));
+  // the same person can still change their own things
+  const own = await call('PUT', `/api/users/${ids.viewer1}/profile`, { token: tokens.viewer1, body: { firstName: 'Vic', lastName: 'Viewer' } });
+  assert.equal(own.status, 200, JSON.stringify(own.json));
+  void ownerTk;
+});
+
+test('a sign-in list and "sign out elsewhere" only ever concern the person asking', async (t) => {
+  const { call, tokens } = await withPeople(t);
+  const second = (await call('POST', '/api/session/login', { body: { username: 'bookie', password: 'a long enough passphrase' } })).json.token as string;
+  const mine = (await call('GET', '/api/sessions', { token: tokens.bookie })).json as any[];
+  assert.equal(mine.length, 2, 'both of my own sign-ins, and nobody else\'s');
+  const out = await call('POST', '/api/sessions/sign-out-others', { token: tokens.bookie });
+  assert.equal(out.json.ended, 1);
+  assert.equal((await call('GET', '/api/invoices', { token: second })).status, 401, 'my other sign-in ended');
+  assert.equal((await call('GET', '/api/invoices', { token: tokens.bookie2 })).status, 200, 'somebody else\'s sign-in is untouched');
+  assert.equal((await call('GET', '/api/invoices', { token: tokens.viewer1 })).status, 200);
+});
+
+test('a bookkeeper can do bookkeeping but reaches none of the owner-only areas', async (t) => {
+  const { call, tokens } = await withPeople(t);
+  const token = tokens.bookie;
+  const ownerOnly: [string, string, unknown][] = [
+    ['GET', '/api/users', undefined], ['POST', '/api/users', { username: 'zed', role: 'viewer', password: 'a long enough passphrase' }],
+    ['PUT', '/api/settings', { name: 'Hijacked' }], ['PUT', '/api/session/auto-sign-in', { userId: null }],
+    ['GET', '/api/export/full', undefined], ['POST', '/api/export/full', {}], ['GET', '/api/company/backups', undefined], ['POST', '/api/company/backup', {}],
+    ['POST', '/api/company/restore', { backup: 'x.books', name: 'x' }], ['GET', '/api/company/files', undefined],
+    ['POST', '/api/company/new', { name: 'Another' }], ['POST', '/api/company/open', { file: 'x.books' }],
+  ];
+  const gaps: string[] = [];
+  for (const [m, p, b] of ownerOnly) { const r = await call(m, p, { token, body: b }); if (r.status !== 403) gaps.push(`${m} ${p} -> ${r.status} ${r.json?.error?.code ?? ''}`); }
+  assert.deepEqual(gaps, [], gaps.join('\n'));
+  assert.equal((await call('GET', '/api/accounts', { token })).status, 200);
+  assert.equal((await call('POST', '/api/customers', { token, body: { name: 'A customer' } })).status < 300, true);
+});
