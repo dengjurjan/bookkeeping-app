@@ -127,13 +127,10 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const file = uniqueFile(slug(c.name), dataDir);
     const path = filePath(file);
     createCheckpointStore(dataDir, file).clear(); // a brand-new file starts with no history
-    const db = openDb(path);
+    // With a password the file is encrypted before the first byte is written, never created readable and locked afterwards.
+    const db = openDb(path, c.password ? { key: c.password } : {});
     try {
-      const out = makeCurrent(file, db, undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
-      if (c.password) {
-        changeKey(db, c.password);
-        cur!.key = c.password;
-      }
+      const out = makeCurrent(file, db, c.password || undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
       return { ...out, encrypted: !!c.password };
     } catch (e) {
       try { db.close(); } catch { /* ignore */ }

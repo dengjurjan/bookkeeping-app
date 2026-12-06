@@ -92,17 +92,23 @@ const IDLE_MINUTES = 120;
 const MAX_FAILED_LOGINS = 5;
 const LOCK_SECONDS = 60;
 
+// Password hashing: scrypt with the cost current guidance asks for (N = 2^17, r = 8, p = 1, about 0.4 s and 128 MB). The cost is written into every
+// stored hash, so older, cheaper hashes still verify and are replaced by a current one the next time that person signs in.
+const SCRYPT_N = 1 << 17;
+const SCRYPT_MAXMEM = 512 * 1024 * 1024;
 function hashPassword(pw: string): string {
   const salt = randomBytes(16);
-  const h = scryptSync(pw, salt, 32, { N: 16384, r: 8, p: 1 });
-  return `scrypt$16384$8$1$${salt.toString('hex')}$${h.toString('hex')}`;
+  const h = scryptSync(pw, salt, 32, { N: SCRYPT_N, r: 8, p: 1, maxmem: SCRYPT_MAXMEM });
+  return `scrypt$${SCRYPT_N}$8$1$${salt.toString('hex')}$${h.toString('hex')}`;
 }
 function verifyPassword(pw: string, stored: string): boolean {
   const [kind, n, r, p, salt, hash] = stored.split('$');
   if (kind !== 'scrypt' || !hash) return false;
-  const h = scryptSync(pw, Buffer.from(salt, 'hex'), hash.length / 2, { N: Number(n), r: Number(r), p: Number(p) });
+  const h = scryptSync(pw, Buffer.from(salt, 'hex'), hash.length / 2, { N: Number(n), r: Number(r), p: Number(p), maxmem: SCRYPT_MAXMEM });
   return timingSafeEqual(h, Buffer.from(hash, 'hex'));
 }
+/** True when a stored hash was made with a lower cost than today's. */
+const needsRehash = (stored: string) => Number(stored.split('$')[1]) < SCRYPT_N;
 const ANCHOR_EVERY = 20; // audit records between checkpoints
 let dummyHash: string | null = null; // used so a missing user takes as long to reject as a wrong password
 
@@ -918,6 +924,7 @@ export function createService(
     }
     if (!verifyPassword(password, u!.password_hash)) throw fail();
     lockRounds.delete(key);
+    if (needsRehash(u!.password_hash)) db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), u!.id);
     const token = randomBytes(32).toString('hex');
     tx(() => {
       db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR COALESCE(last_seen_at, created_at) <= ?').run(now(), addSeconds(-IDLE_MINUTES * 60));
