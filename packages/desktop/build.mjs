@@ -37,6 +37,8 @@ if (process.platform === 'darwin') {
   run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-ocr.swift'), '-o', join(stage, 'books-ocr')]);
   // the account suggestion helper (Apple's on-device language model; needs macOS 26 or later at run time, else the plain rules are used)
   run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-suggest.swift'), '-o', join(stage, 'books-suggest')]);
+  // the bill reader (Apple's on-device model reads a dropped vendor bill; without it the plain rules read it)
+  run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-bill.swift'), '-o', join(stage, 'books-bill')]);
 } else console.log('Skipping the text recognition helper: it is built on a Mac only, so scanned statements are not readable in this build.');
 
 // 3. what the installed app is made of

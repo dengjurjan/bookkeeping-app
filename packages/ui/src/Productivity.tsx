@@ -5,10 +5,11 @@ import { FitCard } from './FitCard.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api, downloadFile,
+  api, downloadFile, fetchFile,
   type Account, type AttachmentInfo, type Customer, type ImportInfo, type ImportResult, type Issue, type RecurringRun, type RecurringTemplate, type RunResult, type Vendor,
 } from './api.ts';
 import { toast } from './Toast.tsx';
+import { Modal } from './Modal.tsx';
 import { useCan } from './Auth.tsx';
 import { Err, fail, issueAt, todayIso, useGet, type Fmt, type Go } from './Sales.tsx';
 
@@ -24,7 +25,41 @@ const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
 });
 
 /** Files kept with a record. They can be added any time and are removed only while the record is a draft. */
-export function Attachments({ kind, id, perm = 'sales.write' }: { kind: string; id: string; perm?: 'sales.write' | 'entries.write' }) {
+/** Shows an attached file in a window of its own on top of the page: a PDF or picture as the browser draws it, text as text. */
+function FilePreview({ file, onClose }: { file: AttachmentInfo; onClose: () => void }) {
+  const [shown, setShown] = useState<{ url: string; text: string | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let url = '', dead = false;
+    fetchFile(`/api/attachments/${file.id}/download`).then(async (blob) => {
+      if (dead) return;
+      url = URL.createObjectURL(blob);
+      setShown({ url, text: file.contentType === 'text/plain' ? await blob.text() : null });
+    }).catch((x) => fail(x, setError));
+    return () => { dead = true; if (url) URL.revokeObjectURL(url); };
+  }, [file.id, file.contentType]);
+  return (
+    <Modal title={file.filename} onClose={onClose}>
+      <div className="filepreview">
+        {error ? <Err msg={error} /> : !shown ? <p className="muted">Loading…</p>
+          : shown.text !== null ? <pre>{shown.text}</pre>
+          : file.contentType === 'application/pdf' ? <iframe src={shown.url} title={file.filename} />
+          : <img src={shown.url} alt={file.filename} />}
+      </div>
+      <div className="row" style={{ marginTop: 10 }}>
+        <span className="spacer" />
+        <button className="btn" onClick={() => downloadFile(`/api/attachments/${file.id}/download`, file.filename).catch((x) => fail(x, setError))}>Download</button>
+        <button className="btn primary" onClick={onClose}>Close</button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Files a browser can show itself: PDFs, pictures and plain text. Word and Excel files can only be downloaded. */
+const canPreview = (a: AttachmentInfo) => a.contentType === 'application/pdf' || /^image\/(png|jpeg|gif|webp)$/.test(a.contentType) || a.contentType === 'text/plain';
+
+/** `bare` leaves off the card around the list, for when it already sits in one (a slideout tab). */
+export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: string; id: string; perm?: 'sales.write' | 'entries.write'; bare?: boolean }) {
   const can = useCan()(perm);
   const list = useGet<AttachmentInfo[]>(`/api/attachments?parentKind=${kind}&parentId=${id}`);
   const [error, setError] = useState<string | null>(null);
@@ -42,15 +77,17 @@ export function Attachments({ kind, id, perm = 'sales.write' }: { kind: string; 
     } catch (e) { fail(e, setError); } finally { setBusy(false); if (input.current) input.current.value = ''; }
   };
   const rows = list.data ?? [];
+  const [view, setView] = useState<AttachmentInfo | null>(null);
   return (
-    <div className="card">
+    <div className={bare ? undefined : 'card'}>
+      {view && <FilePreview file={view} onClose={() => setView(null)} />}
       <div className="row"><b>Attached files</b><span className="muted">{rows.length === 0 ? 'None yet' : `${rows.length}`}</span><span className="spacer" />
         {can && <><input ref={input} type="file" multiple style={{ display: 'none' }} onChange={(e) => void upload(e.target.files)} />
           <button className="btn" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Attach a file'}</button></>}</div>
       <Err msg={error ?? list.error} />
       {rows.length > 0 && (
         <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
-          <tr key={a.id}><td><a href="#file" onClick={(e) => { e.preventDefault(); downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
+          <tr key={a.id}><td><a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
             <td className="muted">{kb(a.size)} · {a.createdAt.slice(0, 10)} · {a.createdBy}</td>
             <td className="num">{a.canDelete ? <button className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
               : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}

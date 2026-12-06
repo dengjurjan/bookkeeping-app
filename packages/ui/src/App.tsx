@@ -19,6 +19,7 @@ import { Notify, toast } from './Toast.tsx';
 import { ProfileScreen } from './Profile.tsx';
 import { ChooseCompany, CompanyScreen } from './Company.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
+import { Slideout } from './Slideout.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
 import { BankScreen } from './Bank.tsx';
 import { useFit } from './fit.ts';
@@ -250,8 +251,8 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           {tab === 'invoices' && <Documents key={'i' + JSON.stringify(params)} kind="invoice" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {tab === 'payments' && <Payments key={'p' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {tab === 'creditmemos' && <Documents key={'c' + JSON.stringify(params)} kind="credit_memo" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
-          {tab === 'vendors' && <Vendors key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} />}
-          {tab === 'bills' && <PurchaseDocuments key={'b' + JSON.stringify(params)} kind="bill" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
+          {tab === 'vendors' && <Vendors key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
+          {tab === 'bills' && <PurchaseDocuments key={'b' + JSON.stringify(params)} kind="bill" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} onAccountsChanged={reload} />}
           {tab === 'billpayments' && <BillPayments key={'bp' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {tab === 'vendorcredits' && <PurchaseDocuments key={'vc' + JSON.stringify(params)} kind="vendor_credit" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {health && !health.ok && tab !== 'health' && (
@@ -347,21 +348,6 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
           onOpen={async (id) => { await load(); setOpen(id); }} />
       </Slideout>}
     </>
-  );
-}
-
-/** A panel that slides in over the right of the page without moving it; the page stays usable: another row can be opened without closing it. It closes only through its own Back button. */
-function Slideout({ title, tone, onClose, children }: { title: string; tone?: 'draft' | 'posted' | 'reversal'; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <aside className="slideout" role="complementary" aria-label={title}>
-      <div className={'slideout-head' + (tone ? ' ' + tone : '')}>
-        <h2 title={title}>{title}</h2>
-        <button className="slideout-x" aria-label="Close" title="Close" onClick={onClose}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" /></svg>
-        </button>
-      </div>
-      <div className="slideout-body">{children}</div>
-    </aside>
   );
 }
 

@@ -11,13 +11,13 @@ let next = 1;
 
 const TITLE: Record<Kind, string> = { ok: 'Success', warn: 'Warning', err: 'Error' };
 
-/** Shows a message: successes and warnings for a few seconds, errors until dismissed (or unpinned, then they time out). Safe to call from anywhere. */
+/** Shows a message: successes for one second, warnings for a few seconds, errors until dismissed (or unpinned, then they time out). Safe to call from anywhere. */
 export function toast(text: string, kind: Kind = 'ok') {
   const item = { id: next++, kind, text, pinned: kind === 'err' }; // an error stays until it is dismissed or unpinned
   listeners.forEach((l) => l(item));
 }
 
-const SHOW_MS: Record<Kind, number> = { ok: 4500, warn: 9000, err: 10000 }; // problems take longer to read; an unpinned error still times out
+const SHOW_MS: Record<Kind, number> = { ok: 1000, warn: 9000, err: 10000 }; // problems take longer to read; an unpinned error still times out
 const MAX_VISIBLE = 4;
 
 function Pin({ pinned }: { pinned: boolean }) {

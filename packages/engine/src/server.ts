@@ -214,6 +214,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
       return m[2] === 'preview' ? service.previewImport(m[1], csv) : service.runImport(m[1], csv);
     }
     // ---- M10a: bank and card statements
+    if (method === 'POST' && path === '/api/bills/scan/start') return service.startBillDrop(body);
+    if (method === 'GET' && (m = at(`/api/bills/scan/${ID}`))) return service.billDropProgress(m[1]);
     if (method === 'GET' && path === '/api/bank/statements') return service.listStatements({ accountId: query.get('accountId') ?? undefined });
     if (method === 'POST' && path === '/api/bank/pdf') return service.readPdfTable(body);
     if (method === 'POST' && path === '/api/bank/statements/preview') return service.previewStatement(body);
@@ -451,7 +453,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     let actingUserId: string | null = null;
     try {
       checkOrigin(req);
-      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf))/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf)|bills\/scan\/start)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
       const pub = companyRoute(req, method, path, reqBody);
       if (pub !== undefined) payload = pub;

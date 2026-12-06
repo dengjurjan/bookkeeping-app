@@ -161,6 +161,14 @@ export type Aging = {
   reconciliation: { invoicesTotal: string; creditMemoCredit: string; receivablesLedger: string; receivablesAgrees: boolean; unappliedPayments: string; depositsLedger: string; depositsAgree: boolean };
 };
 
+/** Fetches a file the engine serves, with the sign-in token, as a blob the page can show. */
+export async function fetchFile(path: string): Promise<Blob> {
+  const token = getToken();
+  const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) { const d = await res.json().catch(() => null); throw new ApiFailure(d?.error?.code ?? 'failed', d?.error?.message ?? 'Could not open the file'); }
+  return res.blob();
+}
+
 /** Opens a file the engine serves (an invoice PDF) in a new tab. A plain link cannot carry the sign-in token. */
 export async function openFile(path: string) {
   const token = getToken();

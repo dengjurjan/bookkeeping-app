@@ -1,9 +1,12 @@
 // Purchase screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { confirmBox } from './Confirm';
+import { Modal } from './Modal.tsx';
 import { FitCard } from './FitCard.tsx';
+import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
-import { useEffect, useMemo, useState } from 'react';
+import { useBillDrop } from './BillDrop.tsx';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   type Account, type ApAging, type Bill, type BillPayment, type BillPaymentPreview, type CheckResult, type Issue, type PurchaseApplyOptions,
@@ -19,13 +22,17 @@ import { Chip, Err, fail, issueAt, todayIso, useGet, type Fmt, type Go } from '.
 
 const blankVendor = { name: '', email: '', phone: '', address: '', taxId: '', termsDays: '30', notes: '' };
 
-export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number }) {
+export function Vendors({ fmt, go, params, defaultTerms, accounts, settings }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.vendorId ?? (params?.create ? 'new' : null));
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Vendor[]>('/api/vendors');
   const [q, setQ] = useSearch();
-  if (view) return <VendorView id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
+  const [tab, setTab] = useState('details');
+  const [linked, setLinked] = useState<{ kind: LinkedKind; id: string } | null>(null); // a bill, credit or payment opened from this vendor's Account tab
+  const close = () => { setView(null); setLinked(null); list.reload(); };
+  const openVendor = (id: string | null) => { setTab('details'); setView(id); };
+  const open = view && view !== 'new' ? (list.data ?? []).find((v) => v.id === view) : undefined;
   const rows = (list.data ?? []).filter((v) => (showArchived || !v.archived) && matches(q, v.name, v.email, v.phone, `${v.termsDays} days`, fmt(v.owed), v.owed));
   return (
     <>
@@ -37,7 +44,7 @@ export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; p
           <div className="scrolltable"><table>
             <thead><tr><th>Vendor</th><th>Terms</th><th className="num">You owe</th><th className="num">Vendor credits</th><th className="num">Prepayments</th><th /></tr></thead>
             <tbody>{rows.map((v) => (
-              <tr key={v.id} className="click" onClick={() => setView(v.id)}>
+              <tr key={v.id} className={'click' + (view === v.id ? ' selected' : '')} aria-selected={view === v.id} onClick={() => openVendor(v.id)}>
                 <td>{v.name}</td><td className="muted">{v.termsDays} days</td><td className="num">{fmt(v.owed)}</td>
                 <td className="num">{fmt(v.vendorCreditCredit)}</td><td className="num">{fmt(v.prepayments)}</td>
                 <td>{v.archived && <span className="chip draft">archived</span>}</td>
@@ -46,11 +53,16 @@ export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; p
           </table></div>
         )}
       </FitCard>
+      {view && <Slideout slim tone={view === 'new' ? 'draft' : undefined} title={view === 'new' ? 'New vendor' : open?.name ?? 'Vendor'} onClose={close}
+        tabs={[{ id: 'details', label: 'Details' }, { id: 'account', label: 'Account', disabled: view === 'new', hint: 'Create the vendor first' }, { id: 'files', label: 'Files', disabled: view === 'new', hint: 'Create the vendor first, then attach files' }]} tab={tab} onTab={setTab}>
+        <VendorView key={view} tab={tab} id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={close} onChanged={() => list.reload()} onOpenDoc={(kind, id) => setLinked({ kind, id })} onOpen={(id) => { list.reload(); openVendor(id); }} />
+      </Slideout>}
+      {linked && <LinkedSlideout key={linked.kind + linked.id} {...linked} fmt={fmt} go={go} accounts={accounts} settings={settings} onClose={() => { setLinked(null); list.reload(); }} />}
     </>
   );
 }
 
-function VendorView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: string; fmt: Fmt; go: Go; defaultTerms: number; onBack: () => void; onOpen: (id: string) => void }) {
+function VendorView({ tab, id, fmt, go, defaultTerms, onBack, onChanged, onOpenDoc, onOpen }: { tab: string; id: string; fmt: Fmt; go: Go; defaultTerms: number; onBack: () => void; onChanged: () => void; onOpenDoc: (kind: LinkedKind, id: string) => void; onOpen: (id: string) => void }) {
   const can = useCan()('sales.write');
   const isNew = id === 'new';
   const detail = useGet<VendorDetail>(isNew ? null : `/api/vendors/${id}`);
@@ -59,25 +71,50 @@ function VendorView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: string;
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const v = detail.data;
+  // An existing vendor saves itself: a moment after the last keystroke the changes are sent. `saved` is what the engine last confirmed.
+  const saved = useRef('');
+  const [status, setStatus] = useState('');
+  const bodyOf = (f: typeof form) => ({ ...f, termsDays: Number(f.termsDays) });
   useEffect(() => {
-    if (v) setForm({ name: v.name, email: v.email, phone: v.phone, address: v.address, taxId: v.taxId, termsDays: String(v.termsDays), notes: v.notes });
+    if (!v) return;
+    const f = { name: v.name, email: v.email, phone: v.phone, address: v.address, taxId: v.taxId, termsDays: String(v.termsDays), notes: v.notes };
+    saved.current = JSON.stringify(bodyOf(f));
+    setForm(f);
   }, [v?.id, v?.name, v?.email, v?.phone, v?.address, v?.taxId, v?.termsDays, v?.notes]);
+  useEffect(() => {
+    if (isNew || !v || !can || !form.name.trim()) return;
+    const body = bodyOf(form), json = JSON.stringify(body);
+    if (json === saved.current) return;
+    setStatus('');
+    const t = setTimeout(async () => {
+      setStatus('Saving…'); setError(null); setIssues([]);
+      try { await api('PUT', `/api/vendors/${id}`, body); saved.current = json; setStatus(''); toast('Vendor saved.'); onChanged(); } catch (e) { setStatus(''); fail(e, setError, setIssues); }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [form]);
   const set = (k: keyof typeof blankVendor, val: string) => { setForm({ ...form, [k]: val }); };
   const act = async (fn: () => Promise<unknown>, after?: () => void) => {
     setError(null); setIssues([]);
-    try { await fn(); detail.reload(); archiveCheck.reload(); after?.(); } catch (e) { fail(e, setError, setIssues); }
+    try { await fn(); detail.reload(); archiveCheck.reload(); onChanged(); after?.(); } catch (e) { fail(e, setError, setIssues); }
   };
-  const save = () => act(async () => {
-    const body = { ...form, termsDays: Number(form.termsDays) };
-    if (isNew) { const r = await api<Vendor>('POST', '/api/vendors', body); onOpen(r.id); } else { await api('PUT', `/api/vendors/${id}`, body); toast('Vendor saved.'); }
-  });
+  const create = () => act(async () => { const r = await api<Vendor>('POST', '/api/vendors', bodyOf(form)); onOpen(r.id); });
   const f = (label: string, key: keyof typeof blankVendor, node: React.ReactNode) => (
     <div><label className="f">{label}</label>{node}{issueAt(issues, key) && <div className="fielderr">{issueAt(issues, key)}</div>}</div>
   );
   return (
     <>
-      <div className="row"><h1>{isNew ? 'New vendor' : v?.name ?? 'Vendor'}</h1>{v?.archived && <span className="chip draft">archived</span>}<span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
       <Err msg={error ?? detail.error} issues={issues} />
+      <SlideoutActions>
+        {v && !v.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
+        {v && !v.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/vendors/${id}/archive`))}>Archive</button>}
+        {v?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/vendors/${id}/unarchive`))}>Restore</button>}
+        {v && <button className="btn" disabled={!can || v.archived} onClick={() => go('vendorcredits', { newFor: id })}>New credit</button>}
+        {v && <button className="btn" disabled={!can || v.archived} onClick={() => go('billpayments', { newFor: id })}>Pay</button>}
+        {v && <button className="btn primary" disabled={!can || v.archived} onClick={() => go('bills', { newFor: id })}>New bill</button>}
+        {isNew && <button className="btn primary" disabled={!can || !form.name.trim()} onClick={create}>Create</button>}
+      </SlideoutActions>
+      <div hidden={tab !== 'details'}>
+      {v?.archived && <div className="banner warn">This vendor is archived. Restore it to use it again.</div>}
       <div className="card"><div className="grid2">
         {f('Name', 'name', <input style={{ width: '100%' }} value={form.name} disabled={!can} className={issueAt(issues, 'name') ? 'bad' : ''} onChange={(e) => set('name', e.target.value)} />)}
         {f('Payment terms (days)', 'termsDays', <input style={{ width: 100 }} inputMode="numeric" value={form.termsDays} disabled={!can} onChange={(e) => set('termsDays', e.target.value)} />)}
@@ -87,52 +124,67 @@ function VendorView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: string;
         {f('Tax ID', 'taxId', <input value={form.taxId} disabled={!can} onChange={(e) => set('taxId', e.target.value)} />)}
       </div>
         <div style={{ marginTop: 12 }}><label className="f">Notes</label><textarea rows={2} style={{ width: '100%', font: 'inherit' }} value={form.notes} disabled={!can} onChange={(e) => set('notes', e.target.value)} /></div>
-        <div className="row" style={{ marginTop: 12 }}>
-          <button className="btn primary" disabled={!can || !form.name.trim()} onClick={save}>{isNew ? 'Create vendor' : 'Save changes'}</button>
-          {v && !v.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/vendors/${id}/archive`))}>Archive</button>}
-          {v?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/vendors/${id}/unarchive`))}>Restore</button>}
-          {v && !v.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
-        </div>
+        {v && <p className="muted" style={{ marginBottom: 0 }}>{status || 'Changes are saved automatically.'}</p>}
         {v && !v.archived && archiveCheck.data?.ok === false && <p className="muted" style={{ marginBottom: 0 }}>Cannot archive yet: {archiveCheck.data.message}</p>}
       </div>
-      {v && <Attachments kind="vendor" id={id} />}
+      </div>
+      <div hidden={tab !== 'files'}>{v && <Attachments kind="vendor" id={id} bare />}</div>
+      <div hidden={tab !== 'account'}>
       {v && (
         <>
-          <div className="row" style={{ marginBottom: 12 }}>
-            <button className="btn primary" disabled={!can || v.archived} onClick={() => go('bills', { newFor: id })}>New bill</button>
-            <button className="btn" disabled={!can || v.archived} onClick={() => go('billpayments', { newFor: id })}>Pay vendor</button>
-            <button className="btn" disabled={!can || v.archived} onClick={() => go('vendorcredits', { newFor: id })}>New vendor credit</button>
-          </div>
           <div className="card">
             <div className="row"><b>You owe</b><span className="spacer" /><b>{fmt(v.owed)}</b></div>
             {v.openBills.length === 0 ? <p className="muted" style={{ marginBottom: 0 }}>No open bills.</p> : (
               <table style={{ marginTop: 6 }}><thead><tr><th>Bill</th><th>Their number</th><th>Due</th><th>Status</th><th className="num">Balance</th></tr></thead><tbody>
-                {v.openBills.map((b) => <tr key={b.id} className="click" onClick={() => go('bills', { id: b.id })}><td>{b.label}</td><td className="muted">{b.vendorRef}</td><td>{b.dueDate}</td><td><Chip s={b.displayStatus} /></td><td className="num">{fmt(b.balance)}</td></tr>)}
+                {v.openBills.map((b) => <tr key={b.id} className="click" onClick={() => onOpenDoc('bill', b.id)}><td>{b.label}</td><td className="muted">{b.vendorRef}</td><td>{b.dueDate}</td><td><Chip s={b.displayStatus} /></td><td className="num">{fmt(b.balance)}</td></tr>)}
               </tbody></table>
             )}
           </div>
           {(v.credits.prepayments.length > 0 || v.credits.vendorCredits.length > 0) && (
             <div className="card"><b>Credit this vendor holds for you</b>
               <table style={{ marginTop: 6 }}><tbody>
-                {v.credits.prepayments.map((p) => <tr key={p.id} className="click" onClick={() => go('billpayments', { id: p.id })}><td>{p.label}</td><td className="muted">prepayment · {p.date}</td><td className="num">{fmt(p.remainder)}</td></tr>)}
-                {v.credits.vendorCredits.map((c) => <tr key={c.id} className="click" onClick={() => go('vendorcredits', { id: c.id })}><td>{c.label}</td><td className="muted">vendor credit · {c.date}</td><td className="num">{fmt(c.remainder)}</td></tr>)}
+                {v.credits.prepayments.map((p) => <tr key={p.id} className="click" onClick={() => onOpenDoc('payment', p.id)}><td>{p.label}</td><td className="muted">prepayment · {p.date}</td><td className="num">{fmt(p.remainder)}</td></tr>)}
+                {v.credits.vendorCredits.map((c) => <tr key={c.id} className="click" onClick={() => onOpenDoc('vendor_credit', c.id)}><td>{c.label}</td><td className="muted">vendor credit · {c.date}</td><td className="num">{fmt(c.remainder)}</td></tr>)}
               </tbody></table>
             </div>
           )}
         </>
       )}
+      </div>
     </>
   );
 }
 
 // ================================================================== bills and vendor credits
 
+type LinkedKind = 'bill' | 'vendor_credit' | 'payment';
+
+/** A bill, vendor credit or bill payment opened in place from another screen (the vendor's Account tab): the same slideout it has on its own page, stacked over whatever is open, so closing it returns to where the person was. */
+function LinkedSlideout({ kind, id: first, fmt, go, accounts, settings, onClose }: { kind: LinkedKind; id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onClose: () => void }) {
+  const [id, setId] = useState(first);
+  const [tab, setTab] = useState('details');
+  const base = kind === 'bill' ? 'bills' : kind === 'vendor_credit' ? 'vendor-credits' : 'bill-payments';
+  const d = useGet<{ status: string; displayStatus?: string; vendorName: string; remainder?: string }>(`/api/${base}/${id}`);
+  const x = d.data;
+  const amber = kind === 'payment' ? x?.remainder !== '0' : ['open', 'overdue', 'available'].includes(x?.displayStatus ?? '');
+  const tone = x?.status === 'draft' || (x?.status === 'posted' && amber) ? 'draft' : x?.status === 'posted' ? 'posted' : x?.status === 'voided' ? 'danger' : undefined;
+  const title = x ? `${cap(x.status === 'draft' ? 'draft' : kind === 'payment' ? x.status : x.displayStatus ?? x.status)} - ${x.vendorName}` : cap(kind === 'payment' ? 'bill payment' : NOUN[kind]);
+  const reload = () => d.reload();
+  return (
+    <Slideout slim tone={tone} title={title} onClose={onClose} tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
+      {kind === 'payment'
+        ? <PaymentDetail key={id} onChanged={reload} tab={tab} id={id} fmt={fmt} go={go} accounts={accounts} settings={settings} />
+        : <DocView key={id} onChanged={reload} tab={tab} kind={kind} id={id} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={onClose} onOpen={(n) => { reload(); setId(n); }} />}
+    </Slideout>
+  );
+}
+
 type AnyDoc = Omit<Bill, 'kind'> & Omit<VendorCredit, 'kind'> & { kind: 'bill' | 'vendor_credit' };
 type Kind = 'bill' | 'vendor_credit';
 const BASE = { bill: 'bills', vendor_credit: 'vendor-credits' } as const;
 const NOUN = { bill: 'bill', vendor_credit: 'vendor credit' } as const;
 
-export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }: { kind: Kind; fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
+export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings, onAccountsChanged }: { kind: Kind; fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings; onAccountsChanged?: () => void }) {
   const can = useCan()('sales.write');
   const base = BASE[kind];
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
@@ -141,19 +193,28 @@ export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }:
   const [q, setQ] = useSearch();
   const shown = (list.data ?? []).filter((d) => matches(q, d.label, d.vendorName, d.vendorRef, d.date, (d as Bill).dueDate, d.displayStatus, fmt(d.total), d.total));
   const filters = kind === 'bill' ? ['all', 'draft', 'open', 'overdue', 'paid', 'voided'] : ['all', 'draft', 'available', 'used', 'voided'];
-  if (view) return <DocView kind={kind} id={view} prefillVendor={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
+  const drop = useBillDrop({ enabled: kind === 'bill' && can, onOpen: (id) => setView(id), onChanged: () => list.reload(), onAccountsChanged, fmt });
+  const open = view && view !== 'new' ? (list.data ?? []).find((d) => d.id === view) : undefined;
+  // amber while something is still to be done (a draft, a bill still owed, a credit still unused); green once settled; red when voided
+  const tone = view === 'new' || open?.status === 'draft' || ['open', 'overdue', 'available'].includes(open?.displayStatus ?? '') ? 'draft' : open?.status === 'posted' ? 'posted' : open?.status === 'voided' ? 'danger' : undefined;
+  const title = view === 'new' ? `New ${NOUN[kind]}` : open ? `${cap(open.status === 'draft' ? 'draft' : open.displayStatus)} - ${open.vendorName}` : cap(NOUN[kind]);
+  const [tab, setTab] = useState('details');
+  const close = () => { setView(null); list.reload(); };
+  const openDoc = (id: string | null) => { setTab('details'); setView(id); };
   return (
-    <>
+    <div {...drop.zone}>
+      {drop.overlay}
       <h1 className="sronly">{kind === 'bill' ? 'Bills' : 'Vendor credits'}</h1>
-      <ListBar query={q} onQuery={setQ} what={kind === 'bill' ? 'bills' : 'vendor credits'} tip={kind === 'bill' ? 'Once posted, a bill is locked. A mistake is fixed by voiding it and entering a new one.' : 'A vendor credit reduces what you owe a vendor. Apply it to a bill or take a refund.'} />
+      <ListBar query={q} onQuery={setQ} what={kind === 'bill' ? 'bills' : 'vendor credits'} tip={kind === 'bill' ? 'Once posted, a bill is locked. A mistake is fixed by voiding it and entering a new one.' : 'A vendor credit reduces what you owe a vendor. Apply it to a bill or take a refund.'}>{drop.button}</ListBar>
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
+      {drop.panel}
       <Err msg={list.error} />
       <FitCard>
         {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">Nothing here yet.</span>) : (
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Vendor</th><th>Their number</th><th>Date</th>{kind === 'bill' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'bill' ? 'Balance' : 'Unused'}</th></tr></thead>
             <tbody>{shown.map((d) => (
-              <tr key={d.id} className="click" onClick={() => setView(d.id)}>
+              <tr key={d.id} className={'click' + (view === d.id ? ' selected' : '')} aria-selected={view === d.id} onClick={() => openDoc(d.id)}>
                 <td>{d.label}</td><td>{d.vendorName}</td><td className="muted">{d.vendorRef}</td><td>{d.date}</td>{kind === 'bill' && <td>{(d as Bill).dueDate}</td>}
                 <td><Chip s={d.displayStatus} />{kind === 'bill' && (d as Bill).daysOverdue > 0 && <span className="muted"> {(d as Bill).daysOverdue}d late</span>}</td>
                 <td className="num">{fmt(d.total)}</td><td className="num">{fmt(kind === 'bill' ? (d as Bill).balance : (d as VendorCredit).remainder)}</td>
@@ -162,23 +223,28 @@ export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }:
           </table></div>
         )}
       </FitCard>
-    </>
+      {view && <Slideout slim tone={tone} title={title} onClose={close} tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files', disabled: view === 'new', hint: 'Save the draft first, then attach files' }]} tab={tab} onTab={setTab}>
+        <DocView key={view} onChanged={() => list.reload()} tab={tab} kind={kind} id={view} prefillVendor={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={close} onOpen={(id) => { list.reload(); openDoc(id); }} />
+      </Slideout>}
+    </div>
   );
 }
 
-function DocView(p: { kind: Kind; id: string; prefillVendor?: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void }) {
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: string; prefillVendor?: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void }) {
   const isNew = p.id === 'new';
   const doc = useGet<AnyDoc>(isNew ? null : `/api/${BASE[p.kind]}/${p.id}`);
   if (!isNew && doc.error) return <><div className="row"><button className="btn" onClick={p.onBack}>Back</button></div><Err msg={doc.error} /></>;
   if (!isNew && !doc.data) return <span className="muted">Loading…</span>;
   if (isNew || doc.data!.status === 'draft') return <DocEditor {...p} doc={isNew ? undefined : doc.data!} />;
-  return <DocDetail {...p} doc={doc.data!} reload={doc.reload} />;
+  return <DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} />;
 }
 
 type EditLine = { description: string; quantity: string; unitPrice: string; accountId: string };
 
-function DocEditor({ kind, doc, prefillVendor, fmt, accounts, settings, onBack, onOpen }: {
-  kind: Kind; doc?: AnyDoc; prefillVendor?: string; fmt: Fmt; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void;
+function DocEditor({ tab, kind, doc, prefillVendor, fmt, accounts, settings, onBack, onOpen }: {
+  tab: string; kind: Kind; doc?: AnyDoc; prefillVendor?: string; fmt: Fmt; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void;
 }) {
   const base = BASE[kind];
   const can = useCan()('sales.write');
@@ -251,7 +317,7 @@ function DocEditor({ kind, doc, prefillVendor, fmt, accounts, settings, onBack, 
 
   return (
     <div onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !postBlock && can) { e.preventDefault(); void save(true); } }}>
-      <div className="row"><h1>{doc ? `Edit draft ${NOUN[kind]}` : `New ${NOUN[kind]}`}</h1><span className="chip draft">draft</span><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
+      <div hidden={tab === 'files'}>
       <p className="sub">Ctrl or Cmd + Enter saves and posts. Every figure below is calculated by the engine. Enter the amounts exactly as the vendor charged them, tax included.</p>
       <Err msg={error} issues={issues} />
       <div className="card"><div className="grid2">
@@ -298,72 +364,126 @@ function DocEditor({ kind, doc, prefillVendor, fmt, accounts, settings, onBack, 
         </div>
         <div className="muted" style={{ textAlign: 'right', fontSize: 12 }}>{settings.amountDecimals} decimal places</div>
       </div>
-      {doc && <Attachments kind={kind} id={doc.id} />}
-      <div className="row">
+      <SlideoutActions>
+        {doc && <button className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>}
         <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
         <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
-        {doc && <button className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>}
-        {postBlock && <span className="muted">{postBlock}</span>}
+      </SlideoutActions>
+      {postBlock && <p className="muted">{postBlock}</p>}
       </div>
+      <div hidden={tab !== 'files'}>{doc && <Attachments kind={kind} id={doc.id} bare />}</div>
     </div>
   );
 }
 
-/** Void, with the engine saying up front whether it can be done on the chosen date. */
-function VoidPanel({ base, id, label, onDone }: { base: string; id: string; label: string; onDone: () => void }) {
+function VoidButton({ base, id, label, onDone }: { base: string; id: string; label: string; onDone: () => void }) {
   const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn danger" disabled={!can} onClick={() => setOpen(true)}>Void</button>
+      {open && <VoidModal base={base} id={id} label={label} onDone={() => { setOpen(false); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** Void, with the engine saying up front whether it can be done on the chosen date. Not dismissible: only Cancel or Void ends it, so a half-typed reason is never lost. */
+function VoidModal({ base, id, label, onDone, onClose }: { base: string; id: string; label: string; onDone: () => void; onClose: () => void }) {
   const [date, setDate] = useState(todayIso());
   const [reason, setReason] = useState('');
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => { api<CheckResult>('POST', `/api/${base}/${id}/void-check`, { date }).then(setCheck).catch(() => setCheck(null)); }, 150);
     return () => clearTimeout(t);
   }, [base, id, date]);
-  const blocked = !check || !check.ok || reason.trim().length < 3;
+  const blocked = !check || !check.ok || reason.trim().length < 3 || busy;
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try { await api('POST', `/api/${base}/${id}/void`, { date, reason }); onDone(); } catch (e) { fail(e, setError); setBusy(false); }
+  };
   return (
-    <div className="card"><b>Void {label}</b>
-      <p className="muted" style={{ margin: '4px 0 10px' }}>Voiding keeps the record and its number and adds a mirror entry to the books. Use it to correct a mistake.</p>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end' }}>
-        <div><label className="f">Void date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-        <div><label className="f">Reason</label><input style={{ width: 260 }} value={reason} placeholder="At least 3 characters" onChange={(e) => setReason(e.target.value)} /></div>
-        <button className="btn danger" disabled={!can || blocked} onClick={async () => { try { await api('POST', `/api/${base}/${id}/void`, { date, reason }); onDone(); } catch (e) { fail(e, setError); } }}>Void {label}</button>
-      </div>
-      {check && !check.ok && <div className="fielderr" style={{ marginTop: 8 }}>{check.message}</div>}
-    </div>
+    <Modal title={`Void ${label}`} onClose={onClose} dismissible={false}>
+      <form onSubmit={(e) => { e.preventDefault(); if (!blocked) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>Voiding keeps the record and its number and adds a mirror entry to the books. Use it to correct a mistake.</p>
+        <Err msg={error} />
+        <label className="f">Void date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        <label className="f" style={{ marginTop: 10 }}>Reason</label>
+        <input autoFocus style={{ width: '100%' }} value={reason} placeholder="At least 3 characters" onChange={(e) => setReason(e.target.value)} />
+        {check && !check.ok && <div className="fielderr" style={{ marginTop: 8 }}>{check.message}</div>}
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn danger" disabled={blocked}>Void {label}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
-function ApplyPanel({ endpoint, onDone, title }: { endpoint: string; onDone: () => void; title: string }) {
+/** An action button that opens a modal to apply what is left of a prepayment or vendor credit to one of the vendor's open bills. */
+function ApplyButton({ endpoint, title, label = 'Apply', onDone }: { endpoint: string; title: string; label?: string; onDone: () => void }) {
   const can = useCan()('sales.write');
   const opts = useGet<PurchaseApplyOptions>(`${endpoint}/apply-options`);
+  const [open, setOpen] = useState(false);
+  const o = opts.data;
+  const none = !o || o.bills.length === 0;
+  return (
+    <>
+      <button className="btn primary" disabled={!can || none} title={!o ? 'Loading…' : none ? 'This vendor has no open bills to apply it to' : title} onClick={() => setOpen(true)}>{label}</button>
+      {open && o && <ApplyModal endpoint={endpoint} title={title} o={o} onDone={() => { setOpen(false); opts.reload(); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function ApplyModal({ endpoint, title, o, onDone, onClose }: { endpoint: string; title: string; o: PurchaseApplyOptions; onDone: () => void; onClose: () => void }) {
   const [billId, setBillId] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayIso());
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
-  const o = opts.data;
-  if (!o || o.bills.length === 0) return <div className="card"><b>{title}</b><p className="muted" style={{ marginBottom: 0 }}>{o ? 'This vendor has no open bills to apply it to.' : 'Loading…'}</p></div>;
+  const [busy, setBusy] = useState(false);
+  const ready = !!billId && !!amount && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', `${endpoint}/apply`, { billId, amount, date }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
   return (
-    <div className="card"><b>{title}</b> <span className="muted">· {o.remainder} available</span>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end', marginTop: 8 }}>
-        <div><label className="f">Bill</label>
-          <select value={billId} onChange={(e) => { setBillId(e.target.value); setAmount(o.bills.find((b) => b.billId === e.target.value)?.suggested ?? ''); }}>
-            <option value="">Choose…</option>{o.bills.map((b) => <option key={b.billId} value={b.billId}>{b.label} · owes {b.balance}</option>)}</select></div>
-        <div><label className="f">Amount</label><input className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
-        <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />{issueAt(issues, 'date') && <div className="fielderr">{issueAt(issues, 'date')}</div>}</div>
-        <button className="btn primary" disabled={!can || !billId || !amount} onClick={async () => { setError(null); setIssues([]); try { await api('POST', `${endpoint}/apply`, { billId, amount, date }); onDone(); } catch (e) { fail(e, setError, setIssues); } }}>Apply</button>
-      </div>
-    </div>
+    <Modal title={title} onClose={onClose} dismissible={false}>
+      <form onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>{o.remainder} available to apply.</p>
+        <Err msg={error} />
+        <label className="f">Bill</label>
+        <select autoFocus style={{ width: '100%' }} value={billId} onChange={(e) => { setBillId(e.target.value); setAmount(o.bills.find((b) => b.billId === e.target.value)?.suggested ?? ''); }}>
+          <option value="">Choose…</option>{o.bills.map((b) => <option key={b.billId} value={b.billId}>{b.label} · owes {b.balance}</option>)}</select>
+        <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <div><label className="f">Amount</label><input className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
+          <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />{issueAt(issues, 'date') && <div className="fielderr">{issueAt(issues, 'date')}</div>}</div>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={!ready}>Apply</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
-function RefundPanel({ vendorId, sourceKind, sourceId, remainder, accounts, settings, onDone }: {
-  vendorId: string; sourceKind: 'prepayment' | 'vendor_credit'; sourceId: string; remainder: string; accounts: Account[]; settings: Settings; onDone: () => void;
-}) {
+type RefundSource = { vendorId: string; sourceKind: 'prepayment' | 'vendor_credit'; sourceId: string; remainder: string; accounts: Account[]; settings: Settings; onDone: () => void };
+
+/** An action button that opens a modal to take what is left of a prepayment or vendor credit back from the vendor as money. */
+function RefundButton(p: RefundSource) {
   const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn" disabled={!can} onClick={() => setOpen(true)}>Refund</button>
+      {open && <RefundModal {...p} onDone={() => { setOpen(false); p.onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function RefundModal({ vendorId, sourceKind, sourceId, remainder, accounts, settings, onDone, onClose }: RefundSource & { onClose: () => void }) {
   const banks = accounts.filter((a) => a.type === 'asset' && !a.archived && a.id !== settings.receivablesAccountId && a.id !== settings.prepaymentsAccountId);
   const [amount, setAmount] = useState(remainder);
   const [accountId, setAccountId] = useState(banks[0]?.id ?? '');
@@ -372,23 +492,38 @@ function RefundPanel({ vendorId, sourceKind, sourceId, remainder, accounts, sett
   const [reference, setReference] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const ready = !!accountId && !!amount && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', '/api/vendor-refunds', { vendorId, date, sourceKind, sourceId, amount, accountId, method, reference }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
   return (
-    <div className="card"><b>Get a refund from the vendor</b> <span className="muted">· {remainder} available</span>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end', marginTop: 8 }}>
-        <div><label className="f">Amount</label><input className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
-        <div><label className="f">Paid into</label><select value={accountId} onChange={(e) => setAccountId(e.target.value)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></div>
-        <div><label className="f">Method</label><select value={method} onChange={(e) => setMethod(e.target.value)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</select></div>
-        <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />{issueAt(issues, 'date') && <div className="fielderr">{issueAt(issues, 'date')}</div>}</div>
-        <div><label className="f">Reference</label><input value={reference} onChange={(e) => setReference(e.target.value)} /></div>
-        <button className="btn primary" disabled={!can || !accountId || !amount} onClick={async () => { setError(null); setIssues([]); try { await api('POST', '/api/vendor-refunds', { vendorId, date, sourceKind, sourceId, amount, accountId, method, reference }); onDone(); } catch (e) { fail(e, setError, setIssues); } }}>Record refund</button>
-      </div>
-    </div>
+    <Modal title="Get a refund from the vendor" onClose={onClose} dismissible={false}>
+      <form onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>{remainder} available to refund.</p>
+        <Err msg={error} />
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div><label className="f">Amount</label><input autoFocus className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
+          <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />{issueAt(issues, 'date') && <div className="fielderr">{issueAt(issues, 'date')}</div>}</div>
+        </div>
+        <label className="f" style={{ marginTop: 10 }}>Paid into</label>
+        <select style={{ width: '100%' }} value={accountId} onChange={(e) => setAccountId(e.target.value)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select>
+        <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <div><label className="f">Method</label><select value={method} onChange={(e) => setMethod(e.target.value)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</select></div>
+          <div style={{ flex: 1 }}><label className="f">Reference</label><input style={{ width: '100%' }} value={reference} onChange={(e) => setReference(e.target.value)} /></div>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }}>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={!ready}>Record refund</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
-function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
-  kind: Kind; doc: AnyDoc; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; reload: () => void;
+function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, onBack, reload }: {
+  tab: string; kind: Kind; doc: AnyDoc; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; reload: () => void;
 }) {
   const can = useCan()('sales.write');
   const base = BASE[kind];
@@ -397,8 +532,8 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); reload(); } catch (e) { fail(e, setError); } };
   return (
     <>
-      <div className="row"><h1>{doc.label}</h1><Chip s={doc.displayStatus} /><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
-      <p className="sub"><a href="#vendor" onClick={(e) => { e.preventDefault(); go('vendors', { vendorId: doc.vendorId }); }}>{doc.vendorName}</a> · {kind === 'bill' ? `billed ${doc.billDate}, due ${doc.dueDate}` : doc.date}{doc.vendorRef ? ` · their number ${doc.vendorRef}` : ''}</p>
+      <div hidden={tab === 'files'}>
+      <p className="sub">{doc.label} · <a href="#vendor" onClick={(e) => { e.preventDefault(); go('vendors', { vendorId: doc.vendorId }); }}>{doc.vendorName}</a> · {kind === 'bill' ? `billed ${doc.billDate}, due ${doc.dueDate}` : doc.date}{doc.vendorRef ? ` · their number ${doc.vendorRef}` : ''}</p>
       <Err msg={error} />
       {doc.status === 'voided' && <div className="banner warn">This {NOUN[kind]} was voided{doc.voidReason ? `: ${doc.voidReason}` : ''}. It stays on record and its number is not reused.</div>}
       {doc.memo && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{doc.memo}</div>}
@@ -435,19 +570,22 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
         </div>
       )}
 
+      {posted && can && <SlideoutActions><VoidButton base={base} id={doc.id} label={NOUN[kind]} onDone={reload} /></SlideoutActions>}
       {posted && kind === 'bill' && doc.balance !== '0' && (
-        <div className="row" style={{ marginBottom: 12 }}>
-          <button className="btn primary" disabled={!can} onClick={() => go('billpayments', { newFor: doc.vendorId, billId: doc.id, billBalance: doc.balance })}>Pay this bill</button>
-        </div>
+        <SlideoutActions>
+          <button className="btn primary" disabled={!can} onClick={() => go('billpayments', { newFor: doc.vendorId, billId: doc.id, billBalance: doc.balance })}>Pay</button>
+        </SlideoutActions>
       )}
       {posted && kind === 'vendor_credit' && doc.remainder !== '0' && (
         <>
-          <ApplyPanel endpoint={`/api/vendor-credits/${doc.id}`} title="Apply to a bill" onDone={reload} />
-          <RefundPanel vendorId={doc.vendorId} sourceKind="vendor_credit" sourceId={doc.id} remainder={doc.remainder} accounts={accounts} settings={settings} onDone={reload} />
+          <SlideoutActions>
+            <RefundButton vendorId={doc.vendorId} sourceKind="vendor_credit" sourceId={doc.id} remainder={doc.remainder} accounts={accounts} settings={settings} onDone={reload} />
+            <ApplyButton endpoint={`/api/vendor-credits/${doc.id}`} title="Apply to a bill" onDone={reload} />
+          </SlideoutActions>
         </>
       )}
-      <Attachments kind={kind} id={doc.id} />
-      {posted && can && <VoidPanel base={base} id={doc.id} label={NOUN[kind]} onDone={reload} />}
+      </div>
+      <div hidden={tab !== 'files'}><Attachments kind={kind} id={doc.id} bare /></div>
     </>
   );
 }
@@ -460,8 +598,12 @@ export function BillPayments({ fmt, go, params, accounts, settings }: { fmt: Fmt
   const list = useGet<BillPayment[]>('/api/bill-payments');
   const [q, setQ] = useSearch();
   const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.vendorName, p.date, p.method, p.status, fmt(p.amount), p.amount));
-  if (view === 'new') return <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
-  if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
+  const open = view ? (list.data ?? []).find((x) => x.id === view) : undefined;
+  // amber while a prepayment is still unspent, green once settled, none when voided
+  const tone = view === 'new' ? 'draft' : open?.status === 'posted' ? (open.remainder !== '0' ? 'draft' : 'posted') : open?.status === 'voided' ? 'danger' : undefined;
+  const [tab, setTab] = useState('details');
+  const close = () => { setView(null); list.reload(); };
+  const openPayment = (id: string | null) => { setTab('details'); setView(id); };
   return (
     <>
       <h1 className="sronly">Bill payments</h1>
@@ -472,17 +614,23 @@ export function BillPayments({ fmt, go, params, accounts, settings }: { fmt: Fmt
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Vendor</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Prepaid</th></tr></thead>
             <tbody>{shown.map((p) => (
-              <tr key={p.id} className="click" onClick={() => setView(p.id)}><td>{p.label}</td><td>{p.vendorName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
+              <tr key={p.id} className={'click' + (view === p.id ? ' selected' : '')} aria-selected={view === p.id} onClick={() => openPayment(p.id)}><td>{p.label}</td><td>{p.vendorName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
                 <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
             </tbody>
           </table></div>
         )}
       </FitCard>
+      {view && <Slideout slim tone={tone} title={view === 'new' ? 'New payment' : open ? `${cap(open.status)} - ${open.vendorName}` : 'Bill payment'} onClose={close}
+        tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files', disabled: view === 'new', hint: 'Record the payment first, then attach files' }]} tab={tab} onTab={setTab}>
+        {view === 'new'
+          ? <PaymentForm key="new" fmt={fmt} accounts={accounts} settings={settings} prefill={params} onOpen={(id) => { list.reload(); openPayment(id); }} />
+          : <PaymentDetail key={view} onChanged={() => list.reload()} tab={tab} id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} />}
+      </Slideout>}
     </>
   );
 }
 
-function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt: Fmt; accounts: Account[]; settings: Settings; prefill?: any; onBack: () => void; onOpen: (id: string) => void }) {
+function PaymentForm({ fmt, accounts, settings, prefill, onOpen }: { fmt: Fmt; accounts: Account[]; settings: Settings; prefill?: any; onOpen: (id: string) => void }) {
   const can = useCan()('sales.write');
   const vendors = useGet<Vendor[]>('/api/vendors');
   const banks = accounts.filter((a) => a.type === 'asset' && !a.archived && a.id !== settings.receivablesAccountId && a.id !== settings.prepaymentsAccountId);
@@ -515,7 +663,6 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
   const block = !vendorId ? 'Choose a vendor' : !preview ? 'Checking…' : !preview.valid ? (preview.issues[0]?.message ?? 'Complete the form first') : null;
   return (
     <>
-      <div className="row"><h1>Pay a vendor</h1><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
       <p className="sub">Tick off the bills this payment covers. Whatever is left over stays as a prepayment with the vendor.</p>
       <Err msg={error} issues={issues} />
       <div className="card"><div className="grid2">
@@ -549,26 +696,28 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
           </div>
         </div>
       )}
-      <div className="row">
+      <SlideoutActions>
         <button className="btn primary" disabled={busy || !can || !!block} title={block ?? ''} onClick={async () => { setBusy(true); setError(null); try { const p = await api<BillPayment>('POST', '/api/bill-payments', body); onOpen(p.id); } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); } }}>Record payment</button>
-        {block && <span className="muted">{block}</span>}
-      </div>
+      </SlideoutActions>
+      {block && <p className="muted">{block}</p>}
     </>
   );
 }
 
-function PaymentDetail({ id, fmt, go, accounts, settings, onBack }: { id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void }) {
+function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { onChanged?: () => void; tab: string; id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const pay = useGet<BillPayment>(`/api/bill-payments/${id}`);
+  const refresh = () => { pay.reload(); onChanged?.(); }; // the screen's own copy and the header above it
   const [error, setError] = useState<string | null>(null);
   const p = pay.data;
-  if (!p) return <><div className="row"><button className="btn" onClick={onBack}>Back</button></div><Err msg={pay.error} /></>;
+  if (!p) return pay.error ? <Err msg={pay.error} /> : <span className="muted">Loading…</span>;
   const posted = p.status === 'posted';
-  const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); pay.reload(); } catch (e) { fail(e, setError); } };
+  const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); refresh(); } catch (e) { fail(e, setError); } };
   return (
     <>
-      <div className="row"><h1>{p.label}</h1><Chip s={p.status} /><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
-      <p className="sub"><a href="#v" onClick={(e) => { e.preventDefault(); go('vendors', { vendorId: p.vendorId }); }}>{p.vendorName}</a> · {p.date} · {p.method}{p.reference ? ` · ${p.reference}` : ''} · from {p.accountName}</p>
+      {posted && can && <SlideoutActions><VoidButton base="bill-payments" id={p.id} label="payment" onDone={refresh} /></SlideoutActions>}
+      <div hidden={tab === 'files'}>
+      <p className="sub">{p.label} · <a href="#v" onClick={(e) => { e.preventDefault(); go('vendors', { vendorId: p.vendorId }); }}>{p.vendorName}</a> · {p.date} · {p.method}{p.reference ? ` · ${p.reference}` : ''} · from {p.accountName}</p>
       <Err msg={error} />
       {p.status === 'voided' && <div className="banner warn">This payment was voided{p.voidReason ? `: ${p.voidReason}` : ''}. It stays on record and the bills it paid are open again.</div>}
       <div className="card">
@@ -594,12 +743,14 @@ function PaymentDetail({ id, fmt, go, accounts, settings, onBack }: { id: string
       )}
       {posted && p.remainder !== '0' && (
         <>
-          <ApplyPanel endpoint={`/api/bill-payments/${p.id}`} title="Apply the prepayment to a bill" onDone={pay.reload} />
-          <RefundPanel vendorId={p.vendorId} sourceKind="prepayment" sourceId={p.id} remainder={p.remainder} accounts={accounts} settings={settings} onDone={pay.reload} />
+          <SlideoutActions>
+            <RefundButton vendorId={p.vendorId} sourceKind="prepayment" sourceId={p.id} remainder={p.remainder} accounts={accounts} settings={settings} onDone={refresh} />
+            <ApplyButton endpoint={`/api/bill-payments/${p.id}`} title="Apply the prepayment to a bill" label="Prepayment" onDone={refresh} />
+          </SlideoutActions>
         </>
       )}
-      <Attachments kind="bill_payment" id={p.id} />
-      {posted && can && <VoidPanel base="bill-payments" id={p.id} label="payment" onDone={pay.reload} />}
+      </div>
+      <div hidden={tab !== 'files'}><Attachments kind="bill_payment" id={p.id} bare /></div>
     </>
   );
 }

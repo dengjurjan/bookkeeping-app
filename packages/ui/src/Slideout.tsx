@@ -1,0 +1,49 @@
+import { createContext, useContext, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+export type SlideoutTab = { id: string; label: string; disabled?: boolean; hint?: string };
+
+/** Where the action section of the open slideout is, so whatever is inside it can put its buttons there with <SlideoutActions>. */
+const ActionSlot = createContext<HTMLElement | null>(null);
+
+/** Puts its children (buttons) in the slideout's action section: the right end of the tab row. Renders nothing outside a tabbed slideout. */
+export function SlideoutActions({ children }: { children: React.ReactNode }) {
+  const slot = useContext(ActionSlot);
+  return slot ? createPortal(children, slot) : null;
+}
+
+/**
+ * A panel that slides in over the right of the page without moving it; the page stays usable: another row can be opened without closing it.
+ * It closes only through its own close button.
+ *  - `tone` colours the header by state (draft amber, posted green, reversal striped, danger red for something voided); `slim` makes the header compact (the default is the standard size).
+ *  - With `tabs`, a tab row sits right below the header and the active tab's content (the children) fills a card that takes all the
+ *    remaining width and height. The right end of the tab row is the action section: any action button goes there, via <SlideoutActions>.
+ */
+export function Slideout({ title, tone, slim, tabs, tab, onTab, onClose, children }: {
+  title: string; tone?: 'draft' | 'posted' | 'reversal' | 'danger'; slim?: boolean; tabs?: SlideoutTab[]; tab?: string; onTab?: (id: string) => void; onClose: () => void; children: React.ReactNode;
+}) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <aside className={'slideout' + (tabs ? ' tabbed' : '')} role="complementary" aria-label={title}>
+      <div className={'slideout-head' + (tone ? ' ' + tone : '') + (slim ? ' slim' : '')}>
+        <h2 title={title}>{title}</h2>
+        <button className="slideout-x" aria-label="Close" title="Close" onClick={onClose}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" /></svg>
+        </button>
+      </div>
+      {tabs ? (
+        <div className="slideout-body">
+          <div className="slideout-tabrow">
+            <div className="tabs" role="tablist">
+              {tabs.map((t) => (
+                <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'on' : ''} disabled={t.disabled} title={t.disabled ? t.hint : undefined} onClick={() => onTab?.(t.id)}>{t.label}</button>
+              ))}
+            </div>
+            <div className="slideout-actions" ref={setSlot} />
+          </div>
+          <ActionSlot.Provider value={slot}><div className="slideout-card" role="tabpanel">{children}</div></ActionSlot.Provider>
+        </div>
+      ) : <div className="slideout-body">{children}</div>}
+    </aside>
+  );
+}

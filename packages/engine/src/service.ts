@@ -8,6 +8,7 @@ import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
 import { createBank } from './bank.ts';
+import { createBillScan } from './bill-scan.ts';
 import { createPayables } from './payables.ts';
 import { z, type ZodType } from 'zod';
 import {
@@ -1130,6 +1131,18 @@ export function createService(
     db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod, isPeriodClosed,
   });
 
+  // Dropping a vendor's bill: read it, find or make the vendor, make a draft bill, attach the file. It uses the same functions a person's click does.
+  const billScan = createBillScan({
+    db, tx, requirePerm: () => requirePerm('sales.write'), getSettings: () => getSettings() as any, today,
+    ops: () => ({
+      createVendor: (i) => payables.api.createVendor(i) as { id: string; name: string },
+      createBillDraft: (i) => payables.api.createBillDraft(i) as unknown as { id: string; label: string },
+      addAttachment: (i) => productivity.api.addAttachment(i),
+      createAccount: (i) => createAccount(i) as { id: string },
+      listAccounts: () => listAccounts() as any,
+    }),
+  });
+
   // ---------- reports ----------
   type Bal = { id: string; code: string; name: string; type: string; normal: string; archived: boolean; debit: bigint; credit: bigint; balance: bigint };
 
@@ -1587,6 +1600,7 @@ export function createService(
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,
+    startBillDrop: billScan.start, billDropProgress: billScan.progress,
     cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary, setCashFlow,
   };
 }
