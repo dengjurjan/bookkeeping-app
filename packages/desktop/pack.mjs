@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkBuild } from './release-guard.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
@@ -20,4 +21,6 @@ if (process.env.BOOKS_UPDATE_URL) args.push('-c.publish.provider=generic', `-c.p
 if (process.env.CSC_NAME && (what === 'mac' || what === 'dir')) args.push(`-c.mac.identity=${process.env.CSC_NAME}`, '-c.mac.hardenedRuntime=true');
 const signing = !!(process.env.CSC_LINK || process.env.CSC_NAME);
 if (!signing) { process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'; console.log('No signing certificate supplied: this build will be UNSIGNED.'); }
+const problems = checkBuild({ release: process.env.BOOKS_RELEASE === '1', signing, updateUrl: process.env.BOOKS_UPDATE_URL });
+if (problems.length) { for (const p of problems) console.error('Refusing to build: ' + p); process.exit(1); }
 execFileSync(join(root, 'node_modules', '.bin', 'electron-builder'), args, { cwd: here, stdio: 'inherit', env: process.env });

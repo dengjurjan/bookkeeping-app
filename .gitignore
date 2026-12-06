@@ -2,6 +2,8 @@
 node_modules/
 data/
 *.books
+*.books-*
+*.books.*
 dist/
 packages/desktop/release/
 packages/desktop/stage/

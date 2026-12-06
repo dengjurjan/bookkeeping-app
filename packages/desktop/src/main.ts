@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { createApp } from '../../engine/src/server.ts';
+import { createApp, limitRequests } from '../../engine/src/server.ts';
+import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,7 +52,7 @@ async function startEngine(): Promise<void> {
     }
   }
   const uiDir = join(here, 'ui');
-  server = createServer(createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET }));
+  server = limitRequests(createServer(createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET })));
   // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
   // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
   const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
@@ -117,7 +118,8 @@ function openOutside(url: string) {
 
 // ------------------------------------------------------------------ messages from the screens
 function registerIpc() {
-  const trusted = (e: Electron.IpcMainInvokeEvent) => !!e.senderFrame && e.senderFrame.url.startsWith(origin);
+  // Only the app's own top-level page: exactly this origin (not one that merely starts with it), and not a frame inside it.
+  const trusted = (e: Electron.IpcMainInvokeEvent) => !!e.senderFrame && !!mainWindow && e.senderFrame === mainWindow.webContents.mainFrame && sameOrigin(e.senderFrame.url, origin);
   ipcMain.handle('books:pick-backup', async (e) => {
     if (!trusted(e)) return null;
     const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose a company or backup file', properties: ['openFile'], filters: [{ name: 'Company files', extensions: ['books'] }] });

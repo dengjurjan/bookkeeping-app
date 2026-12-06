@@ -18,6 +18,7 @@ import { ApiError, type Service } from './service.ts';
 import { createWorkspace, type Workspace } from './workspace.ts';
 import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
 import type { VoidKind } from './sales.ts';
+import { sameOrigin } from './origin.ts';
 
 const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
@@ -53,6 +54,14 @@ const STATIC_TYPES: Record<string, string> = {
 /** What the built screens may load: only themselves. No outside scripts, no framing, and files only as blob: for the PDF viewer. */
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src blob:; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+/** Limits on how long one request may take to arrive, so a slow or stalled sender cannot hold the engine open. Call it on every server made from createApp. */
+export function limitRequests<T extends { headersTimeout: number; requestTimeout: number; keepAliveTimeout: number }>(server: T): T {
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 120_000; // the largest upload is 10 MB and comes from this computer
+  server.keepAliveTimeout = 5_000;
+  return server;
+}
+
 export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?: string; secret?: string } = {}) {
   const uiRoot = opts.uiDir ? resolve(opts.uiDir) : null;
   const log: LogEntry[] = [];
@@ -61,9 +70,13 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
   async function readBody(req: IncomingMessage, MAX_BODY = DEFAULT_BODY): Promise<unknown> {
     const chunks: Buffer[] = [];
     let size = 0;
+    // A sender that says up front how big the body is gets its answer at once, without sending it.
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_BODY) { req.resume(); throw new ApiError(413, 'too_large', 'Request body is too large'); }
     for await (const c of req) {
       size += (c as Buffer).length;
-      if (size > 20 * MAX_BODY) { req.destroy(); throw new ApiError(413, 'too_large', 'Request body is too large'); }
+      // Past the limit a little more is read, so an honest sender still gets a clean answer; a sender that keeps going is cut off.
+      if (size > 2 * MAX_BODY) { req.destroy(); throw new ApiError(413, 'too_large', 'Request body is too large'); }
       if (size <= MAX_BODY) chunks.push(c as Buffer); // past the limit: keep reading so the sender gets a clean answer, but keep nothing
     }
     if (size > MAX_BODY) throw new ApiError(413, 'too_large', 'Request body is too large');
@@ -81,11 +94,8 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     const host = req.headers.host ?? '';
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
     const origin = req.headers.origin;
-    if (origin) {
-      let oh = '';
-      try { oh = new URL(origin).host; } catch { /* falls through to refusal */ }
-      if (oh !== host) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
-    }
+    // The whole origin must match, scheme included: this engine speaks plain http on the loopback address, so https://localhost:4000 is another site.
+    if (origin && !sameOrigin(origin, `http://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
   }
 
   /** The shell's secret, when there is one: constant-time, and a request without it never reaches any route. */
@@ -536,7 +546,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     else throw e;
   }
   const port = Number(arg('--port') ?? process.env.PORT ?? 4000);
-  createServer(createApp(workspace, { devLog: true })).listen(port, '127.0.0.1', () => {
+  // The developer log keeps (redacted) request and response bodies in memory, so it is off unless asked for: BOOKS_DEV_LOG=1 (the `engine` script sets it).
+  limitRequests(createServer(createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1' }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on http://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
 }

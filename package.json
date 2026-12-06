@@ -7,13 +7,15 @@
     "packages/*"
   ],
   "scripts": {
-    "engine": "node --watch packages/engine/src/server.ts",
+    "engine": "BOOKS_DEV_LOG=1 node --watch packages/engine/src/server.ts",
     "ui": "vite packages/ui",
     "test": "node --test packages/shared/test/*.test.ts packages/engine/test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.json && tsc -p packages/desktop/tsconfig.json",
     "desktop:build": "node packages/desktop/build.mjs",
     "desktop:pack": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs dir",
     "desktop:dist": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs mac",
+    "desktop:release": "node packages/desktop/build.mjs && BOOKS_RELEASE=1 node packages/desktop/pack.mjs mac",
+    "package:source": "node scripts/package-source.mjs",
     "seed": "node scripts/seed-sample.ts"
   },
   "dependencies": {
