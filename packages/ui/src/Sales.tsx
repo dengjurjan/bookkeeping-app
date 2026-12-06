@@ -1,5 +1,6 @@
 // Sales screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { confirmBox } from './Confirm';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   api, ApiFailure, openFile,
@@ -42,7 +43,7 @@ const blankCustomer = { name: '', email: '', phone: '', address: '', taxId: '', 
 
 export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number }) {
   const can = useCan()('sales.write');
-  const [view, setView] = useState<string | null>(params?.customerId ?? null);
+  const [view, setView] = useState<string | null>(params?.customerId ?? (params?.create ? 'new' : null));
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Customer[]>('/api/customers');
   if (view) return <CustomerView id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
@@ -50,8 +51,7 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
   return (
     <>
       <div className="row"><h1>Customers</h1><span className="spacer" />
-        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label>
-        <button className="btn primary" disabled={!can} onClick={() => setView('new')}>New customer</button></div>
+        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
       <p className="sub">Who you sell to, what they owe, and any credit they hold with you.</p>
       <Err msg={list.error} />
       <div className="card">
@@ -113,7 +113,7 @@ function CustomerView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: strin
           <button className="btn primary" disabled={!can || !form.name.trim()} onClick={save}>{isNew ? 'Create customer' : 'Save changes'}</button>
           {c && !c.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
           {c?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
-          {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={() => { if (confirm(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
+          {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
         </div>
         {c && !c.archived && archiveCheck.data?.ok === false && <p className="muted" style={{ marginBottom: 0 }}>Cannot archive yet: {archiveCheck.data.message}</p>}
       </div>
@@ -158,15 +158,14 @@ const NOUN = { invoice: 'invoice', credit_memo: 'credit memo' } as const;
 export function Documents({ kind, fmt, go, params, accounts, settings }: { kind: Kind; fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const base = BASE[kind];
-  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor ? 'new' : null));
+  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const [filter, setFilter] = useState('all');
   const list = useGet<(Invoice | CreditMemo)[]>(`/api/${base}?status=${filter}`);
   const filters = kind === 'invoice' ? ['all', 'draft', 'open', 'overdue', 'paid', 'voided'] : ['all', 'draft', 'available', 'used', 'voided'];
   if (view) return <DocView kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   return (
     <>
-      <div className="row"><h1>{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1><span className="spacer" />
-        <button className="btn primary" disabled={!can} onClick={() => setView('new')}>{kind === 'invoice' ? 'New invoice' : 'New credit memo'}</button></div>
+      <div className="row"><h1>{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1></div>
       <p className="sub">{kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'}</p>
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
       <Err msg={list.error} />
@@ -267,7 +266,7 @@ function DocEditor({ kind, doc, prefillCustomer, fmt, accounts, settings, onBack
       onOpen(saved.id);
     } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); }
   };
-  const del = async () => { if (doc && confirm('Delete this draft?')) { try { await api('DELETE', `/api/${base}/${doc.id}`); onBack(); } catch (e) { fail(e, setError, setIssues); } } };
+  const del = async () => { if (doc && await confirmBox('Delete this draft?')) { try { await api('DELETE', `/api/${base}/${doc.id}`); onBack(); } catch (e) { fail(e, setError, setIssues); } } };
   const merged = [...issues, ...(preview?.issues ?? [])];
   const inv = (customerInvoices.data ?? []).filter((i) => i.status === 'posted');
 
@@ -483,7 +482,7 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
             <div><label className="f">Date</label><input type="date" value={wo.date} onChange={(e) => setWo({ ...wo, date: e.target.value })} /></div>
             <div><label className="f">Reason</label><input style={{ width: 260 }} value={wo.reason} onChange={(e) => setWo({ ...wo, reason: e.target.value })} /></div>
             <button className="btn danger" disabled={!can || !wo.reason.trim()} onClick={async () => { setWoIssues([]); try { await api('POST', `/api/invoices/${doc.id}/write-off`, wo); setWo(null); reload(); } catch (e) { fail(e, setError, setWoIssues); } }}>Write off</button>
-            <button className="btn" onClick={() => setWo(null)}>Cancel</button>
+            <button className="btn cancel" onClick={() => setWo(null)}>Cancel</button>
           </div>
         </div>
       )}
@@ -503,13 +502,13 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
 
 export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
-  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor ? 'new' : null));
+  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const list = useGet<Payment[]>('/api/payments');
   if (view === 'new') return <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
   return (
     <>
-      <div className="row"><h1>Payments</h1><span className="spacer" /><button className="btn primary" disabled={!can} onClick={() => setView('new')}>Record payment</button></div>
+      <div className="row"><h1>Payments</h1></div>
       <p className="sub">Money received from customers. Anything not applied to an invoice stays as credit on the customer's account.</p>
       <Err msg={list.error} />
       <div className="card">
@@ -672,13 +671,13 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
               <td><input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></td>
               <td className="num"><input className="amt" style={{ width: 80 }} disabled={editing.used} value={editing.ratePercent} onChange={(e) => setEditing({ ...editing, ratePercent: e.target.value })} />%</td>
               <td><select disabled={editing.used} value={editing.accountId} onChange={(e) => setEditing({ ...editing, accountId: e.target.value })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></td>
-              <td className="num"><button className="btn primary" onClick={() => run(() => api('PUT', `/api/tax-rates/${t.id}`, { name: editing.name, ratePercent: editing.ratePercent, accountId: editing.accountId }))}>Save</button> <button className="btn" onClick={() => setEditing(null)}>Cancel</button></td>
+              <td className="num"><button className="btn primary" onClick={() => run(() => api('PUT', `/api/tax-rates/${t.id}`, { name: editing.name, ratePercent: editing.ratePercent, accountId: editing.accountId }))}>Save</button> <button className="btn cancel" onClick={() => setEditing(null)}>Cancel</button></td>
             </>) : (<>
               <td>{t.name} {t.archived && <span className="chip draft">archived</span>}</td><td className="num">{t.ratePercent}%</td><td className="muted">{t.accountCode} · {t.accountName}</td>
               <td className="num">
                 <button className="btn" disabled={!can} onClick={() => setEditing({ id: t.id, name: t.name, ratePercent: t.ratePercent, accountId: t.accountId, used: t.used })}>Edit</button>{' '}
                 <button className="btn" disabled={!can} onClick={() => run(() => api('POST', `/api/tax-rates/${t.id}/${t.archived ? 'unarchive' : 'archive'}`))}>{t.archived ? 'Restore' : 'Archive'}</button>{' '}
-                {!t.used && <button className="btn danger" disabled={!can} onClick={() => { if (confirm(`Delete ${t.name}?`)) void run(() => api('DELETE', `/api/tax-rates/${t.id}`)); }}>Delete</button>}
+                {!t.used && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void run(() => api('DELETE', `/api/tax-rates/${t.id}`)); }}>Delete</button>}
               </td></>)}
           </tr>))}
         </tbody>

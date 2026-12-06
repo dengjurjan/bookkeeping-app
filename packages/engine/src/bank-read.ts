@@ -85,7 +85,7 @@ export type TableRead = { lines: ReadLine[]; ignoredRows: number; issues: Issue[
  * ignored and counted; any other row that cannot be read is an issue naming the row and its text. Amounts are returned for a bank
  * account's point of view: money in is plus, money out minus (the same for a card: a purchase is money out).
  */
-export function readTable(rows: string[][], m: BankMapping): TableRead {
+export function readTable(rows: string[][], m: BankMapping, opts: { lenient?: boolean } = {}): TableRead {
   const issues: Issue[] = [];
   const bad = (i: number, cells: string[], what: string) => {
     if (issues.length < MAX_ISSUES) issues.push({ path: `row ${i + 1}`, message: `Row ${i + 1} (${snippet(cells)}) ${what}` });
@@ -100,8 +100,10 @@ export function readTable(rows: string[][], m: BankMapping): TableRead {
     const dateRaw = at(cells, m.dateColumn);
     const amountCells = m.amount.kind === 'signed' ? [at(cells, m.amount.column)] : [at(cells, m.amount.outColumn), at(cells, m.amount.inColumn)];
     if (dateRaw === '' && amountCells.every((c) => c === '')) { ignored++; return; }
+    if (opts.lenient && amountCells.every((c) => c === '')) { ignored++; return; }
     let date = '';
-    try { date = parseDate(dateRaw, m.dateFormat); } catch (e) { bad(i, cells, `has a date that ${(e as Error).message}`); return; }
+    // a PDF has paragraphs, addresses and footnotes among its rows: a row whose date cell is not a date is not a transaction. The add-up proof catches a real row dropped this way.
+    try { date = parseDate(dateRaw, m.dateFormat); } catch (e) { if (opts.lenient) { ignored++; return; } bad(i, cells, `has a date that ${(e as Error).message}`); return; }
     let amount = 0n;
     try {
       if (m.amount.kind === 'signed') {

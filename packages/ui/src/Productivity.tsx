@@ -1,5 +1,6 @@
 // M7 screens: attachments on records, recurring templates, and data in and out.
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
+import { confirmBox } from './Confirm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -49,7 +50,7 @@ export function Attachments({ kind, id, perm = 'sales.write' }: { kind: string; 
         <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
           <tr key={a.id}><td><a href="#file" onClick={(e) => { e.preventDefault(); downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
             <td className="muted">{kb(a.size)} · {a.createdAt.slice(0, 10)} · {a.createdBy}</td>
-            <td className="num">{a.canDelete ? <button className="btn" disabled={!can} onClick={async () => { if (!confirm(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
+            <td className="num">{a.canDelete ? <button className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
               : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}
         </tbody></table>
       )}
@@ -218,7 +219,7 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
           ? <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/pause`, {}))}>Pause</button>
           : <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/resume`, {}))}>Resume</button>)}
         {t && t.active && t.due > 0 && <button className="btn" disabled={!can} onClick={() => act(async () => { const r = await api<RunResult>('POST', `/api/recurring/${id}/run`, {}); if (r.errors.length) setError(`Stopped: ${r.errors[0].message}`); else toast(`Created ${r.created.length}.`); })}>Run now ({t.due})</button>}
-        {t && !t.hasRuns && <button className="btn danger" disabled={!can} onClick={() => { if (confirm(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
+        {t && !t.hasRuns && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
       </div>
       {t && (runs.data ?? []).length > 0 && (
         <div className="card" style={{ marginTop: 12 }}><b>What it has created</b>

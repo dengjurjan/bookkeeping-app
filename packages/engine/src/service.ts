@@ -299,11 +299,11 @@ export function createService(
     EXISTS(SELECT 1 FROM company_settings s WHERE s.retained_earnings_account_id = a.id) AS is_retained_earnings,
     EXISTS(SELECT 1 FROM company_settings s WHERE a.id IN (s.receivables_account_id, s.deposits_account_id, s.payables_account_id, s.prepayments_account_id)) AS is_control FROM accounts a`;
 
-  function insertAccount(a: { code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense' }) {
+  function insertAccount(a: { code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'; cashFlow?: string }) {
     const id = randomUUID();
     const normal = a.type === 'asset' || a.type === 'expense' ? 'debit' : 'credit';
     db.prepare('INSERT INTO accounts(id, code, name, type, normal_balance, created_at, cash_flow) VALUES (?,?,?,?,?,?,?)').run(
-      id, a.code, a.name, a.type, normal, now(), defaultCashFlow(a.type, a.name),
+      id, a.code, a.name, a.type, normal, now(), a.cashFlow ?? defaultCashFlow(a.type, a.name),
     );
     return id;
   }
@@ -317,6 +317,11 @@ export function createService(
     const a = validate(accountInput, input);
     const dup = db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(a.code);
     if (dup) throw new ApiError(409, 'duplicate_code', `Account code ${a.code} already exists`);
+    if (a.cashFlow !== undefined) { // the same rule as changing it later: only what fits the type
+      const allowed = a.type === 'asset' ? ['cash', 'operating', 'investing'] : a.type === 'liability' ? ['operating', 'financing'] : a.type === 'equity' ? ['financing'] : [];
+      if (!allowed.includes(a.cashFlow))
+        throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'cashFlow', message: allowed.length ? `A ${a.type} account can be ${allowed.join(', ')}` : `A ${a.type} account has no place on the cash flow statement` }]);
+    }
     return tx(() => {
       const id = insertAccount(a);
       log('accounts', id, 'create', a);

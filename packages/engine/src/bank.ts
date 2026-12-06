@@ -9,8 +9,9 @@ import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { parseCsv } from './dataio.ts';
+import { extractPdfTable, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
-import { bankCodeInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
+import { bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'bank.write';
@@ -59,6 +60,7 @@ export function createBank(ctx: BankCtx) {
     account: ReturnType<typeof accountFor>;
     delimiter: ',' | ';' | '\t';
     sha256: string;
+    fileBytes: Buffer;
     ignoredRows: number;
     lines: (ReadLine & { fingerprint: string; duplicate: boolean })[];
     opening: bigint | null;
@@ -69,26 +71,59 @@ export function createBank(ctx: BankCtx) {
     previous: { closing: bigint; periodTo: string } | null;
   };
 
+  const decodePdf = (b64: string): Buffer => {
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(b64)) throw refuse(422, 'bad_pdf', 'The PDF was not sent correctly.', [{ path: 'pdfBase64', message: 'The PDF was not sent correctly.' }]);
+    const b = Buffer.from(b64, 'base64');
+    if (b.length > 10 * 1024 * 1024) throw refuse(422, 'bad_pdf', 'The file is larger than 10 MB.', [{ path: 'pdfBase64', message: 'The file is larger than 10 MB.' }]);
+    return b;
+  };
+  /** The table of cells a PDF's text makes. The reading runs in its own process with limits; a problem is told in plain words. */
+  const readPdf = (bytes: Buffer): PdfTable => {
+    try { return extractPdfTable(bytes); } catch (e) {
+      if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
+      throw e;
+    }
+  };
+  /** Shows what a PDF's text looks like as a table, so the person can say which column is which. Saves nothing. */
+  function readPdfTable(input: unknown) {
+    requirePerm('bank.write');
+    const v = ctx.validate(bankPdfInput, input);
+    const bytes = decodePdf(v.pdfBase64);
+    const t = readPdf(bytes);
+    const MAX = 400;
+    return {
+      rows: t.rows.slice(0, MAX), rowCount: t.rows.length, columns: Math.max(0, ...t.rows.map((r) => r.length)), sha256: createHash('sha256').update(bytes).digest('hex'),
+      mode: t.mode, mapping: t.mapping, hints: t.hints, notes: t.notes,
+    };
+  }
+
   function analyze(raw: unknown): Analysis {
     const input = ctx.validate(bankStatementInput, raw);
     const account = accountFor(input.accountId);
     const side = BigInt(account.side);
     const issues: Issue[] = [];
     const notes: string[] = [];
-    const sha256 = createHash('sha256').update(input.csv, 'utf8').digest('hex');
+    const pdfBytes = input.pdfBase64 !== undefined ? decodePdf(input.pdfBase64) : null;
+    const fileBytes = pdfBytes ?? Buffer.from(input.csv!, 'utf8');
+    const sha256 = createHash('sha256').update(fileBytes).digest('hex');
     const done = (p: Partial<Analysis>): Analysis => ({
-      ok: issues.length === 0, issues, notes, input, account, delimiter: ',', sha256, ignoredRows: 0, lines: [], opening: null, closing: null,
+      ok: issues.length === 0, issues, notes, input, account, delimiter: ',', sha256, fileBytes, ignoredRows: 0, lines: [], opening: null, closing: null,
       periodFrom: null, periodTo: null, skippedAmount: 0n, previous: null, ...p,
     });
 
     const before = db.prepare('SELECT created_at, filename FROM bank_statements WHERE account_id = ? AND sha256 = ?').get(account.id, sha256) as Row | undefined;
     if (before) issues.push({ path: 'file', message: `This exact file was already imported as “${before.filename}” on ${String(before.created_at).slice(0, 10)}.` });
 
-    const delimiter = input.delimiter ?? detectDelimiter(input.csv);
-    const rows = parseCsv(input.csv, delimiter);
-    const read = readTable(rows, input.mapping);
+    const delimiter = input.delimiter ?? (pdfBytes ? ',' : detectDelimiter(input.csv!));
+    const pdf = pdfBytes ? readPdf(pdfBytes) : null;
+    const rows = pdf ? pdf.rows : parseCsv(input.csv!, delimiter);
+    // when the PDF was read as lines the rows have one fixed shape, so the mapping is the engine's, not the browser's
+    const mapping = pdf?.mapping ?? input.mapping;
+    if (pdf) notes.push(...pdf.notes);
+    const read = readTable(rows, mapping, { lenient: pdf !== null });
     issues.push(...read.issues);
     if (read.issues.length) return done({ delimiter, ignoredRows: read.ignoredRows });
+    if (!read.lines.length && pdf) { issues.push({ path: 'file', message: 'No transactions were found in this PDF. It may not be a bank or card statement (a payment advice, receipt or invoice, for example), or its layout is not one this program can read yet. A CSV download from your bank always works.' }); return done({ delimiter, ignoredRows: read.ignoredRows }); }
     if (!read.lines.length) { issues.push({ path: 'file', message: 'No transactions were found with this mapping. Check which rows to skip and which columns hold the date and the amount.' }); return done({ delimiter, ignoredRows: read.ignoredRows }); }
 
     // order, and the running balance if the file has one
@@ -111,7 +146,7 @@ export function createBank(ctx: BankCtx) {
     // opening and closing: what the person says, what the file's running balance says; they must agree
     const parseBal = (label: string, s: string | null | undefined): bigint | null => {
       if (s === null || s === undefined || s.trim() === '') return null;
-      try { return parseMoney(s, input.mapping.numberStyle) * side; } catch (e) { issues.push({ path: label, message: `The ${label} balance ${(e as Error).message}` }); return null; }
+      try { return parseMoney(s, mapping.numberStyle) * side; } catch (e) { issues.push({ path: label, message: `The ${label} balance ${(e as Error).message}` }); return null; }
     };
     const userOpen = parseBal('opening', input.openingBalance);
     const userClose = parseBal('closing', input.closingBalance);
@@ -123,10 +158,32 @@ export function createBank(ctx: BankCtx) {
     // a file read with the opposite balance sign is internally consistent whichever way it is read, so only the person's own figure can confirm it
     if (ordered.flipped && userClose === null)
       issues.push({ path: 'closing', message: 'The balances in this file run the opposite way to what this account type suggests, and a mirror-image reading adds up just as well. Enter the closing balance exactly as printed on the statement to confirm which way it is.' });
-    const opening = userOpen ?? fileOpen;
-    const closing = userClose ?? fileClose;
+    // a PDF states its own opening and closing balance in words; used only where the person gave none and the file has no running balance
+    const hint = (h: { amount: string } | null | undefined): bigint | null => { if (!h) return null; try { return parseMoney(h.amount, 'plain') * side; } catch { return null; } };
+    const hintOpen = fileOpen === null && userOpen === null ? hint(pdf?.hints?.opening) : null;
+    const hintClose = fileClose === null && userClose === null ? hint(pdf?.hints?.closing) : null;
+    if (hintOpen !== null) notes.push(`Opening balance taken from the PDF (“${pdf!.hints!.opening!.source}”).`);
+    if (hintClose !== null) notes.push(`Closing balance taken from the PDF (“${pdf!.hints!.closing!.source}”).`);
+    const opening = userOpen ?? fileOpen ?? hintOpen;
+    const closing = userClose ?? fileClose ?? hintClose;
+    // the statement's own count and totals of credits and debits must be reproduced by the lines read, independently of the balances
+    if (pdf?.mode === 'lines') {
+      const h = pdf.hints!;
+      const ins = lines.filter((l) => l.amount > 0n), outs = lines.filter((l) => l.amount < 0n);
+      const tot = (xs: typeof lines) => xs.reduce((a, l) => a + (l.amount < 0n ? -l.amount : l.amount), 0n);
+      const check = (what: string, hh: { count: number | null; total: string; source: string } | null, xs: typeof lines) => {
+        if (!hh) return;
+        let t: bigint | null = null; try { t = parseMoney(hh.total, 'plain'); } catch { /* not a number */ }
+        if (t === null) return;
+        if (tot(xs) !== t || (hh.count !== null && hh.count !== xs.length))
+          issues.push({ path: 'file', message: `The statement says “${hh.source}”, but the lines read from it are ${xs.length} ${what} totalling ${show(tot(xs))}. A line was missed or misread.` });
+        else notes.push(`The ${xs.length} ${what} read match the statement's own total (“${hh.source}”).`);
+      };
+      check('credits', h.credits, ins);
+      check('debits', h.debits, outs);
+    }
     if (opening === null || closing === null)
-      issues.push({ path: 'balances', message: 'Enter the opening and the closing balance from the statement; this file has no running balance to take them from.' });
+      issues.push({ path: 'balances', message: 'Enter the opening and the closing balance from the statement; this file has no running balance to take them from, and none was found in its text.' });
 
     // the rule that matters: the statement adds up
     const sum = lines.reduce((a, l) => a + l.amount, 0n);
@@ -217,7 +274,7 @@ export function createBank(ctx: BankCtx) {
         `INSERT INTO bank_statements(id, account_id, source, filename, sha256, file_data, period_from, period_to, opening_balance, closing_balance,
            line_count, skipped_count, skipped_amount, gap_reason, created_by, created_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(id, a.account.id, 'csv', a.input.filename, a.sha256, Buffer.from(a.input.csv, 'utf8'), a.periodFrom, a.periodTo, a.opening, a.closing,
+      ).run(id, a.account.id, a.input.pdfBase64 !== undefined ? 'pdf' : 'csv', a.input.filename, a.sha256, a.fileBytes, a.periodFrom, a.periodTo, a.opening, a.closing,
         stored.length, a.lines.length - stored.length, a.skippedAmount, a.input.gapReason?.trim() || null, ctx.actor(), ctx.now());
       const ins = db.prepare('INSERT INTO bank_lines(id, statement_id, account_id, seq, date, description, amount, balance_after, fingerprint) VALUES (?,?,?,?,?,?,?,?,?)');
       for (const l of stored) ins.run(randomUUID(), id, a.account.id, l.seq, l.date, l.description, l.amount, l.balance, l.fingerprint);
@@ -307,12 +364,12 @@ export function createBank(ctx: BankCtx) {
 
   function statementFile(id: string) {
     requirePerm('read');
-    const r = db.prepare('SELECT filename, sha256, file_data FROM bank_statements WHERE id = ?').get(id) as Row | undefined;
+    const r = db.prepare('SELECT filename, source, sha256, file_data FROM bank_statements WHERE id = ?').get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', 'Statement not found');
     const bytes = Buffer.from(r.file_data as Uint8Array);
     if (createHash('sha256').update(bytes).digest('hex') !== r.sha256)
       throw refuse(500, 'statement_file_corrupt', 'The stored copy of this file no longer matches what was imported. Restore a backup to recover it.');
-    return { filename: r.filename as string, bytes };
+    return { filename: r.filename as string, bytes, source: r.source as 'csv' | 'pdf' };
   }
 
   // ================================================================= deciding about a line
@@ -478,7 +535,7 @@ export function createBank(ctx: BankCtx) {
 
   return {
     api: {
-      previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
+      readPdfTable, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
       listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,

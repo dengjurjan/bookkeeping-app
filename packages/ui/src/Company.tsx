@@ -49,7 +49,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel }: { onOpened: () =
     <>
       <Problem error={error} />
       <div className="card">
-        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn" onClick={onCancel}>Cancel</button>}</div>
+        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn cancel" onClick={onCancel}>Cancel</button>}</div>
         {files.length === 0 ? <p className="muted">No company files yet. Create one below.</p> : (
           <table style={{ marginTop: 8 }}>
             <thead><tr><th>Company</th><th>File</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>

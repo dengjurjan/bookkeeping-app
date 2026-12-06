@@ -17,3 +17,4 @@ packages/desktop/stage/
 *.keystore
 *.mobileprovision
 .claude/settings.local.json
+.build/

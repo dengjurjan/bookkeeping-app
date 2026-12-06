@@ -1,5 +1,6 @@
 // Purchase screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { confirmBox } from './Confirm';
 import { useEffect, useMemo, useState } from 'react';
 import {
   api,
@@ -18,7 +19,7 @@ const blankVendor = { name: '', email: '', phone: '', address: '', taxId: '', te
 
 export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number }) {
   const can = useCan()('sales.write');
-  const [view, setView] = useState<string | null>(params?.vendorId ?? null);
+  const [view, setView] = useState<string | null>(params?.vendorId ?? (params?.create ? 'new' : null));
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Vendor[]>('/api/vendors');
   if (view) return <VendorView id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
@@ -26,8 +27,7 @@ export function Vendors({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; p
   return (
     <>
       <div className="row"><h1>Vendors</h1><span className="spacer" />
-        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label>
-        <button className="btn primary" disabled={!can} onClick={() => setView('new')}>New vendor</button></div>
+        <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
       <p className="sub">Who you buy from, what you owe them, and any credit they hold for you.</p>
       <Err msg={list.error} />
       <div className="card">
@@ -89,7 +89,7 @@ function VendorView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: string;
           <button className="btn primary" disabled={!can || !form.name.trim()} onClick={save}>{isNew ? 'Create vendor' : 'Save changes'}</button>
           {v && !v.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/vendors/${id}/archive`))}>Archive</button>}
           {v?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/vendors/${id}/unarchive`))}>Restore</button>}
-          {v && !v.hasDocuments && <button className="btn danger" disabled={!can} onClick={() => { if (confirm(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
+          {v && !v.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
         </div>
         {v && !v.archived && archiveCheck.data?.ok === false && <p className="muted" style={{ marginBottom: 0 }}>Cannot archive yet: {archiveCheck.data.message}</p>}
       </div>
@@ -133,15 +133,14 @@ const NOUN = { bill: 'bill', vendor_credit: 'vendor credit' } as const;
 export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings }: { kind: Kind; fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const base = BASE[kind];
-  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor ? 'new' : null));
+  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const [filter, setFilter] = useState('all');
   const list = useGet<(Bill | VendorCredit)[]>(`/api/${base}?status=${filter}`);
   const filters = kind === 'bill' ? ['all', 'draft', 'open', 'overdue', 'paid', 'voided'] : ['all', 'draft', 'available', 'used', 'voided'];
   if (view) return <DocView kind={kind} id={view} prefillVendor={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   return (
     <>
-      <div className="row"><h1>{kind === 'bill' ? 'Bills' : 'Vendor credits'}</h1><span className="spacer" />
-        <button className="btn primary" disabled={!can} onClick={() => setView('new')}>{kind === 'bill' ? 'New bill' : 'New vendor credit'}</button></div>
+      <div className="row"><h1>{kind === 'bill' ? 'Bills' : 'Vendor credits'}</h1></div>
       <p className="sub">{kind === 'bill' ? 'Once posted, a bill is locked. A mistake is fixed by voiding it and entering a new one.' : 'A vendor credit reduces what you owe a vendor. Apply it to a bill or take a refund.'}</p>
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
       <Err msg={list.error} />
@@ -242,7 +241,7 @@ function DocEditor({ kind, doc, prefillVendor, fmt, accounts, settings, onBack, 
       onOpen(saved.id);
     } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); }
   };
-  const del = async () => { if (doc && confirm('Delete this draft?')) { try { await api('DELETE', `/api/${base}/${doc.id}`); onBack(); } catch (e) { fail(e, setError, setIssues); } } };
+  const del = async () => { if (doc && await confirmBox('Delete this draft?')) { try { await api('DELETE', `/api/${base}/${doc.id}`); onBack(); } catch (e) { fail(e, setError, setIssues); } } };
   const merged = [...issues, ...(preview?.issues ?? [])];
   const postedBills = (vendorBills.data ?? []).filter((b) => b.status === 'posted');
 
@@ -453,13 +452,13 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
 
 export function BillPayments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
-  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor ? 'new' : null));
+  const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const list = useGet<BillPayment[]>('/api/bill-payments');
   if (view === 'new') return <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
   if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
   return (
     <>
-      <div className="row"><h1>Bill payments</h1><span className="spacer" /><button className="btn primary" disabled={!can} onClick={() => setView('new')}>Pay a vendor</button></div>
+      <div className="row"><h1>Bill payments</h1></div>
       <p className="sub">Money you paid to vendors. Anything not applied to a bill stays as a prepayment on the vendor's account.</p>
       <Err msg={list.error} />
       <div className="card">

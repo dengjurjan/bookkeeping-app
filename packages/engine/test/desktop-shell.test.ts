@@ -20,7 +20,8 @@ test('the window cannot reach Node, other sites, or anything but the app', () =>
   assert.match(main, /will-navigate/);
   assert.match(main, /setWindowOpenHandler/);
   assert.match(main, /requestSingleInstanceLock/);
-  assert.match(main, /listen\(0, '127\.0\.0\.1'/); // a private port, on this computer only
+  assert.match(main, /listen\(p, '127\.0\.0\.1'/); // a private port, on this computer only (the last one used if free, else any free one)
+  assert.equal((main.match(/\.listen\(/g) ?? []).length, 1, 'the engine is started in exactly one place, and that place names the loopback address');
   assert.doesNotMatch(main, /listen\([^)]*'0\.0\.0\.0'/);
   assert.match(main, /devTools: IS_DEV/);
 });

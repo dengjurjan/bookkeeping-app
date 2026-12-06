@@ -57,6 +57,8 @@ export const accountInput = z.object({
   code: z.string().regex(/^[0-9A-Za-z.-]{1,12}$/, 'Letters, digits, dot or dash (max 12)'),
   name: requiredText(120),
   type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
+  /** Where its movements appear on the cash flow statement. Left out, it is worked out from the type and name; 'cash' makes an asset a bank or cash account. */
+  cashFlow: z.enum(['cash', 'operating', 'investing', 'financing']).optional(),
 });
 export type AccountInput = z.infer<typeof accountInput>;
 
@@ -412,7 +414,9 @@ const looseAmount = z.string().trim().max(40);
 export const bankStatementInput = z.object({
   accountId: z.string().min(1, 'Choose the account').max(64),
   filename: z.string().trim().min(1, 'Choose a file').max(400),
-  csv: z.string().min(1, 'The file is empty').max(5_000_000, 'The file is larger than 5 MB'),
+  csv: z.string().min(1, 'The file is empty').max(5_000_000, 'The file is larger than 5 MB').optional(),
+  /** A PDF statement instead of a CSV: the file as base64. The engine reads its text itself; nothing the browser extracted is trusted. */
+  pdfBase64: z.string().min(1).max(14_000_000, 'The file is larger than 10 MB').optional(),
   mapping: bankMapping,
   /** Left out, it is worked out from the file (comma, semicolon or tab). */
   delimiter: z.enum([',', ';', '\t']).nullable().optional(),
@@ -425,8 +429,10 @@ export const bankStatementInput = z.object({
   skipDuplicates: z.boolean().optional(),
   /** Needed when the opening balance is not the previous statement's closing balance. */
   gapReason: z.string().trim().max(300).nullable().optional(),
-});
+}).refine((v) => (v.csv !== undefined) !== (v.pdfBase64 !== undefined), { message: 'Send either a CSV file or a PDF file', path: ['csv'] });
 export type BankStatementInput = z.infer<typeof bankStatementInput>;
+
+export const bankPdfInput = z.object({ pdfBase64: z.string().min(1, 'The file is empty').max(14_000_000, 'The file is larger than 10 MB') });
 
 export const bankMatchInput = z.object({
   paymentId: z.string().min(1).max(64).optional(),

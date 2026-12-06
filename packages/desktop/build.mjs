@@ -29,11 +29,19 @@ await build({
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
 });
 cpSync(join(here, 'src', 'preload.cjs'), join(stage, 'preload.cjs'));
+// the statement PDF reader runs as its own short-lived process (see packages/engine/src/pdf-text.ts), next to the bundle
+cpSync(join(root, 'packages', 'engine', 'src', 'pdf-worker.mjs'), join(stage, 'pdf-worker.mjs'));
+
+// the text recognition helper for scanned statements (macOS only: it uses Apple's Vision framework)
+if (process.platform === 'darwin') {
+  run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-ocr.swift'), '-o', join(stage, 'books-ocr')]);
+} else console.log('Skipping the text recognition helper: it is built on a Mac only, so scanned statements are not readable in this build.');
 
 // 3. what the installed app is made of
 const deps = {
   'better-sqlite3-multiple-ciphers': rootPkg.dependencies['better-sqlite3-multiple-ciphers'],
   pdfkit: rootPkg.dependencies.pdfkit,
+  'pdfjs-dist': rootPkg.dependencies['pdfjs-dist'],
   'electron-updater': JSON.parse(readFileSync(join(root, 'node_modules', 'electron-updater', 'package.json'), 'utf8')).version,
 };
 writeFileSync(join(stage, 'package.json'), JSON.stringify({

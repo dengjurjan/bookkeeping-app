@@ -34,14 +34,14 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(
 .menutoggle:hover { color: var(--accent); }
 .menutoggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 nav { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 8px; position: sticky; top: 0; height: 100vh; }
-nav .company { font-size: 13.5px; color: var(--muted); padding: 6px 10px 14px; }
+nav .company { font-size: 13.5px; color: var(--muted); padding: 4px 10px 8px; margin-top: auto; }
 nav button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 10px 10px; border-radius: 8px; font: inherit; font-size: 15.5px; color: var(--ink); cursor: pointer; }
 nav { overflow-y: auto; display: flex; flex-direction: column; }
 nav > * { flex: none; }
 .app.dev-open nav { height: calc(100vh - 300px); }
 nav .navgroup, nav .navtop { margin: 2px 0; }
 /* Admin sits at the foot of the menu, just above the signed-in person. */
-nav .navgroup.bottom { margin-top: auto; margin-bottom: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+nav .navgroup.bottom { margin-top: 0; margin-bottom: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 nav .navgroup.bottom + .who { margin-top: 0; }
 nav .navtitle { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 16.5px; }
 nav .navtitle .chev { flex: none; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
@@ -55,7 +55,7 @@ nav .navicon { flex: none; color: var(--muted); }
 nav .navtop.on .navicon, nav .navtitle.has-current .navicon { color: var(--accent); }
 nav button:hover { background: var(--bg); }
 nav button.on { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-weight: 600; }
-main { padding: 26px 32px; max-width: 1050px; }
+main { padding: 26px 14px 14px; }
 h1 { margin: 0 0 4px; font-size: 22px; }
 .sub { color: var(--muted); margin: 0 0 20px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px; }
@@ -107,8 +107,6 @@ label.f { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4
 .dev .s2 { color: #5fd39a; } .dev .s4 { color: #f0c36a; } .dev .s5 { color: #ff8a80; }
 .dev pre { margin: 6px 0 4px; white-space: pre-wrap; word-break: break-all; color: #aab2c0; }
 .dev button { background: #1c2027; color: #d7dbe3; border: 1px solid #2d323b; border-radius: 6px; padding: 2px 9px; font: inherit; cursor: pointer; }
-.devtoggle { position: fixed; right: 14px; bottom: 14px; z-index: 11; }
-.app.dev-open .devtoggle { bottom: 312px; }
 
 nav .who { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 0 0 4px; border-top: 1px solid var(--line); font-weight: 600; position: sticky; bottom: 0; background: var(--panel); }
 nav .who button.whoname { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; width: auto; padding: 4px 6px; font-weight: 600; }
@@ -256,3 +254,22 @@ nav .whoswitch:hover { color: var(--ink); }
 .chart .netdot.neg { fill: var(--bad); }
 .key.netkey { background: none; position: relative; }
 .key.netkey::after { content: ''; position: absolute; left: -1px; right: -1px; top: 50%; height: 2px; margin-top: -1px; background: var(--muted); border-radius: 1px; }
+
+.newmenu { position: relative; margin-left: auto; top: 10px; }
+.newmenu-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 210px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.newmenu-pop > [role=group]:not(:last-child) { border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 6px; }
+.newmenu-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px 10px 4px; }
+.newmenu-item { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink); font: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+.newmenu-item:hover, .newmenu-item:focus-visible { background: var(--hover, rgba(127,127,127,.15)); outline: none; }
+
+.modal { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); padding: 20px 22px; width: min(560px, calc(100vw - 32px)); box-shadow: 0 16px 48px rgba(0,0,0,.4); }
+.modal::backdrop { background: rgba(0,0,0,.5); }
+.modal input, .modal select { height: 36px; box-sizing: border-box; }
+.modal select { appearance: none; -webkit-appearance: none; min-width: 130px; padding: 0 34px 0 12px; cursor: pointer; font-weight: 500;
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center; }
+.modal select:hover { border-color: var(--accent); }
+.scrolltable { flex: 1; min-height: 120px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.scrolltable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.scrolltable .btn { white-space: nowrap; }
+button.btn.cancel { border-color: transparent; background: transparent; color: var(--muted); }
+button.btn.cancel:hover:not(:disabled), button.btn.cancel:focus-visible { border-color: var(--warn); color: var(--warn); }

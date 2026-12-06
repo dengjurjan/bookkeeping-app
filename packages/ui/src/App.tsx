@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { confirmBox } from './Confirm';
 import { formatAmount, formatCompact } from '@shared';
 import {
   api, ApiFailure, getToken, setToken, SHOW_DEV_PANEL,
@@ -13,7 +14,7 @@ import { ProfileScreen } from './Profile.tsx';
 import { ChooseCompany, CompanyScreen } from './Company.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
-import { BankScreen } from './Bank.tsx';
+import { BankScreen, useFit } from './Bank.tsx';
 import { HealthScreen, useHealth } from './Health.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
@@ -186,11 +187,10 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           onMouseEnter={() => { if (!menuOpen) setPeek(true, 120); }} onMouseLeave={() => setPeek(false, 180)}
           onFocus={() => { if (!menuOpen) setPeek(true); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPeek(false); }}
           onClick={(e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.classList.contains('navtitle')) { setPeek(false); (document.activeElement as HTMLElement | null)?.blur(); } }}>
-          <div className="company">{settings.name} · {settings.currency}</div>
           {groups.map((g) => {
             if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
               const here = g.items.some(isCurrent);
-              return <div key={g.title} className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div>;
+              return <Fragment key={g.title}><div className="company">{settings.name} · {settings.currency}</div><div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
             }
             if (g.items.length === 1) { const [t, text, p] = g.items[0]; return <button key={g.title} title={g.title} className={'navtop' + (isCurrent(g.items[0]) ? ' on' : '')} aria-current={isCurrent(g.items[0]) ? 'page' : undefined} onClick={() => go(t, p)}><NavIcon name={g.title} /><span>{text}</span></button>; }
             const hasCurrent = g.items.some(isCurrent);
@@ -199,7 +199,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
             return (
               <div key={g.title} className={'navgroup' + (g.title === 'Administration' ? ' bottom' : '')}>
                 <button className={'navtitle' + (hasCurrent ? ' has-current' : '')} aria-expanded={open && expanded} title={g.title}
-                  onClick={() => { if (!expanded) { setMenu(true); setPickedGroup(g.title); } else if (!open) setPickedGroup(g.title); else if (!hasCurrent) setPickedGroup(''); }}>
+                  onClick={() => { if (!expanded) { setPeek(true); setPickedGroup(g.title); } else if (!open) setPickedGroup(g.title); else if (!hasCurrent) setPickedGroup(''); }}>
                   <span className="navlabel"><NavIcon name={g.title} /><span>{g.title}</span></span><svg className={'chev' + (open ? ' open' : '')} aria-hidden="true" viewBox="0 0 12 12" width="14" height="14"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
                 {open && expanded && <div role="group" aria-label={g.title} className="navitems">
@@ -226,6 +226,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
             <div role="navigation" aria-label="You are here">
               <ol>{crumbTrail.map((c, i) => <li key={i} aria-current={i === crumbTrail.length - 1 ? 'page' : undefined}>{c}</li>)}</ol>
             </div>
+            <NewMenu can={can} go={go} />
           </div>
           {tab === 'dashboard' && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
           {tab === 'customers' && <Customers key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} />}
@@ -245,18 +246,17 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           {tab === 'recurring' && <Recurring accounts={accounts} go={go} />}
           {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
-          {tab === 'journal' && <Journal accounts={accounts} settings={settings} fmt={fmt} />}
-          {tab === 'accounts' && <Accounts accounts={accounts} onChanged={reload} />}
+          {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
+          {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}
           {tab === 'periods' && <Periods fmt={fmt} />}
           {tab === 'reports' && <Reports key={params?.report ?? 'home'} report={(params?.report ?? 'home') as ReportTab} fmt={fmt} accounts={accounts} go={go} />}
-          {tab === 'admin' && <AdminHome go={go} healthBad={!!health && !health.ok} />}
+          {tab === 'admin' && <AdminHome go={go} healthBad={!!health && !health.ok} devOpen={devOpen} onToggleDev={() => setDevOpen(!devOpen)} />}
           {tab === 'audit' && <Audit />}
           {tab === 'users' && <Users me={me} onChanged={() => { void reload(); }} onProfile={(u) => { if (u.id === me.id) setMeNow(u); }} />}
           {tab === 'profile' && <ProfileScreen me={me} onChanged={setMeNow} />}
           {tab === 'company' && <CompanyTab onSwitched={onReboot} />}
           {tab === 'settings' && <SettingsScreen settings={settings} accounts={accounts} onSaved={(s) => setSettings(s)} />}
         </main>
-        {SHOW_DEV_PANEL && <button className="btn devtoggle" onClick={() => setDevOpen(!devOpen)}>{devOpen ? 'Hide' : 'Show'} developer panel</button>}
         {SHOW_DEV_PANEL && devOpen && <DevPanel />}
       </div>
     </CanContext.Provider>
@@ -265,10 +265,10 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
 
 // ---------------------------------------------------------------- Journal
 
-function Journal({ accounts, settings, fmt }: { accounts: Account[]; settings: Settings; fmt: (v: string) => string }) {
+function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; settings: Settings; fmt: (v: string) => string; create?: boolean }) {
   const can = useCan();
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [open, setOpen] = useState<string | 'new' | null>(null);
+  const [open, setOpen] = useState<string | 'new' | null>(create ? 'new' : null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -286,7 +286,7 @@ function Journal({ accounts, settings, fmt }: { accounts: Account[]; settings: S
 
   return (
     <>
-      <div className="row"><h1>Journal</h1><span className="spacer" /><button className="btn primary" disabled={!can('entries.write')} title={can('entries.write') ? '' : 'Your role cannot enter transactions'} onClick={() => setOpen('new')}>New entry</button></div>
+      <div className="row"><h1>Journal</h1></div>
       <p className="sub">Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.</p>
       <Notify kind="err" message={error} />
       <div className="card">
@@ -382,14 +382,14 @@ function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
     });
     if (ok) onClose();
   };
-  const del = async () => { if (entry && confirm('Delete this draft?') && await run(() => api('DELETE', `/api/entries/${entry.id}`))) onClose(); };
+  const del = async () => { if (entry && await confirmBox('Delete this draft?') && await run(() => api('DELETE', `/api/entries/${entry.id}`))) onClose(); };
   const reverse = async () => {
-    if (entry && confirm(`Reverse entry ${entry.number} on ${reverseDate}? A new posted entry with debits and credits swapped will be added.`)
+    if (entry && await confirmBox(`Reverse entry ${entry.number} on ${reverseDate}? A new posted entry with debits and credits swapped will be added.`)
       && await run(() => api('POST', `/api/entries/${entry.id}/reverse`, { date: reverseDate }))) onClose();
   };
   const reverseAndReenter = async () => {
     if (!entry) return;
-    if (!confirm(`Reverse entry ${entry.number} on ${reverseDate} and open a copy to correct?`)) return;
+    if (!await confirmBox(`Reverse entry ${entry.number} on ${reverseDate} and open a copy to correct?`)) return;
     let draftId = '';
     const ok = await run(async () => { draftId = (await api<{ draft: Entry }>('POST', `/api/entries/${entry.id}/reverse-and-reenter`, { date: reverseDate })).draft.id; });
     if (ok) onOpen(draftId);
@@ -504,9 +504,19 @@ function EntryEditor({ accounts, settings, fmt, entry, onClose, onOpen }: {
 
 // ---------------------------------------------------------------- Accounts
 
-function Accounts({ accounts, onChanged }: { accounts: Account[]; onChanged: () => void }) {
+/** A name that is almost always income or expense, given as an asset or liability: its entries would stay out of the income statement. Advisory only. */
+function suspectKind(type: string, name: string): 'income' | 'expense' | null {
+  if (type !== 'asset' && type !== 'liability') return null;
+  if (/\b(payable|receivable|prepaid|accrued|deferred|deposit|loan)\b/i.test(name)) return null; // balance-sheet uses of the same words
+  if (/\b(wages?|salar(?:y|ies)|payroll|rent|utilit(?:y|ies)|expenses?|fees?|cost of)\b/i.test(name)) return 'expense';
+  if (/\b(interest|revenue|income|sales)\b/i.test(name)) return 'income';
+  return null;
+}
+
+function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChanged: () => void; create?: boolean }) {
   const w = useCan()('accounts.write');
-  const [form, setForm] = useState({ code: '', name: '', type: 'expense' });
+  const [form, setForm] = useState({ code: '', name: '', type: '', bank: false });
+  const [adding, setAdding] = useState(!!create);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [editing, setEditing] = useState<{ id: string; code: string; name: string } | null>(null);
@@ -514,19 +524,22 @@ function Accounts({ accounts, onChanged }: { accounts: Account[]; onChanged: () 
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
   const add = async () => {
     setError(null); setIssues([]);
-    try { await api('POST', '/api/accounts', form); setForm({ ...form, code: '', name: '' }); onChanged(); } catch (e) { fail(e); }
+    if (!form.type) { setIssues([{ path: 'type', message: 'Choose a type' }]); return; }
+    try { await api('POST', '/api/accounts', { code: form.code, name: form.name, type: form.type, ...(form.type === 'asset' && form.bank ? { cashFlow: 'cash' } : {}) }); setForm({ code: '', name: '', type: '', bank: false }); setAdding(false); onChanged(); } catch (e) { fail(e); }
   };
   const act = async (fn: () => Promise<unknown>) => { setError(null); setIssues([]); try { await fn(); setEditing(null); onChanged(); } catch (e) { fail(e); } };
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
   const shown = accounts.filter((a) => showArchived || !a.archived);
+  const frame = useRef<HTMLDivElement>(null);
+  useFit(frame);
   return (
-    <>
+    <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <div className="row"><h1>Accounts</h1><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></div>
       <p className="sub">Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.</p>
       <Notify kind="err" message={error} />
-      <div className="card">
-        <table>
+      <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
+        <div className="scrolltable" style={{ marginTop: 0 }}><table>
           <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th /></tr></thead>
           <tbody>{shown.map((a) => (
             <tr key={a.id}>
@@ -535,7 +548,7 @@ function Accounts({ accounts, onChanged }: { accounts: Account[]; onChanged: () 
                 <td><input style={{ width: '100%' }} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} className={iss('name') ? 'bad' : ''} /></td>
                 <td>{a.type}</td><td /><td />
                 <td className="num"><button className="btn primary" onClick={() => act(() => api('PUT', `/api/accounts/${a.id}`, { code: editing.code, name: editing.name }))}>Save</button>{' '}
-                  <button className="btn" onClick={() => setEditing(null)}>Cancel</button></td>
+                  <button className="btn cancel" onClick={() => setEditing(null)}>Cancel</button></td>
               </>) : (<>
                 <td>{a.code}</td><td>{a.name}</td><td>{a.type}</td>
                 <td>{a.cashFlow === null ? <span className="muted">—</span> : (
@@ -552,27 +565,40 @@ function Accounts({ accounts, onChanged }: { accounts: Account[]; onChanged: () 
                     : <button className="btn" disabled={a.isRetainedEarnings || a.hasBalance}
                         title={a.isRetainedEarnings ? 'This is the retained earnings account. Choose another in Settings first.' : a.hasBalance ? 'The balance must be zero before archiving' : ''}
                         onClick={() => act(() => api('POST', `/api/accounts/${a.id}/archive`))}>Archive</button>}{' '}
-                  {!a.hasHistory && !a.isRetainedEarnings && <button className="btn danger" onClick={() => { if (confirm(`Delete account ${a.code} ${a.name}?`)) void act(() => api('DELETE', `/api/accounts/${a.id}`)); }}>Delete</button>}
+                  {!a.hasHistory && !a.isRetainedEarnings && <button className="btn danger" onClick={async () => { if (await confirmBox(`Delete account ${a.code} ${a.name}?`)) void act(() => api('DELETE', `/api/accounts/${a.id}`)); }}>Delete</button>}
                   </>}
                 </td>
               </>)}
             </tr>))}
           </tbody>
-        </table>
+        </table></div>
       </div>
-      {w && <div className="card">
-        <b>Add account</b>
-        <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
-          <div><label className="f">Code</label><input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} className={iss('code') ? 'bad' : ''} style={{ width: 100 }} />{iss('code') && <div className="fielderr">{iss('code')}</div>}</div>
-          <div><label className="f">Name</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={iss('name') ? 'bad' : ''} style={{ width: 260 }} />{iss('name') && <div className="fielderr">{iss('name')}</div>}</div>
-          <div><label className="f">Type</label>
-            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-              {['asset', 'liability', 'equity', 'revenue', 'expense'].map((t) => <option key={t}>{t}</option>)}
-            </select></div>
-          <div style={{ paddingTop: 18 }}><button className="btn primary" onClick={add}>Add</button></div>
-        </div>
-      </div>}
-    </>
+      {w && adding && (
+        <Modal title="New account" onClose={() => { setAdding(false); setIssues([]); }}>
+          <p className="sub" style={{ marginTop: 0 }}>Accounts are where every transaction is recorded. Pick the type carefully: it cannot be changed once the account has history.</p>
+          <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
+            <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+              <div style={{ width: 90 }}><label className="f">Code</label>
+                <input autoFocus value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} className={iss('code') ? 'bad' : ''} style={{ width: '100%' }} />{iss('code') && <div className="fielderr">{iss('code')}</div>}</div>
+              <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
+                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={iss('name') ? 'bad' : ''} style={{ width: '100%' }} />{iss('name') && <div className="fielderr">{iss('name')}</div>}</div>
+              <div><label className="f">Type</label>
+                <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className={iss('type') ? 'bad' : ''}>
+                  <option value="" disabled>Choose…</option>
+                  {['asset', 'liability', 'equity', 'revenue', 'expense'].map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
+                </select>{iss('type') && <div className="fielderr">{iss('type')}</div>}</div>
+            </div>
+            {form.type === 'asset' && <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 }}><input type="checkbox" checked={form.bank} onChange={(e) => setForm({ ...form, bank: e.target.checked })} /> This is a bank or cash account <span className="muted" style={{ fontSize: 12 }}>(counts toward Cash &amp; Bank)</span></label>}
+            {suspectKind(form.type, form.name) && <div className="banner warn" style={{ marginTop: 12 }}>“{form.name.trim()}” sounds like an {suspectKind(form.type, form.name)} account. Entries against {form.type === 'asset' ? 'an' : 'a'} {form.type} account will not show up in {suspectKind(form.type, form.name) === 'income' ? 'revenue' : 'expenses'} on the dashboard or income statement. Choose {suspectKind(form.type, form.name) === 'income' ? 'Revenue' : 'Expense'} if that is what you mean; the type cannot be changed later.</div>}
+            {!form.type && <p className="muted" style={{ fontSize: 12, margin: '10px 0 0' }}>Bank and cash accounts are assets. A credit card is a liability.</p>}
+            <div className="row" style={{ marginTop: 14, justifyContent: 'space-between' }}>
+              <button type="button" className="btn cancel" onClick={() => { setAdding(false); setIssues([]); }}>Cancel</button>
+              <button type="submit" className="btn primary">Create account</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
   );
 }
 
@@ -784,7 +810,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
 // ---------------------------------------------------------------- Admin overview
 
 /** The landing page of the Administration group: every admin page this person may open, each with a line about what it is for. */
-function AdminHome({ go, healthBad }: { go: (t: string, p?: unknown) => void; healthBad: boolean }) {
+function AdminHome({ go, healthBad, devOpen, onToggleDev }: { go: (t: string, p?: unknown) => void; healthBad: boolean; devOpen: boolean; onToggleDev: () => void }) {
   const can = useCan();
   const pages: [Tab, string, string, boolean][] = [
     ['health', 'Health', 'Runs “Check my books”: proof that the books agree with themselves, and what to do about any problem.', true],
@@ -794,8 +820,19 @@ function AdminHome({ go, healthBad }: { go: (t: string, p?: unknown) => void; he
     ['company', 'Company', 'The company file these books live in: back it up, or open or start another company.', can('files.manage')],
     ['settings', 'Settings', 'Company name, currency, fiscal year, number formats, document numbering and the special accounts.', true],
   ];
+  // fill the window down to the page's bottom margin, so the developer-panel link can sit at the bottom right
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = frame.current; if (!el) return;
+      const bottom = parseFloat(getComputedStyle(el.closest('main') ?? document.body).paddingBottom) || 0;
+      el.style.minHeight = `${Math.max(240, window.innerHeight - el.getBoundingClientRect().top - bottom)}px`;
+    };
+    fit(); window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
   return (
-    <>
+    <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <h1>Administration</h1>
       <p className="sub">Looking after the books themselves: their health, history, people and preferences.</p>
       <div className="reportcards">
@@ -805,7 +842,8 @@ function AdminHome({ go, healthBad }: { go: (t: string, p?: unknown) => void; he
           </button>
         ))}
       </div>
-    </>
+      {SHOW_DEV_PANEL && <p style={{ marginTop: 'auto', paddingTop: 18, textAlign: 'right' }}><button className="linkbtn" onClick={onToggleDev}>{devOpen ? 'Hide' : 'Show'} developer panel</button></p>}
+    </div>
   );
 }
 
@@ -1100,7 +1138,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
                     <table><thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
                       <tbody>{y.lines.map((l) => <tr key={l.accountId}><td>{l.code} · {l.name}</td><td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td></tr>)}</tbody></table>
                   )}
-                  <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={() => { if (confirm(`Close fiscal year ${y.label}? This posts the closing entry and locks the year.`)) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
+                  <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={async () => { if (await confirmBox(`Close fiscal year ${y.label}? This posts the closing entry and locks the year.`)) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
                 </td></tr>
               )}
             </Fragment>
@@ -1140,5 +1178,57 @@ function Audit() {
         </table>
       </div>
     </>
+  );
+}
+
+// ---------------------------------------------------------------- the global "+ New" menu
+
+type NewItem = { label: string; tab: Tab; perm: string };
+const NEW_GROUPS: { title: string; items: NewItem[] }[] = [
+  { title: 'Sales', items: [{ label: 'Invoice', tab: 'invoices', perm: 'sales.write' }, { label: 'Customer', tab: 'customers', perm: 'sales.write' }, { label: 'Payment received', tab: 'payments', perm: 'sales.write' }, { label: 'Credit memo', tab: 'creditmemos', perm: 'sales.write' }] },
+  { title: 'Purchases', items: [{ label: 'Bill', tab: 'bills', perm: 'sales.write' }, { label: 'Vendor', tab: 'vendors', perm: 'sales.write' }, { label: 'Vendor payment', tab: 'billpayments', perm: 'sales.write' }, { label: 'Vendor credit', tab: 'vendorcredits', perm: 'sales.write' }] },
+  { title: 'Accounting', items: [{ label: 'Journal entry', tab: 'journal', perm: 'entries.write' }, { label: 'Account', tab: 'accounts', perm: 'accounts.write' }, { label: 'Bank statement import', tab: 'bank', perm: 'bank.write' }] },
+];
+
+/** One place, on every page, to start something new. It only opens the right screen on a blank form; what you may do is still decided by your role there. */
+function NewMenu({ can, go }: { can: (p: string) => boolean; go: (t: string, p?: unknown) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('button')?.focus(); } };
+    document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const groups = NEW_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => can(i.perm)) })).filter((g) => g.items.length > 0);
+  if (!groups.length) return null;
+  return (
+    <div className="newmenu" ref={box}>
+      <button className="btn primary" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>+ New</button>
+      {open && (
+        <div className="newmenu-pop" role="menu" aria-label="Create new">
+          {groups.map((g) => (
+            <div key={g.title} role="group" aria-label={g.title}>
+              <div className="newmenu-title">{g.title}</div>
+              {g.items.map((i) => <button key={i.label} role="menuitem" className="newmenu-item" onClick={() => { setOpen(false); go(i.tab, { create: Date.now() }); }}>{i.label}</button>)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A modal dialog on the browser's own <dialog>: it traps focus, closes on Esc, and is announced as a dialog. A click on the dimmed backdrop closes it too. */
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
+  return (
+    <dialog ref={ref} className="modal" aria-label={title} onCancel={(e) => { e.preventDefault(); onClose(); }}
+      onMouseDown={(e) => { if (e.target === ref.current) onClose(); }}>
+      <h2 style={{ marginTop: 0 }}>{title}</h2>
+      {children}
+    </dialog>
   );
 }

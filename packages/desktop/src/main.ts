@@ -24,11 +24,11 @@ function dataDir(): string {
   return dir;
 }
 const settingsFile = () => join(app.getPath('userData'), 'shell.json');
-function readShell(): { lastCompany?: string } {
+function readShell(): { lastCompany?: string; port?: number } {
   try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
 }
-function writeShell(v: { lastCompany?: string }) {
-  try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify(v)); } catch { /* not worth stopping for */ }
+function writeShell(v: { lastCompany?: string; port?: number }) {
+  try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify({ ...readShell(), ...v })); } catch { /* not worth stopping for */ }
 }
 
 let workspace: Workspace | null = null;
@@ -52,8 +52,13 @@ async function startEngine(): Promise<void> {
   }
   const uiDir = join(here, 'ui');
   server = createServer(createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET }));
-  await new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(0, '127.0.0.1', () => resolve()); });
+  // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
+  // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
+  const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
+  const wanted = readShell().port;
+  try { await listenOn(wanted && wanted > 1024 ? wanted : 0); } catch { server.removeAllListeners('error'); await listenOn(0); }
   const port = (server.address() as AddressInfo).port;
+  if (port !== wanted) writeShell({ port });
   origin = `http://127.0.0.1:${port}`;
   if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
 }
