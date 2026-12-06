@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
-import { Modal } from './Modal.tsx';
+import { Field } from './Field.tsx';
+import { Combobox } from './Combobox.tsx';
+import { Modal, ModalActions } from './Modal.tsx';
+import { passwordIssue } from '@shared';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
@@ -36,11 +39,11 @@ function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel
         <span>Keep a safety copy in Backups, so this can be undone with Restore</span></label>
       {!keep && <div className="banner warn">With no safety copy, this cannot be undone. Backups you made earlier are not touched.</div>}
       <label className="f" style={{ marginTop: 10 }}>Type <b>{expected}</b> to confirm</label>
-      <input style={{ width: '100%' }} autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && typed === expected && !busy) void go(); }} />
-      <div className="row" style={{ marginTop: 16 }}>
+      <input placeholder="Type it exactly to confirm" style={{ width: '100%' }} autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && typed === expected && !busy) void go(); }} />
+      <ModalActions>
         <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
         <button className="btn danger" disabled={busy || typed !== expected} onClick={() => void go()}>{busy ? 'Deleting…' : 'Delete company'}</button>
-      </div>
+      </ModalActions>
     </Modal>
   );
 }
@@ -48,15 +51,75 @@ function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel
 // ---------------------------------------------------------------- Choosing and creating company files
 
 /** Open an existing company file or start a new one. Used on first run and from the Company screen. */
+/** The form for a new company, in a dialog over the list of company files. Each company is its own file. */
+function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [form, setForm] = useState({ name: '', currency: 'USD', fiscalYearStartMonth: 1, template: 'standard', password: '' });
+  const [protect, setProtect] = useState(true); // new companies are protected unless the person chooses otherwise
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false); // a new password is typed twice: the second time is asked for when Create is pressed
+  const [again, setAgain] = useState('');
+  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  const needsPassword = protect && !!form.password;
+  const mismatch = confirming && again !== form.password;
+  const weak = protect ? passwordIssue(form.password) : null;
+  const blocked = busy || !!weak || (confirming && mismatch);
+  const create = async () => {
+    if (blocked) return;
+    if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', '/api/company/new', { ...form, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
+  };
+  return (
+    <Modal title="New company" onClose={onClose} dismissible={false}>
+      <form id="new-company-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        <Problem error={error} />
+        {confirming ? (<>
+          <p className="muted" style={{ marginTop: 0 }}>Type the password once more to make sure it was entered correctly. If you forget it, nobody can recover the data in this file.</p>
+          <label className="f">Password again</label>
+          <Field bare error={again && mismatch ? 'The two passwords do not match.' : undefined}>
+            <input autoFocus placeholder="Type the password again" type="password" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
+          </Field>
+        </>) : (<>
+        <p className="muted" style={{ marginTop: 0 }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
+        <div className="grid2">
+          <div><label className="f">Company name</label><Field bare error={iss('name')}><input autoFocus placeholder="Name" style={{ width: '100%' }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
+          <div><label className="f">Currency (3 letters)</label><Field bare error={iss('currency')}><input placeholder="USD" value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} /></Field></div>
+          <div><label className="f">Fiscal year starts in</label>
+            <Combobox value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
+          <div><label className="f">Chart of accounts</label>
+            <Combobox value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
+        </div>
+        <label className="row" style={{ marginTop: 12, gap: 8, alignItems: 'center' }}><input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
+        <div style={{ marginTop: 10, maxWidth: 'calc(50% - 6px)' }}><label className="f">Password (12 or more characters)</label>
+          <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+        <div className="swapnote" style={{ marginTop: 8 }}>
+          <div className="banner warn" hidden={!protect} aria-hidden={!protect}>A phrase of several unrelated words is easiest to remember and hardest to guess. If you forget it, nobody can recover the data in this file, including us.</div>
+          <div className="banner warn" hidden={protect} aria-hidden={protect}>Without a password, anyone who can open this computer's folders (or a stolen laptop, or a copy in a cloud folder) can read all your books, and so can every backup.</div>
+        </div>
+        </>)}
+        <ModalActions>
+          {confirming
+            ? <button type="button" className="btn cancel" onClick={() => { setConfirming(false); setAgain(''); }} disabled={busy}>Back</button>
+            : <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>}
+          <span className="spacer" />
+          <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={weak ? (form.password ? weak : 'Enter a password, or untick the box above') : ''}>{confirming ? 'Verify and create company' : 'Create company'}</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
 export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean }) {
   const [files, setFiles] = useState<CompanyFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [pw, setPw] = useState('');
-  const [form, setForm] = useState({ name: '', currency: 'USD', fiscalYearStartMonth: 1, template: 'standard', password: '' });
   const [removing, setRemoving] = useState<CompanyFile | null>(null);
-  const [protect, setProtect] = useState(true); // new companies are protected unless the person chooses otherwise
+  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
     try { setFiles(await api<CompanyFile[]>('GET', '/api/company/files')); } catch (e) { fail(e, setError); }
@@ -71,19 +134,12 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
       else fail(e, setError);
     }
   };
-  const create = async () => {
-    setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, password: protect ? form.password || undefined : undefined }); onOpened(); }
-    catch (e) { fail(e, setError, setIssues); }
-  };
-  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
-
   return (
     <>
       <Problem error={error} />
       <div className="card">
-        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn cancel" onClick={onCancel}>Cancel</button>}</div>
-        {files.length === 0 ? <p className="muted">No company files yet. Create one below.</p> : (
+        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn cancel" onClick={onCancel}>Cancel</button>}<button className="btn primary" onClick={() => setCreating(true)}>New company</button></div>
+        {files.length === 0 ? <p className="muted">No company files yet. Create the first one with New company.</p> : (
           <table style={{ marginTop: 8 }}>
             <thead><tr><th>Company</th><th>File</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
             <tbody>
@@ -107,25 +163,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
         )}
       </div>
       {removing && <DeleteCompany file={removing} onCancel={() => setRemoving(null)} onDone={() => { setRemoving(null); void load(); }} />}
-      <div className="card">
-        <b>Start a new company</b>
-        <p className="muted" style={{ margin: '4px 0 10px' }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
-        <div className="grid2">
-          <div><label className="f">Company name</label><input style={{ width: '100%' }} value={form.name} className={iss('name') ? 'bad' : ''} onChange={(e) => setForm({ ...form, name: e.target.value })} />{iss('name') && <div className="fielderr">{iss('name')}</div>}</div>
-          <div><label className="f">Currency (3 letters)</label><input value={form.currency} maxLength={3} className={iss('currency') ? 'bad' : ''} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} />{iss('currency') && <div className="fielderr">{iss('currency')}</div>}</div>
-          <div><label className="f">Fiscal year starts in</label>
-            <select value={form.fiscalYearStartMonth} onChange={(e) => setForm({ ...form, fiscalYearStartMonth: Number(e.target.value) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select></div>
-          <div><label className="f">Chart of accounts</label>
-            <select value={form.template} onChange={(e) => setForm({ ...form, template: e.target.value })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></select></div>
-          <div><label className="f">Password to protect the file (12 or more characters)</label>
-            <input type="password" autoComplete="new-password" disabled={!protect} value={form.password} className={iss('password') ? 'bad' : ''} onChange={(e) => setForm({ ...form, password: e.target.value })} />{iss('password') && <div className="fielderr">{iss('password')}</div>}</div>
-        </div>
-        <label className="row" style={{ marginTop: 12, gap: 8, alignItems: 'center' }}><input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
-        {protect
-          ? <div className="banner warn" style={{ marginTop: 8 }}>A phrase of several unrelated words is easiest to remember and hardest to guess. If you forget it, nobody can recover the data in this file, including us.</div>
-          : <div className="banner warn" style={{ marginTop: 8 }}>Without a password, anyone who can open this computer's folders (or a stolen laptop, or a copy in a cloud folder) can read all your books, and so can every backup.</div>}
-        <div style={{ paddingTop: 12 }}><button className="btn primary" disabled={protect && !form.password} title={protect && !form.password ? 'Enter a password, or untick the box above' : ''} onClick={create}>Create company</button></div>
-      </div>
+      {creating && <NewCompanyModal onClose={() => setCreating(false)} onCreated={onOpened} />}
     </>
   );
 }
@@ -143,20 +181,23 @@ export function ChooseCompany({ onOpened }: { onOpened: () => void }) {
 
 // ---------------------------------------------------------------- The Company screen
 
-export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo, { open: true }>; onSwitched: () => void }) {
+export function CompanyScreen({ info, onSwitched, startSwitching = false, startTab }: { info: Extract<CompanyInfo, { open: true }>; onSwitched: () => void; startSwitching?: boolean; startTab?: 'company' | 'backups' | 'encryption' }) {
   const [backups, setBackups] = useState<BackupFile[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [switching, setSwitching] = useState(false);
+  const [switching, setSwitching] = useState(startSwitching); // opened straight onto the list of companies, from "Switch company" in the account panel
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restore, setRestore] = useState({ name: '', password: '' });
   const [enc, setEnc] = useState({ current: '', next: '', confirm: '' });
   const [live, setLive] = useState(info);
+  const [removing, setRemoving] = useState(false); // the dialog that asks for the current password before encryption is taken off
+  const [verifying, setVerifying] = useState(false); // the dialog that asks for the new password a second time
+  const [tab, setTab] = useState<'company' | 'backups' | 'encryption'>(startTab ?? 'company'); // one tab for each card
 
   const refresh = useCallback(async () => {
     try {
       setBackups(await api<BackupFile[]>('GET', '/api/company/backups'));
       const i = await api<CompanyInfo>('GET', '/api/company');
-      if (i.open) setLive(i);
+      if (i.open) { setLive(i); window.dispatchEvent(new Event('company-info-changed')); }
     } catch (e) { fail(e, setError); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
@@ -168,13 +209,21 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
 
   if (switching) return <><h1 className="sronly">Company</h1><CompanyFiles canCancel canDelete onCancel={() => setSwitching(false)} onOpened={onSwitched} /></>;
 
-  const mismatch = enc.next !== enc.confirm;
   return (
     <>
-      <div className="row"><h1 className="sronly">Company</h1><span className="spacer" /><button className="btn" onClick={() => setSwitching(true)}>Open or create another company</button></div>
-      <p className="sub">One company is one file you can back up, move or email.</p>
+      <h1 className="sronly">Company</h1>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <div className="tabs" role="tablist" aria-label="Company">
+          {([['company', 'Company'], ['backups', 'Backups'], ['encryption', live.encrypted ? 'Encryption' : 'Encryption ⚠']] as const).map(([id, label]) => (
+            <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
+          ))}
+        </div>
+        <span className="spacer" /><button className="btn" onClick={() => setSwitching(true)}>Open or create another company</button>
+      </div>
       <Problem error={error} />
 
+      {tab === 'company' && <>
+      <p className="sub">One company is one file you can back up, move or email.</p>
       <div className="card">
         <table><tbody>
           <tr><td className="muted" style={{ width: 160 }}>Company</td><td><b>{live.name}</b></td></tr>
@@ -183,8 +232,9 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
           <tr><td className="muted">Protection</td><td>{live.encrypted ? <span className="chip posted">🔒 encrypted with a password</span> : <span className="chip draft">not encrypted</span>}</td></tr>
         </tbody></table>
       </div>
+      </>}
 
-      <div className="card">
+      {tab === 'backups' && <div className="card">
         <div className="row"><b>Backups</b><span className="spacer" />
           {window.booksDesktop && <button className="btn" onClick={async () => {
             const path = await window.booksDesktop!.pickBackupFile();
@@ -208,8 +258,8 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
               {restoring && (
                 <tr><td colSpan={4}>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
-                    <div><label className="f">Name for the restored company</label><input style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
-                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><input type="password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
+                    <div><label className="f">Name for the restored company</label><input placeholder="Name for the restored company" style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
+                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><input placeholder="12 or more characters" type="password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
                     <button className="btn primary" onClick={async () => {
                       setError(null);
                       try {
@@ -224,9 +274,9 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
 
-      <div className="card">
+      {tab === 'encryption' && <div className="card">
         <b>Encryption</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>
           {live.encrypted
@@ -236,18 +286,68 @@ export function CompanyScreen({ info, onSwitched }: { info: Extract<CompanyInfo,
         {!live.encrypted && <div className="banner err">This company file is not encrypted. Anyone who can open this computer's folders can read it, and every backup of it, without a password. Encrypt it below.</div>}
         <div className="banner warn">If you forget the password, the data cannot be recovered by anyone. Keep the password somewhere safe. Backups you made earlier are not changed: only new backups follow the file's current setting.</div>
         <div className="row" style={{ alignItems: 'flex-end' }}>
-          {live.encrypted && <div><label className="f">Current password</label><input type="password" autoComplete="off" value={enc.current} onChange={(e) => setEnc({ ...enc, current: e.target.value })} /></div>}
-          <div><label className="f">{live.encrypted ? 'New password' : 'Password'} (12 or more characters)</label><input type="password" autoComplete="new-password" value={enc.next} onChange={(e) => setEnc({ ...enc, next: e.target.value })} /></div>
-          <div><label className="f">Type it again</label><input type="password" autoComplete="new-password" value={enc.confirm} onChange={(e) => setEnc({ ...enc, confirm: e.target.value })} /></div>
-          <button className="btn primary" disabled={!enc.next || mismatch} onClick={async () => {
-            if (await run(() => api('POST', '/api/company/password', { newPassword: enc.next, currentPassword: enc.current || undefined }), live.encrypted ? 'Password changed.' : 'The file is now encrypted.')) setEnc({ current: '', next: '', confirm: '' });
-          }}>{live.encrypted ? 'Change password' : 'Encrypt this file'}</button>
-          {live.encrypted && <button className="btn danger" disabled={!enc.current} onClick={async () => {
-            if (await run(() => api('POST', '/api/company/password/remove', { currentPassword: enc.current }), 'Encryption removed. The file is readable without a password.')) setEnc({ current: '', next: '', confirm: '' });
-          }}>Remove encryption</button>}
+          {live.encrypted && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="off" value={enc.current} onChange={(e) => setEnc({ ...enc, current: e.target.value })} /></div>}
+          <div><label className="f">{live.encrypted ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={enc.next ? passwordIssue(enc.next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={enc.next} onChange={(e) => setEnc({ ...enc, next: e.target.value })} /></Field></div>
+          <button className="btn primary" disabled={!!passwordIssue(enc.next)} onClick={() => setVerifying(true)}>{live.encrypted ? 'Change password' : 'Encrypt this file'}</button>
+          {live.encrypted && <button className="btn danger" onClick={() => setRemoving(true)}>Remove encryption</button>}
         </div>
-        {enc.next && mismatch && <div className="fielderr" style={{ marginTop: 6 }}>The two passwords do not match.</div>}
-      </div>
+      </div>}
+      {removing && <RemoveEncryptionModal onClose={() => setRemoving(false)} onRemoved={async () => { setRemoving(false); toast('Encryption removed. The file is readable without a password.'); await refresh(); }} />}
+      {verifying && <VerifyPasswordModal title={live.encrypted ? 'Change password' : 'Encrypt this file'} action={live.encrypted ? 'Verify and change password' : 'Verify and encrypt'} password={enc.next}
+        onClose={() => setVerifying(false)}
+        onConfirm={async () => {
+          setVerifying(false);
+          if (await run(() => api('POST', '/api/company/password', { newPassword: enc.next, currentPassword: enc.current || undefined }), live.encrypted ? 'Password changed.' : 'The file is now encrypted.')) setEnc({ current: '', next: '', confirm: '' });
+        }} />}
     </>
+  );
+}
+
+/** A new password is typed twice: the first time on the screen, the second time here, so a slip is caught before the file is locked with it. */
+export function VerifyPasswordModal({ title, action, password, onClose, onConfirm }: { title: string; action: string; password: string; onClose: () => void; onConfirm: () => void }) {
+  const [again, setAgain] = useState('');
+  const mismatch = again !== password;
+  return (
+    <Modal title={title} onClose={onClose} dismissible={false}>
+      <form id="verify-password-form" onSubmit={(e) => { e.preventDefault(); if (!mismatch) onConfirm(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>Type the password once more to make sure it was entered correctly. If you forget it, nobody can recover the data in this file.</p>
+        <label className="f">Password again</label>
+        <Field bare error={again && mismatch ? 'The two passwords do not match.' : undefined}>
+          <input autoFocus placeholder="Type the password again" type="password" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
+        </Field>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <span className="spacer" />
+          <button type="submit" form="verify-password-form" className="btn primary" disabled={mismatch}>{action}</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+/** Taking encryption off asks for the current password in its own dialog; a wrong one is reported there. */
+function RemoveEncryptionModal({ onClose, onRemoved }: { onClose: () => void; onRemoved: () => void }) {
+  const [current, setCurrent] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (!current || busy) return;
+    setBusy(true); setError(null);
+    try { await api('POST', '/api/company/password/remove', { currentPassword: current }); onRemoved(); }
+    catch (e) { fail(e, setError); setBusy(false); }
+  };
+  return (
+    <Modal title="Remove encryption" onClose={onClose} dismissible={false}>
+      <form id="remove-encryption-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>After this, anyone who can open this computer's folders can read the file, and every new backup of it, without a password. Type the current password to confirm.</p>
+        <label className="f">Current password</label>
+        <Field bare error={error ?? undefined}><input autoFocus placeholder="Current password" type="password" autoComplete="off" style={{ width: '100%' }} value={current} onChange={(e) => { setCurrent(e.target.value); setError(null); }} /></Field>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
+          <span className="spacer" />
+          <button type="submit" form="remove-encryption-form" className="btn danger" disabled={!current || busy}>Remove encryption</button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }

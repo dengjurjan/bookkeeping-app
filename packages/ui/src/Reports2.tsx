@@ -1,6 +1,7 @@
 // The M6 reports. They only display what the engine returns, and each shows the engine's own proof that it ties to the books.
 import { useState } from 'react';
 import { FitCard } from './FitCard.tsx';
+import { DateInput } from './dates.tsx';
 import type { CashFlow, CashFlowLine, EquityStatement, SalesTaxSummary } from './api.ts';
 import { Err, useGet, type Fmt } from './Sales.tsx';
 
@@ -11,8 +12,8 @@ const qs = (o: Record<string, string | undefined>) => {
 
 function Range({ r, setR, shown, onRefresh }: { r: { from?: string; to?: string }; setR: (v: { from?: string; to?: string }) => void; shown?: { from: string; to: string } | null; onRefresh: () => void }) {
   return (<>
-    <label className="muted">From <input type="date" value={r.from ?? shown?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
-    <label className="muted">To <input type="date" value={r.to ?? shown?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
+    <label className="muted">From <DateInput value={r.from ?? shown?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
+    <label className="muted">To <DateInput value={r.to ?? shown?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
     <button className="btn" onClick={onRefresh}>Refresh</button>
   </>);
 }

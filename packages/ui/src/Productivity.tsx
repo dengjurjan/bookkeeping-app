@@ -2,6 +2,9 @@
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
+import { Field } from './Field.tsx';
+import { Combobox } from './Combobox.tsx';
+import { DateInput, fd, fdText } from './dates.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,7 +12,7 @@ import {
   type Account, type AttachmentInfo, type Customer, type ImportInfo, type ImportResult, type Issue, type RecurringRun, type RecurringTemplate, type RunResult, type Vendor,
 } from './api.ts';
 import { toast } from './Toast.tsx';
-import { Modal } from './Modal.tsx';
+import { Modal, ModalActions } from './Modal.tsx';
 import { useCan } from './Auth.tsx';
 import { Err, fail, issueAt, todayIso, useGet, type Fmt, type Go } from './Sales.tsx';
 
@@ -88,7 +91,7 @@ export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: st
       {rows.length > 0 && (
         <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
           <tr key={a.id}><td><a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
-            <td className="muted">{kb(a.size)} · {a.createdAt.slice(0, 10)} · {a.createdBy}</td>
+            <td className="muted">{kb(a.size)} · {fd(a.createdAt.slice(0, 10))} · {a.createdBy}</td>
             <td className="num">{a.canDelete ? <button className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
               : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}
         </tbody></table>
@@ -109,19 +112,19 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
   const canEntries = useCan()('entries.write');
   const list = useGet<RecurringTemplate[]>('/api/recurring');
   const [q, setQ] = useSearch();
-  const shown = (list.data ?? []).filter((t) => matches(q, t.name, KIND[t.kind], FREQ[t.frequency], t.nextDate, t.status, t.mode === 'post' ? 'posts it' : 'saves a draft'));
+  const shown = (list.data ?? []).filter((t) => matches(q, t.name, KIND[t.kind], FREQ[t.frequency], t.nextDate, fd(t.nextDate), t.status, t.mode === 'post' ? 'posts it' : 'saves a draft'));
   const [view, setView] = useState<string | null>(create ? 'new' : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (view) return <TemplateForm id={view} accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => setView(i)} />;
+  if (view && view !== 'new') return <TemplateForm id={view} accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => setView(i)} />;
   const dueTotal = (list.data ?? []).reduce((a, t) => a + t.due, 0);
   const run = async () => {
     setBusy(true); setError(null);
     try {
       const r = await api<RunResult>('POST', '/api/recurring/run', {});
       list.reload();
-      for (const e of r.errors) toast(`${e.name} stopped at ${e.date}: ${e.message}`, 'err');
-      if (r.created.length > 0) toast(`Created ${r.created.length}: ${r.created.slice(0, 6).map((c) => `${c.name} ${c.date}`).join(', ')}${r.created.length > 6 ? '…' : ''}.${r.created.some((c) => c.note) ? ' Some could not be posted and were kept as drafts; open the template to see which.' : ''}`);
+      for (const e of r.errors) toast(`${e.name} stopped at ${fd(e.date)}: ${e.message}`, 'err');
+      if (r.created.length > 0) toast(`Created ${r.created.length}: ${r.created.slice(0, 6).map((c) => `${c.name} ${fd(c.date)}`).join(', ')}${r.created.length > 6 ? '…' : ''}.${r.created.some((c) => c.note) ? ' Some could not be posted and were kept as drafts; open the template to see which.' : ''}`);
       else if (r.errors.length === 0) toast('Nothing was due.');
     } catch (e) { fail(e, setError); } finally { setBusy(false); }
   };
@@ -130,6 +133,11 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
       <h1 className="sronly">Recurring</h1>
       <ListBar query={q} onQuery={setQ} what="templates" tip="Invoices, bills and journal entries that repeat. Nothing runs by itself: press Run when you want what is due to be created." />
       <Err msg={error ?? list.error} />
+      {view === 'new' && (
+        <Modal title="New recurring template" dismissible={false} onClose={() => setView(null)}>
+          <TemplateForm id="new" accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => { list.reload(); setView(i); }} />
+        </Modal>
+      )}
       <div className="card">
         <div className="row"><b>{dueTotal === 0 ? 'Nothing is due' : `${dueTotal} due`}</b><span className="spacer" />
           <button className="btn primary" disabled={busy || dueTotal === 0 || (!canSales && !canEntries)} onClick={run}>{busy ? 'Running…' : 'Run what is due'}</button></div>
@@ -140,7 +148,7 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
             <thead><tr><th>Name</th><th>Makes</th><th>Repeats</th><th>Next</th><th>Then</th><th>Status</th><th className="num">Due</th></tr></thead>
             <tbody>{shown.map((t) => (
               <tr key={t.id} className="click" onClick={() => setView(t.id)}>
-                <td>{t.name}</td><td>{KIND[t.kind]}</td><td className="muted">{FREQ[t.frequency]}</td><td>{t.status === 'finished' ? '—' : t.nextDate}</td>
+                <td>{t.name}</td><td>{KIND[t.kind]}</td><td className="muted">{FREQ[t.frequency]}</td><td>{t.status === 'finished' ? '—' : fd(t.nextDate)}</td>
                 <td className="muted">{t.mode === 'post' ? 'posts it' : 'saves a draft'}</td>
                 <td><span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>{t.lastError && <span className="chip rev" title={t.lastError}>stopped</span>}</td>
                 <td className="num">{t.due || ''}</td>
@@ -205,27 +213,28 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
   const partyList = kind === 'invoice' ? (customers.data ?? []).filter((c) => !c.archived || c.id === party) : (vendors.data ?? []).filter((v) => !v.archived || v.id === party);
   const acctList = kind === 'invoice' ? revenue : kind === 'bill' ? charge : postable;
   const destination = (r: RecurringRun) => (r.docKind === 'invoice' ? 'invoices' : r.docKind === 'bill' ? 'bills' : 'journal');
+  const actionsRow = (children: React.ReactNode) => (isNew ? <ModalActions>{children}</ModalActions> : <div className="row">{children}</div>); // a new template's buttons go in the dialog's footer
   return (
-    <>
-      <div className="row"><h1>{isNew ? 'New recurring template' : t?.name ?? 'Template'}</h1>{t && <span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>}</div>
+    <div className={isNew ? 'templateform' : undefined}>
+      {!isNew && <div className="row"><h1>{t?.name ?? 'Template'}</h1>{t && <span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>}</div>}
       <Err msg={error ?? existing.error} issues={issues} />
       {t?.lastError && <div className="banner err">Stopped: {t.lastError}. Fix the cause (for example a closed period or an archived customer) and run again; no date is skipped.</div>}
       <div className="card"><div className="grid2">
-        <div><label className="f">Name</label><input style={{ width: '100%' }} value={name} disabled={!can} className={issueAt(issues, 'name') ? 'bad' : ''} onChange={(e) => setName(e.target.value)} />{issueAt(issues, 'name') && <div className="fielderr">{issueAt(issues, 'name')}</div>}</div>
-        <div><label className="f">Creates</label><select value={kind} disabled={!isNew} onChange={(e) => { setKind(e.target.value as typeof kind); setParty(''); setLines([{ description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }]); }}>
-          {(Object.keys(KIND) as (keyof typeof KIND)[]).map((k) => <option key={k} value={k}>{KIND[k]}</option>)}</select></div>
-        <div><label className="f">Repeats</label><select value={frequency} disabled={!can || used} onChange={(e) => setFrequency(e.target.value as typeof frequency)}>{(Object.keys(FREQ) as (keyof typeof FREQ)[]).map((k) => <option key={k} value={k}>{FREQ[k]}</option>)}</select></div>
+        <div><label className="f">Name</label><Field bare error={issueAt(issues, 'name')}><input placeholder="Name" style={{ width: '100%' }} value={name} disabled={!can} onChange={(e) => setName(e.target.value)} /></Field></div>
+        <div><label className="f">Creates</label><Combobox value={kind} disabled={!isNew} onChange={(v) => { setKind(v as typeof kind); setParty(''); setLines([{ description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }]); }}>
+          {(Object.keys(KIND) as (keyof typeof KIND)[]).map((k) => <option key={k} value={k}>{KIND[k]}</option>)}</Combobox></div>
+        <div><label className="f">Repeats</label><Combobox value={frequency} disabled={!can || used} onChange={(v) => setFrequency(v as typeof frequency)}>{(Object.keys(FREQ) as (keyof typeof FREQ)[]).map((k) => <option key={k} value={k}>{FREQ[k]}</option>)}</Combobox></div>
         <div className="row" style={{ alignItems: 'flex-start' }}>
-          <div><label className="f">First date</label><input type="date" value={startDate} disabled={!can || used} className={issueAt(issues, 'startDate') ? 'bad' : ''} onChange={(e) => setStartDate(e.target.value)} /></div>
-          <div><label className="f">Last date (optional)</label><input type="date" value={endDate} disabled={!can} className={issueAt(issues, 'endDate') ? 'bad' : ''} onChange={(e) => setEndDate(e.target.value)} />{issueAt(issues, 'endDate') && <div className="fielderr">{issueAt(issues, 'endDate')}</div>}</div>
+          <div><label className="f">First date</label><Field bare error={issueAt(issues, 'startDate')}><DateInput value={startDate} disabled={!can || used} onChange={(e) => setStartDate(e.target.value)} /></Field></div>
+          <div><label className="f">Last date (optional)</label><Field bare error={issueAt(issues, 'endDate')}><DateInput value={endDate} disabled={!can} onChange={(e) => setEndDate(e.target.value)} /></Field></div>
         </div>
-        <div><label className="f">Each time</label><select value={mode} disabled={!can} onChange={(e) => setMode(e.target.value as typeof mode)}><option value="draft">Save a draft for me to review</option><option value="post">Post it straight away</option></select></div>
+        <div><label className="f">Each time</label><Combobox value={mode} disabled={!can} onChange={(v) => setMode(v as typeof mode)}><option value="draft">Save a draft for me to review</option><option value="post">Post it straight away</option></Combobox></div>
         {kind !== 'journal_entry' && <div><label className="f">{kind === 'invoice' ? 'Customer' : 'Vendor'}</label>
-          <select style={{ width: '100%' }} value={party} disabled={!can} className={issueAt(issues, `payload.${kind === 'invoice' ? 'customerId' : 'vendorId'}`) ? 'bad' : ''} onChange={(e) => setParty(e.target.value)}>
-            <option value="">Choose…</option>{partyList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
-        {kind !== 'journal_entry' && <div><label className="f">{kind === 'invoice' ? 'Reference' : "Vendor's number"}</label><input value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} />
+          <Field bare error={issueAt(issues, `payload.${kind === 'invoice' ? 'customerId' : 'vendorId'}`)}><Combobox style={{ width: '100%' }} value={party} disabled={!can} onChange={(v) => setParty(v)}>
+            <option value="">Choose…</option>{partyList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Combobox></Field></div>}
+        {kind !== 'journal_entry' && <div><label className="f">{kind === 'invoice' ? 'Reference' : "Vendor's number"}</label><input placeholder="Reference" value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} />
           {kind === 'bill' && <div className="muted" style={{ fontSize: 11 }}>A vendor's number can be used once, so include {'{month}'} or {'{date}'}.</div>}</div>}
-        <div><label className="f">Memo</label><input style={{ width: '100%' }} value={memo} disabled={!can} onChange={(e) => setMemo(e.target.value)} />
+        <div><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} disabled={!can} onChange={(e) => setMemo(e.target.value)} />
           <div className="muted" style={{ fontSize: 11 }}>{'{month}'} becomes the month (2026-03), {'{date}'} the date and {'{year}'} the year.</div></div>
       </div></div>
       <div className="card">
@@ -236,15 +245,15 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
           <tbody>{lines.map((l, i) => (
             <tr key={i}>
               {kind === 'journal_entry' ? (<>
-                <td><select value={l.accountId} disabled={!can} onChange={(e) => setLine(i, { accountId: e.target.value })}><option value="">Choose…</option>{acctList.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></td>
-                <td className="num"><input className="amt" style={{ width: 100 }} value={l.debit} disabled={!can} onChange={(e) => setLine(i, { debit: e.target.value })} /></td>
-                <td className="num"><input className="amt" style={{ width: 100 }} value={l.credit} disabled={!can} onChange={(e) => setLine(i, { credit: e.target.value })} /></td>
-                <td><input value={l.description} disabled={!can} onChange={(e) => setLine(i, { description: e.target.value })} /></td>
+                <td><Combobox value={l.accountId} disabled={!can} onChange={(v) => setLine(i, { accountId: v })}><option value="">Choose…</option>{acctList.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></td>
+                <td className="num"><input placeholder="0.00" className="amt" style={{ width: 100 }} value={l.debit} disabled={!can} onChange={(e) => setLine(i, { debit: e.target.value })} /></td>
+                <td className="num"><input placeholder="0.00" className="amt" style={{ width: 100 }} value={l.credit} disabled={!can} onChange={(e) => setLine(i, { credit: e.target.value })} /></td>
+                <td><input placeholder="Description" value={l.description} disabled={!can} onChange={(e) => setLine(i, { description: e.target.value })} /></td>
               </>) : (<>
-                <td><input style={{ width: '100%', minWidth: 160 }} value={l.description} disabled={!can} className={issueAt(issues, `payload.lines.${i}.description`) ? 'bad' : ''} onChange={(e) => setLine(i, { description: e.target.value })} /></td>
-                <td className="num"><input className="amt" style={{ width: 70 }} value={l.quantity} disabled={!can} onChange={(e) => setLine(i, { quantity: e.target.value })} /></td>
-                <td className="num"><input className="amt" style={{ width: 100 }} value={l.unitPrice} disabled={!can} onChange={(e) => setLine(i, { unitPrice: e.target.value })} /></td>
-                <td><select value={l.accountId} disabled={!can} onChange={(e) => setLine(i, { accountId: e.target.value })}><option value="">Choose…</option>{acctList.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></td>
+                <td><Field bare error={issueAt(issues, `payload.lines.${i}.description`)}><input placeholder="Description" style={{ width: '100%', minWidth: 160 }} value={l.description} disabled={!can} onChange={(e) => setLine(i, { description: e.target.value })} /></Field></td>
+                <td className="num"><input placeholder="1" className="amt" style={{ width: 70 }} value={l.quantity} disabled={!can} onChange={(e) => setLine(i, { quantity: e.target.value })} /></td>
+                <td className="num"><input placeholder="0.00" className="amt" style={{ width: 100 }} value={l.unitPrice} disabled={!can} onChange={(e) => setLine(i, { unitPrice: e.target.value })} /></td>
+                <td><Combobox value={l.accountId} disabled={!can} onChange={(v) => setLine(i, { accountId: v })}><option value="">Choose…</option>{acctList.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></td>
               </>)}
               <td>{can && lines.length > 1 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
@@ -253,7 +262,7 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
         {can && <div style={{ paddingTop: 10 }}><button className="btn" onClick={() => setLines((ls) => [...ls, { description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }])}>Add line</button></div>}
         <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>The engine checks the document this would create (amounts, accounts, balance) when you save, exactly as if you had entered it by hand. {used && 'The first date and repeat interval are fixed because this template has already created documents.'}</p>
       </div>
-      <div className="row">
+      {actionsRow(<>
         <button className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
         {t && t.status !== 'finished' && (t.active
           ? <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/pause`, {}))}>Pause</button>
@@ -261,17 +270,17 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
         {t && t.active && t.due > 0 && <button className="btn" disabled={!can} onClick={() => act(async () => { const r = await api<RunResult>('POST', `/api/recurring/${id}/run`, {}); if (r.errors.length) setError(`Stopped: ${r.errors[0].message}`); else toast(`Created ${r.created.length}.`); })}>Run now ({t.due})</button>}
         {t && !t.hasRuns && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
         <button className="btn primary" disabled={!can || !name.trim()} onClick={save}>{isNew ? 'Create template' : 'Save changes'}</button>
-      </div>
+      </>)}
       {t && (runs.data ?? []).length > 0 && (
         <div className="card" style={{ marginTop: 12 }}><b>What it has created</b>
           <table style={{ marginTop: 6 }}><tbody>{(runs.data ?? []).map((r) => (
             <tr key={r.id} className={r.docExists ? 'click' : ''} onClick={() => r.docExists && go(destination(r), r.docKind === 'journal_entry' ? undefined : { id: r.docId })}>
-              <td>{r.date}</td><td className="muted">{KIND[r.docKind as keyof typeof KIND]}</td><td><span className={'chip ' + (r.status === 'posted' ? 'posted' : 'draft')}>{r.status}</span></td>
+              <td>{fd(r.date)}</td><td className="muted">{KIND[r.docKind as keyof typeof KIND]}</td><td><span className={'chip ' + (r.status === 'posted' ? 'posted' : 'draft')}>{r.status}</span></td>
               <td className="muted">{r.docExists ? r.note : 'draft was discarded'}</td></tr>))}
           </tbody></table>
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -328,9 +337,9 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
         <b>Export to CSV</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>Opens in Excel, Numbers or Google Sheets. Text that could run as a formula is made harmless. Reports use the dates below.</p>
         <div className="row" style={{ marginBottom: 10 }}>
-          <label className="muted">From <input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
-          <label className="muted">To (or as of) <input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
-          <label className="muted">Income statement <select value={range.basis} onChange={(e) => setRange({ ...range, basis: e.target.value })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></select></label>
+          <label className="muted">From <DateInput value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
+          <label className="muted">To (or as of) <DateInput value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
+          <label className="muted">Income statement <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
         </div>
         <div className="f" style={{ marginBottom: 4 }}>Records</div>
         <div className="row" style={{ flexWrap: 'wrap', marginBottom: 10 }}>{(names.data?.records ?? []).map((n) => <button key={n} className="btn" disabled={!can('data.export')} title={can('data.export') ? '' : 'Your role may not export data'} onClick={() => dl(`/api/export/csv/${n}`, `${n}.csv`)}>{RECORD_LABELS[n] ?? n}</button>)}</div>
@@ -347,7 +356,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
         <p className="muted" style={{ margin: '4px 0 10px' }}>The file is checked against the same rules as typing it in. A preview changes nothing. If any row has a problem, nothing is imported.</p>
         <div className="row" style={{ alignItems: 'flex-end' }}>
           <div><label className="f">What are you importing?</label>
-            <select value={kind} onChange={(e) => { setKind(e.target.value); setPreview(null); setDone(null); }}>{Object.keys(info.data ?? {}).map((k) => <option key={k} value={k}>{IMPORT_LABELS[k] ?? k}</option>)}</select></div>
+            <Combobox value={kind} onChange={(v) => { setKind(v); setPreview(null); setDone(null); }}>{Object.keys(info.data ?? {}).map((k) => <option key={k} value={k}>{IMPORT_LABELS[k] ?? k}</option>)}</Combobox></div>
           <div><label className="f">CSV file</label><input type="file" accept=".csv,text/csv" onChange={(e) => void pick(e.target.files?.[0])} /></div>
           {def && <button className="btn" onClick={() => {
             const blob = new Blob([def.example], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${kind}-example.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);

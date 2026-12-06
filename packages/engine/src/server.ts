@@ -218,6 +218,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && (m = at(`/api/bills/scan/${ID}`))) return service.billDropProgress(m[1]);
     if (method === 'GET' && path === '/api/bank/statements') return service.listStatements({ accountId: query.get('accountId') ?? undefined });
     if (method === 'POST' && path === '/api/bank/pdf') return service.readPdfTable(body);
+    if (method === 'POST' && path === '/api/bank/detect') return service.detectStatement(body);
     if (method === 'POST' && path === '/api/bank/statements/preview') return service.previewStatement(body);
     if (method === 'POST' && path === '/api/bank/statements') return service.importStatement(body);
     if (method === 'GET' && (m = at(`/api/bank/statements/${ID}/file`))) { const f = service.statementFile(m[1]); return { binary: f.bytes, filename: f.filename, contentType: f.source === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8', download: true } satisfies Binary; }
@@ -453,7 +454,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     let actingUserId: string | null = null;
     try {
       checkOrigin(req);
-      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf)|bills\/scan\/start)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
       const pub = companyRoute(req, method, path, reqBody);
       if (pub !== undefined) payload = pub;
@@ -476,7 +477,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
           else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;
             binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };
-          } else payload = out;
+          } else payload = out instanceof Promise ? await out : out;
         }
       }
     } catch (e) {

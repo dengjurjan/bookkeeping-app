@@ -1,6 +1,9 @@
 import { useRef, useState } from 'react';
-import { api, ApiFailure, type Issue, type PublicUser } from './api.ts';
+import { api, ApiFailure, getToken, setToken, type Issue, type PublicUser } from './api.ts';
+import { passwordIssue } from '@shared';
+import { VerifyPasswordModal } from './Company.tsx';
 import { Avatar } from './Avatar.tsx';
+import { Field } from './Field.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { useGet } from './Sales.tsx';
 
@@ -85,8 +88,8 @@ export function ProfileEditor({ user, onChanged }: { user: PublicUser; onChanged
       {/* Names save by themselves when focus leaves the pair (moving from one box to the other does not count). */}
       <div className="row" style={{ marginTop: 16, alignItems: 'flex-start' }}
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) void commit(); }}>
-        <div><label className="f" htmlFor={`fn-${user.id}`}>First name</label><input id={`fn-${user.id}`} value={first} maxLength={39} className={iss('firstName') || (half && !first.trim()) ? 'bad' : ''} autoComplete="given-name" onChange={(e) => { setFirst(e.target.value); setHalf(false); }} onKeyDown={enterSaves} />{(iss('firstName') || (half && !first.trim())) && <div className="fielderr">{iss('firstName') ?? HALF}</div>}</div>
-        <div><label className="f" htmlFor={`ln-${user.id}`}>Last name</label><input id={`ln-${user.id}`} value={last} maxLength={39} className={iss('lastName') || (half && !last.trim()) ? 'bad' : ''} autoComplete="family-name" onChange={(e) => { setLast(e.target.value); setHalf(false); }} onKeyDown={enterSaves} />{(iss('lastName') || (half && !last.trim())) && <div className="fielderr">{iss('lastName') ?? HALF}</div>}</div>
+        <div><label className="f" htmlFor={`fn-${user.id}`}>First name</label><Field bare error={iss('firstName') ?? (half ? HALF : undefined)}><input placeholder="First name" id={`fn-${user.id}`} value={first} maxLength={39} autoComplete="given-name" onChange={(e) => { setFirst(e.target.value); setHalf(false); }} onKeyDown={enterSaves} /></Field></div>
+        <div><label className="f" htmlFor={`ln-${user.id}`}>Last name</label><Field bare error={iss('lastName') ?? (half ? HALF : undefined)}><input placeholder="Last name" id={`ln-${user.id}`} value={last} maxLength={39} autoComplete="family-name" onChange={(e) => { setLast(e.target.value); setHalf(false); }} onKeyDown={enterSaves} /></Field></div>
       </div>
       <p className="muted" style={{ marginBottom: 0 }}>Shown as <b>{shownAs(first, last, user.username)}</b>. Names save by themselves when you leave the boxes.</p>
     </div>
@@ -122,6 +125,41 @@ function SignIns() {
   );
 }
 
+/** Sets or changes your own password. The new one is typed here and once more in a dialog; changing it ends every sign-in, this one included. */
+function MyPassword({ me, onChanged }: { me: PublicUser; onChanged: (u: PublicUser) => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [wrong, setWrong] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const issue = next ? passwordIssue(next) : null;
+  const save = async () => {
+    setVerifying(false); setWrong(null); setError(null);
+    try {
+      const u = await api<PublicUser>('POST', `/api/users/${me.id}/password`, { newPassword: next, currentPassword: me.hasPassword ? current : undefined });
+      setCurrent(''); setNext(''); onChanged(u);
+      if (getToken()) { toast('Password changed. Sign in again with the new one.'); setToken(null); window.dispatchEvent(new Event('books:auth')); } // the engine ended every sign-in of yours
+      else toast(me.hasPassword ? 'Password changed.' : 'Password set.');
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === 'bad_credentials') setWrong(e.message);
+      else setError(e instanceof Error ? e.message : 'Unexpected error');
+    }
+  };
+  return (
+    <div className="card">
+      <b>Password</b>
+      <p className="muted" style={{ margin: '4px 0 10px' }}>{me.hasPassword ? 'Changing it signs you out everywhere, so you sign in again with the new one.' : 'You have no password yet. Set one to protect your account.'}</p>
+      <Notify kind="err" message={error} />
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        {me.hasPassword && <div><label className="f" htmlFor="my-current-pw">Current password</label><Field bare error={wrong ?? undefined}><input id="my-current-pw" placeholder="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => { setCurrent(e.target.value); setWrong(null); }} /></Field></div>}
+        <div><label className="f" htmlFor="my-new-pw">{me.hasPassword ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={issue ?? undefined}><input id="my-new-pw" placeholder="12 or more characters" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
+        <button className="btn primary" disabled={!!passwordIssue(next) || (me.hasPassword && !current)} onClick={() => setVerifying(true)}>{me.hasPassword ? 'Change password' : 'Set password'}</button>
+      </div>
+      {verifying && <VerifyPasswordModal title={me.hasPassword ? 'Change password' : 'Set password'} action={me.hasPassword ? 'Verify and change password' : 'Verify and set password'} password={next} onClose={() => setVerifying(false)} onConfirm={() => void save()} />}
+    </div>
+  );
+}
+
 /** "My profile": every signed-in person can reach it from their name at the bottom of the menu. */
 export function ProfileScreen({ me, onChanged }: { me: PublicUser; onChanged: (u: PublicUser) => void }) {
   return (
@@ -131,6 +169,7 @@ export function ProfileScreen({ me, onChanged }: { me: PublicUser; onChanged: (u
       <div className="card">
         <ProfileEditor user={me} onChanged={onChanged} />
       </div>
+      <MyPassword me={me} onChanged={onChanged} />
       <SignIns />
       <div className="card">
         <div className="row" style={{ gap: 28 }}>

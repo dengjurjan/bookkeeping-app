@@ -1,9 +1,11 @@
 // M10a: bank and card statements. Nothing here decides anything: the engine reads the file, proves the statement adds up, and refuses
 // every decision it should refuse. These screens show what it says, in the order a person works: choose, check, import, decide.
 import { Toggle } from './Toggle.tsx';
-import { Modal } from './Modal.tsx';
+import { fd } from './dates.tsx';
+import { Modal, ModalActions } from './Modal.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { confirmBox } from './Confirm';
+import { checkStatementSetup } from '@shared';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -16,6 +18,8 @@ import { useFit } from './fit.ts';
 import { FitCard } from './FitCard.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
 import { Combobox, type ComboOption } from './Combobox.tsx';
+import { Field, issueAt } from './Field.tsx';
+import { freeCode, useStatementDrop } from './StatementDrop.tsx';
 
 const STATE_LABEL: Record<BankLine['state'], string> = { new: 'Waiting', matched: 'Matched', drafted: 'Draft made', ignored: 'Ignored' };
 const stateChip = (s: BankLine['state']) => <span className={'chip ' + (s === 'new' ? 'draft' : s === 'ignored' ? 'rev' : 'posted')}>{STATE_LABEL[s]}</span>;
@@ -95,7 +99,15 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   const statements = useGet<BankStatement[]>('/api/bank/statements');
   const [needle, setNeedle] = useSearch();
   const [error, setError] = useState<string | null>(null);
-  if (mode === 'import') return <ImportWizard fmt={fmt} accounts={accounts} onCancel={() => setMode('list')} onDone={(id) => { setMode('list'); setOpen(id); statements.reload(); }} />;
+  // a statement dropped on the page: the engine says which account it is for (or one is made), and the wizard starts with it
+  const [start, setStart] = useState<{ file: File; accountId: string } | null>(null);
+  const [made, setMade] = useState<Account[]>([]);
+  const withMade = [...accounts, ...made.filter((m) => !accounts.some((a) => a.id === m.id))];
+  const drop = useStatementDrop({
+    enabled: can('bank.write') && mode === 'list' && !open && !onlyWaiting, accounts: withMade, onAccountsChanged,
+    onStart: ({ file, accountId, account }) => { if (account) setMade((m) => [...m, account]); setStart({ file, accountId }); setMode('import'); },
+  });
+  if (mode === 'import') return <ImportWizard fmt={fmt} accounts={withMade} start={start ?? undefined} onCancel={() => { setMode('list'); setStart(null); }} onDone={(id) => { setMode('list'); setStart(null); setOpen(id); statements.reload(); }} />;
   const remove = async (s: BankStatement) => {
     if (!await confirmBox(`Remove “${s.filename}”? Its ${s.lineCount} lines go away and the file can be imported again. Nothing in your books changes.`)) return;
     try { await api('DELETE', `/api/bank/statements/${s.id}`); toast('Statement removed.'); if (open === s.id) setOpen(null); statements.reload(); } catch (e) { fail(e, setError); }
@@ -103,18 +115,19 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   const current = statements.data?.find((s) => s.id === open) ?? null;
   if (current || onlyWaiting) return <LinesPage statement={current} fmt={fmt} accounts={accounts} go={go} onChanged={statements.reload} onAccountsChanged={onAccountsChanged} onBack={() => { setOpen(null); setOnlyWaiting(false); }} />;
   return (
-    <>
+    <div {...drop.zone}>
+      {drop.overlay}{drop.chooser}
       <h1 className="sronly">Bank</h1>
       <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself." />
       <Err msg={error ?? statements.error} />
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
-          ? <p className="muted" style={{ margin: 0 }}>No statements yet. Export a CSV file from your bank’s website and import it here.</p>
+          ? <p className="muted" style={{ margin: 0 }}>No statements yet. Drop a CSV or PDF statement anywhere on this page: it works out which account it belongs to (and creates one if needed) and starts the import.</p>
           : <div className="scrolltable"><table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
-            {!statements.data.some((s) => matches(needle, s.account, s.filename, s.periodFrom, s.periodTo, s.counts.new > 0 ? 'waiting' : 'all decided')) && <tr><td colSpan={8} className="muted">Nothing matches “{needle.trim()}”.</td></tr>}
-            {statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, s.periodTo, s.counts.new > 0 ? 'waiting' : 'all decided')).map((s) => (
+            {!statements.data.some((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')) && <tr><td colSpan={8} className="muted">Nothing matches “{needle.trim()}”.</td></tr>}
+            {statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')).map((s) => (
               <tr key={s.id} style={open === s.id ? { background: 'var(--hover, rgba(0,0,0,.04))' } : undefined}>
-                <td>{s.account}</td><td>{s.filename}</td><td>{s.periodFrom} → {s.periodTo}</td>
+                <td>{s.account}</td><td>{s.filename}</td><td>{fd(s.periodFrom)} → {fd(s.periodTo)}</td>
                 <td className="num">{fmt(s.opening)}</td><td className="num">{fmt(s.closing)}</td><td className="num">{s.lineCount}{s.skippedCount ? ` (+${s.skippedCount} repeated)` : ''}</td>
                 <td>{s.counts.new > 0 ? <span className="chip draft">{s.counts.new} waiting</span> : <span className="chip posted">all decided</span>}</td>
                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
@@ -124,7 +137,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
                 </div></td></tr>))}
           </tbody></table></div>}
       </FitCard>
-    </>
+    </div>
   );
 }
 
@@ -162,7 +175,7 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
   const [active, setActive] = useState<{ id: string; how: 'match' | 'code' | 'ignore' } | null>(null);
   const done = (msg: string) => { toast(msg); setActive(null); lines.reload(); onChanged(); };
   const undo = async (l: BankLine) => { try { await api('POST', `/api/bank/lines/${l.id}/undo`); done('Undone.'); } catch (e) { fail(e, setError); } };
-  const shown = (lines.data?.lines ?? []).filter((l) => matches(needle, l.date, l.description, l.amount, fmt(l.amount), l.state, l.note, l.match?.party, l.entry?.number));
+  const shown = (lines.data?.lines ?? []).filter((l) => matches(needle, l.date, fd(l.date), l.description, l.amount, fmt(l.amount), l.state, l.note, l.match?.party, l.entry?.number));
   return (
     <>
     <ListBar query={needle} onQuery={setNeedle} what="bank lines" tip="Decide each line: match a payment, make a draft entry, or set it aside." />
@@ -173,7 +186,7 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
           {shown.map((l) => (
             <Fragment key={l.id}>
               <tr>
-                <td style={{ whiteSpace: 'nowrap' }}>{l.date}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{stateChip(l.state)}{' '}
                   {l.match && <span className="muted">{l.match.kind === 'payment' ? 'payment' : 'bill payment'} #{l.match.number} · {l.match.party}</span>}
                   {l.entry && <button className="btn" style={{ marginLeft: 4 }} onClick={() => go('journal', { entryId: l.entry!.id })}>{l.entry.number ? `Entry #${l.entry.number} (${l.entry.status})` : 'Draft entry'}</button>}
@@ -204,15 +217,6 @@ type Proposed = {
   accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple';
 };
 type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number };
-const BLOCKS: Record<ProposedAccount['type'], [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
-/** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). */
-function freeCode(type: ProposedAccount['type'], used: Set<string>): string {
-  const [lo, hi] = BLOCKS[type];
-  for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
-  for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
-  return `${hi}.${used.size}`;
-}
-
 /** Adds an account of the person's own for one line. Nothing is created yet: like the proposed ones, it is made when the drafts are. */
 function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description: string; inbound: boolean }; taken: Set<string>; onAdd: (a: Omit<ProposedAccount, 'key' | 'lines'>) => void; onClose: () => void }) {
   const [type, setType] = useState<ProposedAccount['type']>(line.inbound ? 'revenue' : 'expense');
@@ -223,20 +227,19 @@ function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description:
   return (
     <Modal title="Add account" onClose={onClose} dismissible={false}>
       <p className="sub" style={{ marginTop: 0 }}>For “{line.description}”. The account is created when you make the draft entries, not before.</p>
-      <form onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
+      <form id="add-account-form" onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
         <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <div style={{ width: 90 }}><label className="f">Code</label><input value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></div>
-          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} /></div>
+          <div style={{ width: 90 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><input placeholder="Code" value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></Field></div>
+          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} /></div>
           <div><label className="f">Type</label>
-            <select value={type} onChange={(e) => { const t = e.target.value as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(freeCode(t, taken)); }}>
+            <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(freeCode(t, taken)); }}>
               {(['expense', 'revenue', 'asset', 'liability'] as const).map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
-            </select></div>
+            </Combobox></div>
         </div>
-        {name.trim() && problem && <div className="fielderr" style={{ marginTop: 8 }}>{problem}</div>}
-        <div className="row" style={{ marginTop: 14, justifyContent: 'space-between' }}>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn primary" disabled={!!problem}>Add account</button>
-        </div>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form="add-account-form" className="btn primary" disabled={!!problem}>Add account</button>
+        </ModalActions>
       </form>
     </Modal>
   );
@@ -330,19 +333,19 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
           <table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
             {created.map((n) => <tr key={n.key}>
-              <td><input style={{ width: 80 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
-              <td><input style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
+              <td><input placeholder="Code" style={{ width: 80 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
+              <td><input placeholder="Name" style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
           </tbody></table></div>)}
         {tab === 'lines' && onlyUnrecognized && !data.proposals.some((p) => p.confidence === 'low') && <p className="muted">Every line was recognized.</p>}
         {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
           {data.proposals.filter((p) => !onlyUnrecognized || p.confidence === 'low').map((p) => (
             <tr key={p.lineId}>
-              <td style={{ whiteSpace: 'nowrap' }}>{p.date}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>{fd(p.date)}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
-                <Combobox ariaLabel={`Account for ${p.date} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
+                <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
                   options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
-                {p.confidence === 'low' && <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${p.date} ${p.description}`} onClick={() => setAdding(p)}>Add</button>}</td>
+                {p.confidence === 'low' && <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button>}</td>
               <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
@@ -368,9 +371,9 @@ function MatchPanel({ line, fmt, onDone, onCancel }: { line: BankLine; fmt: Fmt;
   return (
     <div style={{ padding: '6px 0' }}>
       <Err msg={error ?? sug.error} />
-      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'} for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {line.date}, not matched yet.</div>
+      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'} for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet.</div>
       {!sug.data ? <span className="muted">Looking…</span> : sug.data.length === 0 ? <p className="muted">Nothing in the books fits. Make an entry for this line instead.</p> :
-        <table><tbody>{sug.data.map((s) => <tr key={s.id}><td>{s.kind === 'payment' ? 'Payment' : 'Bill payment'} #{s.number}</td><td>{s.party}</td><td>{s.date} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</td><td>{s.reference}</td><td><button className="btn primary" onClick={() => void pick(s)}>Match</button></td></tr>)}</tbody></table>}
+        <table><tbody>{sug.data.map((s) => <tr key={s.id}><td>{s.kind === 'payment' ? 'Payment' : 'Bill payment'} #{s.number}</td><td>{s.party}</td><td>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</td><td>{s.reference}</td><td><button className="btn primary" onClick={() => void pick(s)}>Match</button></td></tr>)}</tbody></table>}
       <button className="btn cancel" style={{ marginTop: 6 }} onClick={onCancel}>Cancel</button>
     </div>
   );
@@ -387,8 +390,8 @@ function CodePanel({ line, accounts, onDone, onCancel }: { line: BankLine; accou
       <Err msg={error} />
       <div className="muted" style={{ marginBottom: 6 }}>Makes a <b>draft</b> entry for {line.amount} on this account against the account you choose. It posts only when you post it.</div>
       <div className="row" style={{ alignItems: 'flex-end' }}>
-        <div><label className="f">The other side</label><select value={accountId} onChange={(e) => setAccountId(e.target.value)}><option value="">Choose an account…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</select></div>
-        <div style={{ flex: 1 }}><label className="f">Memo</label><input style={{ width: '100%' }} value={memo} maxLength={200} onChange={(e) => setMemo(e.target.value)} /></div>
+        <div><label className="f">The other side</label><Combobox value={accountId} onChange={(v) => setAccountId(v)}><option value="">Choose an account…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></div>
+        <div style={{ flex: 1 }}><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} maxLength={200} onChange={(e) => setMemo(e.target.value)} /></div>
         <button className="btn primary" disabled={!accountId} onClick={() => void go()}>Make the draft</button><button className="btn cancel" onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -403,7 +406,7 @@ function IgnorePanel({ line, onDone, onCancel }: { line: BankLine; onDone: (m: s
     <div style={{ padding: '6px 0' }}>
       <Err msg={error} />
       <div className="row" style={{ alignItems: 'flex-end' }}>
-        <div style={{ flex: 1 }}><label className="f">Why is this line not for the books?</label><input style={{ width: '100%' }} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} /></div>
+        <div style={{ flex: 1 }}><label className="f">Why is this line not for the books?</label><input placeholder="Reason" style={{ width: '100%' }} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} /></div>
         <button className="btn primary" disabled={!reason.trim()} onClick={() => void go()}>Ignore</button><button className="btn cancel" onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -411,9 +414,9 @@ function IgnorePanel({ line, onDone, onCancel }: { line: BankLine; onDone: (m: s
 }
 
 // ================================================================== importing
-function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts: Account[]; onCancel: () => void; onDone: (statementId: string) => void }) {
+function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; accounts: Account[]; start?: { file: File; accountId: string }; onCancel: () => void; onDone: (statementId: string) => void }) {
   const choices = accounts.filter((a) => !a.archived && !a.isControl && (a.type === 'asset' || a.type === 'liability'));
-  const [accountId, setAccountId] = useState('');
+  const [accountId, setAccountId] = useState(start?.accountId ?? '');
   const [filename, setFilename] = useState('');
   const [csv, setCsv] = useState('');
   const [pdf, setPdf] = useState<{ base64: string; rows: string[][]; rowCount: number; mode: 'columns' | 'lines'; notes: string[] } | null>(null);
@@ -423,6 +426,7 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [gapReason, setGapReason] = useState('');
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [tried, setTried] = useState(false); // after the first press of Next, every problem in step 1 is shown, not just the ones typed so far
   // the wizard fills the window from where it starts down to the page's bottom margin, so its buttons always sit at the very bottom
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
@@ -438,7 +442,7 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
   const account = choices.find((a) => a.id === accountId);
   const request = () => ({ accountId, filename, ...(pdf ? { pdfBase64: pdf.base64 } : { csv }), mapping: mapping!, openingBalance: opening.trim() || null, closingBalance: closing.trim() || null, skipDuplicates, gapReason: gapReason.trim() || null });
   const key = JSON.stringify(mapping) + accountId + csv.length + (pdf?.base64.length ?? 0) + opening + closing + skipDuplicates + gapReason;
-  const pick = async (f: File | undefined) => {
+  const pick = async (f: File | undefined, forAccountId = accountId) => {
     if (!f) return;
     setPreview(null); setError(null); setProblems([]); setPdf(null); setCsv('');
     const isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
@@ -457,8 +461,12 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
     }
     const text = await fileText(f);
     setCsv(text); setFilename(f.name);
-    setMapping(guessMapping(splitRows(text, guessDelimiter(text), 300), accounts.find((a) => a.id === accountId)?.type === 'liability'));
+    setMapping(guessMapping(splitRows(text, guessDelimiter(text), 300), accounts.find((a) => a.id === forAccountId)?.type === 'liability'));
   };
+  /** Takes the file away again: what was read from it, what was guessed, and the balances that came with it. */
+  const clearFile = () => { setFilename(''); setCsv(''); setPdf(null); setMapping(null); setPreview(null); setError(null); setProblems([]); setOpening(''); setClosing(''); setSkipDuplicates(false); setGapReason(''); setTried(false); };
+  const removeFile = async () => { if (await confirmBox(`Remove “${filename}” from this import? Nothing has been saved yet; you can choose it again.`)) clearFile(); };
+  useEffect(() => { if (start) void pick(start.file, start.accountId); }, []); // a dropped statement: read it for the account already chosen
   const check = async () => {
     setBusy(true); setError(null); setProblems([]);
     try { const r = await api<BankPreview>('POST', '/api/bank/statements/preview', request()); setPreview(r); setChecked(key); setStep(2); } catch (e) { fail(e, setError, setProblems); setPreview(null); } finally { setBusy(false); }
@@ -473,17 +481,28 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
   };
   const ready = !!preview && preview.ok && checked === key;
   const col = (v: number | null, set: (n: number | null) => void, none?: boolean) => (
-    <select value={v ?? ''} onChange={(e) => set(e.target.value === '' ? null : Number(e.target.value))}>
+    <Combobox value={v ?? ''} onChange={(v) => set(v === '' ? null : Number(v))}>
       {none && <option value="">(none)</option>}
       {Array.from({ length: width }, (_, i) => <option key={i} value={i}>Column {i + 1}{rows[mapping?.skipRows ? mapping.skipRows - 1 : 0]?.[i] ? ` · ${rows[mapping?.skipRows ? mapping.skipRows - 1 : 0]![i]}` : ''}</option>)}
-    </select>);
+    </Combobox>);
+  // every field of step 1, checked with the engine's own cell rules; nothing moves on while one is wrong
+  const setup = useMemo(() => checkStatementSetup({
+    accountId, hasFile: !!filename && (!!csv || !!pdf), rows: pdf ? pdf.rows : csv ? splitRows(csv, delimiter, 300) : [],
+    mapping: pdf?.mode === 'lines' ? null : mapping, opening, closing, balancesRequired: !pdf && mapping?.balanceColumn === null,
+  }), [accountId, filename, csv, pdf, mapping, opening, closing, delimiter]);
+  const errs: Record<string, string> = tried ? setup : { ...(setup.opening && opening.trim() ? { opening: setup.opening } : {}), ...(setup.closing && closing.trim() ? { closing: setup.closing } : {}) };
+  const next = () => {
+    setTried(true);
+    if (Object.keys(setup).length > 0) { setError('Some fields need attention before the statement can be previewed.'); setTimeout(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 50); return; }
+    setError(null); void check();
+  };
   const setM = (p: Partial<BankMappingInput>) => setMapping((m) => (m ? { ...m, ...p } : m));
   const gapIssue = preview?.issues.some((i) => i.path === 'gap') || !!gapReason;
   const dupIssue = preview?.issues.some((i) => /already in the books/.test(i.message)) || skipDuplicates;
   const steps = ['File and options', 'Preview', 'Verify', 'Import'];
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column', minHeight: 420 }}>
-      <div className="row"><h1>Import a statement</h1><span className="spacer" /><button className="btn cancel" onClick={onCancel}>Cancel</button></div>
+      <div className="row"><h1>Import a statement</h1></div>
       <ol aria-label="Steps" style={{ display: 'flex', gap: 8, listStyle: 'none', padding: 0, margin: '4px 0 14px', flexWrap: 'wrap' }}>
         {steps.map((t, i) => (
           <li key={t} aria-current={step === i + 1 ? 'step' : undefined} style={{ padding: '4px 12px', borderRadius: 99, border: '1px solid var(--line)', fontWeight: step === i + 1 ? 700 : 400, opacity: step < i + 1 ? 0.55 : 1 }}>
@@ -495,14 +514,8 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}>
       {step === 1 && <>
         <p className="sub">Choose the account and the file (CSV or PDF). The statement must add up to the cent before anything is saved: opening balance plus every line equals the closing balance.</p>
-        <div className="card">
-          <b>Account and file</b>
-          <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'nowrap', marginTop: 8, gap: 16 }}>
-            <div style={{ flex: '0 1 320px', minWidth: 0 }}><label className="f">Account</label><select style={{ width: '100%' }} value={accountId} onChange={(e) => { setAccountId(e.target.value); setPreview(null); const card = accounts.find((a) => a.id === e.target.value)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }}><option value="">Choose…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}{a.type === 'liability' ? ' (card)' : ''}</option>)}</select></div>
-            <div style={{ flex: '1 1 0', minWidth: 0 }}><label className="f">CSV or PDF file</label><input type="file" accept=".csv,.txt,.pdf,text/csv,application/pdf" onChange={(e) => void pick(e.target.files?.[0])} /></div>
-          </div>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div>
-        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.5fr) minmax(250px, 1fr)', gap: 14, alignItems: 'start' }}>
+          <div style={{ minWidth: 0 }}>
       {pdf?.mode === 'lines' && (
         <div className="card">
           <b>Read as statement lines</b>
@@ -519,50 +532,70 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
             {rows.map((r, i) => <tr key={i} className={i < mapping.skipRows ? 'muted' : undefined}><td>{i + 1}</td>{Array.from({ length: width }, (_, c) => <td key={c}>{r[c] ?? ''}</td>)}</tr>)}
           </tbody></table></div>
           <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <div><label className="f">Rows to skip (titles and header)</label><input type="number" min={0} max={200} style={{ width: 70 }} value={mapping.skipRows} onChange={(e) => setM({ skipRows: Math.max(0, Number(e.target.value) || 0) })} /></div>
-            <div><label className="f">Date</label>{col(mapping.dateColumn, (n) => setM({ dateColumn: n ?? 0 }))}</div>
-            <div><label className="f">Date order</label><select value={mapping.dateFormat} onChange={(e) => setM({ dateFormat: e.target.value as BankMappingInput['dateFormat'] })}><option value="ymd">year-month-day (2026-05-09)</option><option value="dmy">day-month-year (09/05/2026)</option><option value="mdy">month-day-year (05/09/2026)</option></select></div>
-            <div><label className="f">Description</label>{col(mapping.descriptionColumns[0] ?? 0, (n) => setM({ descriptionColumns: [n ?? 0] }))}</div>
-            <div><label className="f">Numbers written like</label><select value={mapping.numberStyle} onChange={(e) => setM({ numberStyle: e.target.value as BankMappingInput['numberStyle'] })}><option value="us">1,234.56</option><option value="eu">1.234,56</option><option value="plain">1234.56</option></select></div>
+            <Field label="Rows to skip (titles and header)" error={errs.skipRows}><input placeholder="0" type="number" min={0} max={200} style={{ width: 70 }} value={mapping.skipRows} onChange={(e) => setM({ skipRows: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+            <Field label="Date" error={errs.dateColumn}>{col(mapping.dateColumn, (n) => setM({ dateColumn: n ?? 0 }))}</Field>
+            <Field label="Date order" error={errs.dateFormat}><Combobox value={mapping.dateFormat} onChange={(v) => setM({ dateFormat: v as BankMappingInput['dateFormat'] })}><option value="ymd">year-month-day (2026-05-09)</option><option value="dmy">day-month-year (09/05/2026)</option><option value="mdy">month-day-year (05/09/2026)</option></Combobox></Field>
+            <Field label="Description" error={errs.descriptionColumn}>{col(mapping.descriptionColumns[0] ?? 0, (n) => setM({ descriptionColumns: [n ?? 0] }))}</Field>
+            <Field label="Numbers written like" error={errs.numberStyle}><Combobox value={mapping.numberStyle} onChange={(v) => setM({ numberStyle: v as BankMappingInput['numberStyle'] })}><option value="us">1,234.56</option><option value="eu">1.234,56</option><option value="plain">1234.56</option></Combobox></Field>
           </div>
           <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 10 }}>
-            <div><label className="f">Amounts are in</label><select value={mapping.amount.kind} onChange={(e) => setM({ amount: e.target.value === 'signed' ? { kind: 'signed', column: 2, positiveIs: 'in' } : { kind: 'split', outColumn: 2, inColumn: 3 } })}><option value="signed">one column with a sign</option><option value="split">two columns: money out, money in</option></select></div>
+            <div><label className="f">Amounts are in</label><Combobox value={mapping.amount.kind} onChange={(v) => setM({ amount: v === 'signed' ? { kind: 'signed', column: 2, positiveIs: 'in' } : { kind: 'split', outColumn: 2, inColumn: 3 } })}><option value="signed">one column with a sign</option><option value="split">two columns: money out, money in</option></Combobox></div>
             {mapping.amount.kind === 'signed' ? <>
-              <div><label className="f">Amount</label>{col(mapping.amount.column, (n) => setM({ amount: { kind: 'signed', column: n ?? 0, positiveIs: (mapping.amount as { positiveIs: 'in' | 'out' }).positiveIs } }))}</div>
-              <div><label className="f">A plus means money…</label><select value={mapping.amount.positiveIs} onChange={(e) => setM({ amount: { kind: 'signed', column: (mapping.amount as { column: number }).column, positiveIs: e.target.value as 'in' | 'out' } })}><option value="in">in (deposits are plus)</option><option value="out">out (charges are plus, usual for cards)</option></select></div></>
+              <Field label="Amount" error={errs.amount}>{col(mapping.amount.column, (n) => setM({ amount: { kind: 'signed', column: n ?? 0, positiveIs: (mapping.amount as { positiveIs: 'in' | 'out' }).positiveIs } }))}</Field>
+              <div><label className="f">A plus means money…</label><Combobox value={mapping.amount.positiveIs} onChange={(v) => setM({ amount: { kind: 'signed', column: (mapping.amount as { column: number }).column, positiveIs: v as 'in' | 'out' } })}><option value="in">in (deposits are plus)</option><option value="out">out (charges are plus, usual for cards)</option></Combobox></div></>
               : <>
-                <div><label className="f">Money out</label>{col(mapping.amount.outColumn, (n) => setM({ amount: { kind: 'split', outColumn: n ?? 0, inColumn: (mapping.amount as { inColumn: number }).inColumn } }))}</div>
-                <div><label className="f">Money in</label>{col(mapping.amount.inColumn, (n) => setM({ amount: { kind: 'split', outColumn: (mapping.amount as { outColumn: number }).outColumn, inColumn: n ?? 0 } }))}</div></>}
-            <div><label className="f">Running balance</label>{col(mapping.balanceColumn, (n) => setM({ balanceColumn: n }), true)}</div>
+                <Field label="Money out" error={errs.outColumn}>{col(mapping.amount.outColumn, (n) => setM({ amount: { kind: 'split', outColumn: n ?? 0, inColumn: (mapping.amount as { inColumn: number }).inColumn } }))}</Field>
+                <Field label="Money in" error={errs.inColumn}>{col(mapping.amount.inColumn, (n) => setM({ amount: { kind: 'split', outColumn: (mapping.amount as { outColumn: number }).outColumn, inColumn: n ?? 0 } }))}</Field></>}
+            <Field label="Running balance" error={errs.balanceColumn}>{col(mapping.balanceColumn, (n) => setM({ balanceColumn: n }), true)}</Field>
           </div>
         </div>
       )}
+      {!mapping && <div className="card muted">Choose a file to see how it will be read.</div>}
+          </div>
+          <div style={{ minWidth: 0 }}>
+        <div className="card">
+          <b>Account and file</b>
+          <div style={{ display: 'grid', gap: 12, marginTop: 8 }}>
+            <div style={{ minWidth: 0 }}><Field label="Account" error={errs.account}><Combobox ariaLabel="Account" width="100%" value={accountId} options={choices.map((a) => ({ value: a.id, label: `${a.code} ${a.name}`, hint: a.type === 'liability' ? 'card' : undefined }))} onChange={(v) => { setAccountId(v); setPreview(null); const card = accounts.find((a) => a.id === v)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }} /></Field></div>
+            <div style={{ minWidth: 0 }}><Field label="CSV or PDF file" error={errs.file}>{filename && (csv || pdf)
+              ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 4px 0 10px', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)', minWidth: 0 }}>
+                <span title={filename} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{filename}</span>
+                <button type="button" className="btn trash" aria-label={`Remove ${filename}`} title="Remove this file" onClick={() => void removeFile()} style={{ display: 'grid', placeItems: 'center', width: 28, height: 28, padding: 0, border: 'none', background: 'transparent', flex: 'none' }}>
+                  <svg style={{ display: 'block' }} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6" /></svg>
+                </button>
+              </div>
+              : <input type="file" style={{ width: '100%', boxSizing: 'border-box' }} accept=".csv,.txt,.pdf,text/csv,application/pdf" onChange={(e) => void pick(e.target.files?.[0])} />}</Field></div>
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div>
+        </div>
         {mapping && (
           <div className="card">
             <b>Balances on the statement (optional when the file has a running balance)</b>
             <p className="muted" style={{ margin: '4px 0 8px' }}>{account?.type === 'liability' ? 'For a card, type what you owed, as printed.' : 'As printed on the statement.'} {mapping.balanceColumn !== null ? 'The file has a running balance, so these can be left empty; typing them is the strongest proof.' : 'This file has no running balance, so both are needed.'}</p>
-            <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-              <div><label className="f">Opening balance</label><input value={opening} onChange={(e) => setOpening(e.target.value)} inputMode="decimal" style={{ width: 130 }} /></div>
-              <div><label className="f">Closing balance</label><input value={closing} onChange={(e) => setClosing(e.target.value)} inputMode="decimal" style={{ width: 130 }} /></div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, alignItems: 'end' }}>
+              <div style={{ minWidth: 0 }}><Field label="Opening balance" error={errs.opening ?? issueAt(problems, 'opening')}><input placeholder="0.00" value={opening} onChange={(e) => setOpening(e.target.value)} inputMode="decimal" style={{ width: '100%', boxSizing: 'border-box' }} /></Field></div>
+              <div style={{ minWidth: 0 }}><Field label="Closing balance" error={errs.closing ?? issueAt(problems, 'closing')}><input placeholder="0.00" value={closing} onChange={(e) => setClosing(e.target.value)} inputMode="decimal" style={{ width: '100%', boxSizing: 'border-box' }} /></Field></div>
             </div>
           </div>
         )}
+          </div>
+        </div>
       </>}
 
       {step === 2 && preview && <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
         <p className="sub">This is what the file says, as the account sees it: money in is plus, money out is minus (for a card, a purchase is minus because it raises what you owe).</p>
         <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          {preview.ok ? <div className="banner ok">{preview.lineCount} line{preview.lineCount === 1 ? '' : 's'} read, {preview.periodFrom} to {preview.periodTo}. Nothing has been saved.</div>
+          {preview.ok ? <div className="banner ok">{preview.lineCount} line{preview.lineCount === 1 ? '' : 's'} read, {fd(preview.periodFrom)} to {fd(preview.periodTo)}. Nothing has been saved.</div>
             : <div className="banner err">This file cannot be imported yet.{preview.issues.map((i, k) => <div key={k}>• {i.message}</div>)}</div>}
           {preview.notes.map((n, i) => <div key={i} className="muted">ℹ {n}</div>)}
           {!preview.ok && (dupIssue || gapIssue) && (
             <div style={{ margin: '8px 0' }}>
               {dupIssue && <label className="muted" style={{ display: 'block' }}><input type="checkbox" checked={skipDuplicates} onChange={(e) => setSkipDuplicates(e.target.checked)} /> Skip lines already imported from an overlapping statement</label>}
-              {gapIssue && <div style={{ marginTop: 6 }}><label className="f">This statement does not start where the last one ended. Why?</label><input style={{ width: '100%' }} maxLength={300} value={gapReason} onChange={(e) => setGapReason(e.target.value)} /></div>}
+              {gapIssue && <div style={{ marginTop: 6 }}><label className="f">This statement does not start where the last one ended. Why?</label><input placeholder="Reason" style={{ width: '100%' }} maxLength={300} value={gapReason} onChange={(e) => setGapReason(e.target.value)} /></div>}
               <button className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => void recheck()}>Check again</button>
             </div>)}
           {preview.lines.length > 0 && <div className="scrolltable"><table style={{ marginTop: 0 }}><thead><tr><th>#</th><th>Date</th><th>Description</th><th className="num">Amount</th><th className="num">Balance</th><th /></tr></thead><tbody>
-            {preview.lines.map((l) => <tr key={l.seq}><td>{l.seq}</td><td>{l.date}</td><td>{l.description}</td><td className="num">{fmt(l.amount)}</td><td className="num">{l.balance === null ? '' : fmt(l.balance)}</td><td>{l.duplicate && <span className="chip rev">already imported</span>}</td></tr>)}
+            {preview.lines.map((l) => <tr key={l.seq}><td>{l.seq}</td><td>{fd(l.date)}</td><td>{l.description}</td><td className="num">{fmt(l.amount)}</td><td className="num">{l.balance === null ? '' : fmt(l.balance)}</td><td>{l.duplicate && <span className="chip rev">already imported</span>}</td></tr>)}
           </tbody></table></div>}
           {preview.lineCount > preview.linesShown && <div className="muted">Showing the first {preview.linesShown} of {preview.lineCount}.</div>}
         </div>
@@ -573,7 +606,7 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
         <div className="card">
           <table><tbody>
             <tr><td>Account</td><td><b>{preview.account.code} {preview.account.name}</b></td></tr>
-            <tr><td>Period</td><td><b>{preview.periodFrom} → {preview.periodTo}</b></td></tr>
+            <tr><td>Period</td><td><b>{fd(preview.periodFrom)} → {fd(preview.periodTo)}</b></td></tr>
             <tr><td>Opening balance</td><td className="num"><b>{fmt(preview.opening ?? '0')}</b></td></tr>
             <tr><td>{preview.lineCount} line{preview.lineCount === 1 ? '' : 's'} (money in minus money out)</td><td className="num"><b>{fmt(String(addMoney(preview.opening ?? '0', preview.closing ?? '0')))}</b></td></tr>
             <tr><td>Closing balance</td><td className="num"><b>{fmt(preview.closing ?? '0')}</b></td></tr>
@@ -594,9 +627,10 @@ function ImportWizard({ fmt, accounts, onCancel, onDone }: { fmt: Fmt; accounts:
       </>}
       </div>
       <div className="row" style={{ borderTop: '1px solid var(--line)', paddingTop: 12, marginTop: 12 }}>
-        <button className="btn" style={{ visibility: step === 1 ? 'hidden' : 'visible' }} onClick={() => setStep((step - 1) as 1 | 2 | 3)}>Back</button>
+        <button className="btn cancel" onClick={onCancel}>Cancel</button>
         <span className="spacer" />
-        {step === 1 && <button className="btn primary" disabled={busy || !accountId || !mapping || (!csv && !pdf)} onClick={() => void check()}>Next: preview</button>}
+        {step > 1 && <button className="btn" onClick={() => setStep((step - 1) as 1 | 2 | 3)}>Back: {['file', 'preview', 'verify'][step - 2]}</button>}
+        {step === 1 && <button className="btn primary" disabled={busy} onClick={next}>Next: preview</button>}
         {step === 2 && <button className="btn primary" disabled={!ready} title={ready ? '' : 'Fix the problems first'} onClick={() => { setConfirmed(false); setStep(3); }}>Next: verify</button>}
         {step === 3 && <button className="btn primary" disabled={!confirmed} onClick={() => setStep(4)}>Next: import</button>}
         {step === 4 && <button className="btn primary" disabled={busy} onClick={() => void run()}>Import the statement</button>}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { fdText } from './dates.tsx';
 import type { Issue } from './api.ts';
 
 // Every answer the program gives to something the person just did ("Name saved.", "Picture removed.") appears here,
@@ -11,13 +12,13 @@ let next = 1;
 
 const TITLE: Record<Kind, string> = { ok: 'Success', warn: 'Warning', err: 'Error' };
 
-/** Shows a message: successes for one second, warnings for a few seconds, errors until dismissed (or unpinned, then they time out). Safe to call from anywhere. */
+/** Shows a message: successes for one second, warnings for a few seconds, errors for seven seconds (unless the person pins one). Safe to call from anywhere. */
 export function toast(text: string, kind: Kind = 'ok') {
-  const item = { id: next++, kind, text, pinned: kind === 'err' }; // an error stays until it is dismissed or unpinned
+  const item = { id: next++, kind, text, pinned: false }; // nothing starts pinned; only the person pins
   listeners.forEach((l) => l(item));
 }
 
-const SHOW_MS: Record<Kind, number> = { ok: 1000, warn: 9000, err: 10000 }; // problems take longer to read; an unpinned error still times out
+const SHOW_MS: Record<Kind, number> = { ok: 1000, warn: 9000, err: 7000 }; // problems take longer to read, but they still leave by themselves
 const MAX_VISIBLE = 4;
 
 function Pin({ pinned }: { pinned: boolean }) {
@@ -82,7 +83,7 @@ export function Toaster() {
               <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>
             </button>
           </div>
-          <div className="toasttext">{i.text}</div>
+          <div className="toasttext">{fdText(i.text)}</div>
         </div>
       ))}
     </div>

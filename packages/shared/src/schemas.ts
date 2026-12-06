@@ -147,6 +147,12 @@ export function passwordProblem(pw: string): string | null {
 export const passwordField = z.string().min(12, 'At least 12 characters. A phrase of several unrelated words is easiest to remember and hardest to guess').max(200, 'At most 200 characters').regex(/^[^\u0000-\u001F\u007F]*$/, 'Passwords cannot contain control characters')
   .superRefine((v, ctx) => { const p = passwordProblem(v); if (p) ctx.addIssue({ code: 'custom', message: p }); });
 
+/** The first thing wrong with a new password, or null when it is acceptable. Screens use it to keep their button off until the engine would accept the password. */
+export function passwordIssue(pw: string): string | null {
+  const r = passwordField.safeParse(pw);
+  return r.success ? null : r.error.issues[0]!.message;
+}
+
 // A person's name is two parts, shown as "First Last" when both are filled in and by username otherwise (migration 11).
 const namePart = z
   .union([z.string(), z.null()])

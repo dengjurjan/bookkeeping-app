@@ -1,10 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { FitCard } from './FitCard.tsx';
+import { Field } from './Field.tsx';
+import { Combobox } from './Combobox.tsx';
 import { ListBar, matches, useSearch } from './ListBar.tsx';
 import { Avatar } from './Avatar.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
 import { api, ApiFailure, setToken, type Issue, type PublicUser, type SessionInfo } from './api.ts';
+import { passwordIssue } from '@shared';
 
 /** What the signed-in user may do. The engine enforces it; the UI only hides what would be refused. */
 export const CanContext = createContext<(permission: string) => boolean>(() => true);
@@ -45,9 +48,9 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto, onCha
       <form className="card" onSubmit={submit}>
         <Problem error={error} />
         <label className="f" htmlFor="u">Username</label>
-        <input id="u" autoFocus autoComplete="username" style={{ width: '100%', marginBottom: 12 }} value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input placeholder="Username" id="u" autoFocus autoComplete="username" style={{ width: '100%', marginBottom: 12 }} value={username} onChange={(e) => setUsername(e.target.value)} />
         <label className="f" htmlFor="p">Password</label>
-        <input id="p" type="password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input placeholder="12 or more characters" id="p" type="password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
         <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
       </form>
       {autoUserName && <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onContinueAuto}>Continue as {autoUserName} (automatic sign-in)</button>}
@@ -100,9 +103,9 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
                 <td><span className="who-cell"><Avatar user={u} size={26} /><span>{u.name}{u.id === me.id && <span className="muted"> (you)</span>}</span></span></td>
                 <td className="muted">{u.username}</td>
                 <td>
-                  <select value={u.role} disabled={u.active && u.role === 'owner' && activeOwners === 1} onChange={(e) => run(() => api('PUT', `/api/users/${u.id}`, { role: e.target.value }), `${u.name} is now a ${e.target.value}.`)} title={roleHelp[u.role]}>
+                  <Combobox value={u.role} disabled={u.active && u.role === 'owner' && activeOwners === 1} onChange={(v) => run(() => api('PUT', `/api/users/${u.id}`, { role: v }), `${u.name} is now a ${v}.`)} title={roleHelp[u.role]}>
                     <option>owner</option><option>bookkeeper</option><option>viewer</option>
-                  </select>
+                  </Combobox>
                 </td>
                 <td>
                   {!u.active ? <span className="chip draft">inactive</span> : u.autoSignIn ? <span className="chip posted">signs in automatically</span> : u.hasPassword ? <span className="muted">active</span> : <span className="muted">active · no password yet</span>}
@@ -126,9 +129,9 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
                 <tr><td colSpan={5}>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
                     <b>New password for {u.name}</b>
-                    {needsCurrent && <div><label className="f">Current password</label><input type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>}
-                    <div><label className="f">New password (12 or more characters, not containing the username)</label><input type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></div>
-                    <button className="btn primary" onClick={async () => { if (await run(() => api('POST', `/api/users/${u.id}/password`, { newPassword: pw.next, currentPassword: needsCurrent ? pw.current : undefined }), 'Password changed. Their open sessions were ended.')) { setPwFor(null); setPw({ current: '', next: '' }); } }}>Save password</button>
+                    {needsCurrent && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} /></div>}
+                    <div><label className="f">New password (12 or more characters, not containing the username)</label><Field bare error={pw.next ? passwordIssue(pw.next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} /></Field></div>
+                    <button className="btn primary" disabled={!!passwordIssue(pw.next)} onClick={async () => { if (await run(() => api('POST', `/api/users/${u.id}/password`, { newPassword: pw.next, currentPassword: needsCurrent ? pw.current : undefined }), 'Password changed. Their open sessions were ended.')) { setPwFor(null); setPw({ current: '', next: '' }); } }}>Save password</button>
                   </div>
                 </td></tr>
               );
@@ -140,12 +143,12 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
       <div className="card">
         <b>Add a user</b>
         <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
-          <div><label className="f">First name (optional)</label><input value={form.firstName} maxLength={39} className={iss('firstName') ? 'bad' : ''} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />{iss('firstName') && <div className="fielderr">{iss('firstName')}</div>}</div>
-          <div><label className="f">Last name (optional)</label><input value={form.lastName} maxLength={39} className={iss('lastName') ? 'bad' : ''} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />{iss('lastName') && <div className="fielderr">{iss('lastName')}</div>}</div>
-          <div><label className="f">Username</label><input value={form.username} className={iss('username') ? 'bad' : ''} autoComplete="off" onChange={(e) => setForm({ ...form, username: e.target.value })} />{iss('username') && <div className="fielderr">{iss('username')}</div>}</div>
-          <div><label className="f">Role</label><select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option>owner</option><option>bookkeeper</option><option>viewer</option></select></div>
-          <div><label className="f">Password (12 or more characters)</label><input type="password" autoComplete="new-password" value={form.password} className={iss('password') ? 'bad' : ''} onChange={(e) => setForm({ ...form, password: e.target.value })} />{iss('password') && <div className="fielderr">{iss('password')}</div>}</div>
-          <div style={{ paddingTop: 18 }}><button className="btn primary" onClick={async () => { if (await run(() => api('POST', '/api/users', { ...form, password: form.password || undefined }), `Added ${form.firstName.trim() && form.lastName.trim() ? `${form.firstName.trim()} ${form.lastName.trim()}` : form.username}.`)) setForm({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' }); }}>Add user</button></div>
+          <div><label className="f">First name (optional)</label><Field bare error={iss('firstName')}><input placeholder="First name" value={form.firstName} maxLength={39} onChange={(e) => setForm({ ...form, firstName: e.target.value })} /></Field></div>
+          <div><label className="f">Last name (optional)</label><Field bare error={iss('lastName')}><input placeholder="Last name" value={form.lastName} maxLength={39} onChange={(e) => setForm({ ...form, lastName: e.target.value })} /></Field></div>
+          <div><label className="f">Username</label><Field bare error={iss('username')}><input placeholder="Username" value={form.username} autoComplete="off" onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field></div>
+          <div><label className="f">Role</label><Combobox value={form.role} onChange={(v) => setForm({ ...form, role: v })}><option>owner</option><option>bookkeeper</option><option>viewer</option></Combobox></div>
+          <div><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? (form.password ? passwordIssue(form.password) ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+          <div style={{ paddingTop: 18 }}><button className="btn primary" disabled={!!form.password && !!passwordIssue(form.password)} onClick={async () => { if (await run(() => api('POST', '/api/users', { ...form, password: form.password || undefined }), `Added ${form.firstName.trim() && form.lastName.trim() ? `${form.firstName.trim()} ${form.lastName.trim()}` : form.username}.`)) setForm({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' }); }}>Add user</button></div>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
       </div>
@@ -156,10 +159,10 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
           While this is on, the app opens straight into the chosen user's account with no password, which suits one person on their own computer. Turn it off to require everyone to sign in. You need a password on your own account first, or you would be locked out.
         </p>
         <div className="row">
-          <select aria-label="Who is signed in automatically" value={users.find((u) => u.autoSignIn)?.id ?? ''} onChange={(e) => run(() => api('PUT', '/api/session/auto-sign-in', { userId: e.target.value || null }), e.target.value ? 'Automatic sign-in updated.' : 'Automatic sign-in turned off. Everyone must sign in from now on.')}>
+          <Combobox aria-label="Who is signed in automatically" value={users.find((u) => u.autoSignIn)?.id ?? ''} onChange={(v) => run(() => api('PUT', '/api/session/auto-sign-in', { userId: v || null }), v ? 'Automatic sign-in updated.' : 'Automatic sign-in turned off. Everyone must sign in from now on.')}>
             <option value="">Off: everyone signs in</option>
             {eligible.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
-          </select>
+          </Combobox>
         </div>
       </div>
     </>

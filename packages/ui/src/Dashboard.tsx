@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useFit } from './fit.ts';
+import { fd } from './dates.tsx';
+import { Combobox } from './Combobox.tsx';
 import { useGet } from './Sales.tsx';
 import { Notify } from './Toast.tsx';
 
@@ -12,8 +14,14 @@ type Dash = {
   months: { month: string; revenue: string; expenses: string; netIncome: string }[];
   attention: { draftDocuments: number; recurringDue: number; bankUndecided: number };
 };
-type PeriodKey = 'this_year' | 'last_year' | 'this_quarter' | 'this_month';
-const PERIODS: { key: PeriodKey; label: string }[] = [{ key: 'this_year', label: 'This year' }, { key: 'last_year', label: 'Last year' }, { key: 'this_quarter', label: 'This quarter' }, { key: 'this_month', label: 'This month' }];
+type PeriodKey = 'this_month' | 'this_quarter' | 'this_year' | 'last_month' | 'last_quarter' | 'last_year';
+const PERIODS: { key: PeriodKey; label: string; group: string; noun: string }[] = [
+  { key: 'this_month', label: 'Month', group: 'Current', noun: 'this month' }, { key: 'this_quarter', label: 'Quarter', group: 'Current', noun: 'this quarter' }, { key: 'this_year', label: 'Year to date', group: 'Current', noun: 'this year' },
+  { key: 'last_month', label: 'Month', group: 'Previous', noun: 'last month' }, { key: 'last_quarter', label: 'Quarter', group: 'Previous', noun: 'last quarter' }, { key: 'last_year', label: 'Year', group: 'Previous', noun: 'last year' }];
+const PERIOD_OPTIONS = PERIODS.map((p) => ({ value: p.key, label: p.label, group: p.group, display: `${p.group} · ${p.label}` })); // the box is as wide as what it says now, so Refresh sits right beside it
+let measure: CanvasRenderingContext2D | null | undefined;
+/** The pixel width of text in the period box's own font (13px, semibold), so the box hugs what it says. */
+const textWidth = (t: string) => { measure ??= document.createElement('canvas').getContext('2d'); if (!measure) return t.length * 8; measure.font = '600 13px system-ui, sans-serif'; return Math.ceil(measure.measureText(t).width); };
 type Fmt = (v: string) => string;
 type Go = (t: string, p?: unknown) => void;
 
@@ -40,7 +48,7 @@ function niceScale(min: number, max: number, steps = 4): { lo: number; hi: numbe
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const monthShort = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', timeZone: 'UTC' });
 const monthLong = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
-const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const day = (d: string) => fd(d); // the company's date format
 
 function Tile({ label, value, exact, note, tone, side, state, open }: { label: string; value: string; exact?: string; note?: React.ReactNode; tone?: 'warn'; side?: React.ReactNode; state?: 'good' | 'bad'; open?: { to: string; go: () => void } }) {
   return (
@@ -192,7 +200,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useFit(frame, 640, !!d); // the page takes the window's height: the chart stretches, the cards below stay in view
   if (!d) return <><h1 className="sronly">Dashboard</h1><Notify kind="err" message={error} />{!error && <span className="muted">Loading…</span>}</>;
-  const noun = PERIODS.find((p) => p.key === d.period.key)!.label.toLowerCase();
+  const noun = PERIODS.find((p) => p.key === d.period.key)!.noun;
   const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   const past = d.asOf < d.today; // the figures are those of an earlier day, so the lists they open (as they are today) would not match
   const items: { key: string; text: React.ReactNode; open?: () => void; label?: string }[] = [];
@@ -204,7 +212,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   return (
     <div ref={frame} className="dashframe">
       <h1 className="sronly">Dashboard</h1>
-      <div className="row"><p className="sub" style={{ margin: 0 }}>Posted figures as of {day(d.asOf)}. {past ? `Balances are those of that day; ${noun} runs ${day(d.period.from)} to ${day(d.period.to)}.` : `${cap(noun)} runs from ${day(d.period.from)}.`}</p><span className="spacer" /><label className="periodpick">Period <select value={period} onChange={(e) => setPeriod(e.target.value as PeriodKey)} aria-label="Period">{PERIODS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</select></label><button className="iconbtn" onClick={reload} title="Refresh" aria-label="Refresh"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button></div>
+      <div className="row dashhead"><p className="sub">Posted figures as of {day(d.asOf)}. {past ? `Balances are those of that day; ${noun} runs ${day(d.period.from)} to ${day(d.period.to)}.` : `${cap(noun)} runs from ${day(d.period.from)}.`}</p><span className="spacer" /><label className="periodpick"><Combobox value={period} onChange={(v) => setPeriod(v as PeriodKey)} aria-label="Period" width={textWidth(PERIOD_OPTIONS.find((o) => o.value === period)!.display) + 3} options={PERIOD_OPTIONS} /></label><button className="iconbtn" onClick={reload} title="Refresh" aria-label="Refresh"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button></div>
       <Notify kind="err" message={error} />
 
       <div className="tiles">

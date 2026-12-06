@@ -23,41 +23,8 @@ const MAX_ISSUES = 20;
 const MAX_ROWS = 20000;
 
 // ---------------------------------------------------------------- one cell
-/** Reads a money amount written in the chosen style. Brackets and a trailing minus mean negative. Throws a plain message when it is not an amount. */
-export function parseMoney(rawIn: string, style: 'us' | 'eu' | 'plain'): bigint {
-  let s = rawIn.replace(/[\s\u00a0\u202f']/g, '');
-  if (s === '') throw new Error('is empty');
-  let neg = false;
-  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
-  s = s.replace(/^[$€£¥]|[$€£¥]$/g, '');
-  if (s.startsWith('-')) { neg = !neg; s = s.slice(1); } else if (s.startsWith('+')) s = s.slice(1);
-  if (s.endsWith('-')) { neg = !neg; s = s.slice(0, -1); }
-  s = s.replace(/^[$€£¥]/, '');
-  if (style === 'us') s = s.replace(/,/g, '');
-  else if (style === 'eu') s = s.replace(/\./g, '').replace(',', '.');
-  else if (s.includes(',')) throw new Error(`has a comma, which is not allowed in the plain style: ${JSON.stringify(rawIn)}`);
-  if (s.startsWith('.')) s = `0${s}`;
-  if (!/^\d{1,15}(\.\d{1,6})?$/.test(s)) throw new Error(`is not an amount: ${JSON.stringify(rawIn)}`);
-  const v = parseAmount(s);
-  return neg ? -v : v;
-}
-
-/** Reads a date written in the chosen order. Day, month and year may be split by - / . or spaces; a two-digit year means 20xx. */
-export function parseDate(rawIn: string, fmt: 'ymd' | 'dmy' | 'mdy'): string {
-  const t = rawIn.trim().replace(/[T ]\d{1,2}:\d{2}(:\d{2})?.*$/, ''); // a time of day after the date is ignored
-  const parts = t.split(/[-/.\s]+/).filter(Boolean);
-  if (parts.length !== 3 || parts.some((p) => !/^\d{1,4}$/.test(p))) throw new Error(`is not a date: ${JSON.stringify(rawIn)}`);
-  let [a, b, c] = parts as [string, string, string];
-  let y: string, m: string, d: string;
-  if (fmt === 'ymd') [y, m, d] = [a, b, c]; else if (fmt === 'dmy') [d, m, y] = [a, b, c]; else [m, d, y] = [a, b, c];
-  if (y.length === 2) y = `20${y}`;
-  if (y.length !== 4) throw new Error(`has a year that is not four digits: ${JSON.stringify(rawIn)}`);
-  const iso = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  const dt = new Date(`${iso}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== iso)
-    throw new Error(`is not a real date in the ${fmt === 'ymd' ? 'year-month-day' : fmt === 'dmy' ? 'day-month-year' : 'month-day-year'} order: ${JSON.stringify(rawIn)}`);
-  return iso;
-}
+export { parseMoney, parseDate } from '../../shared/src/statement-cells.ts';
+import { parseMoney, parseDate } from '../../shared/src/statement-cells.ts';
 
 /** Comma, semicolon or tab: whichever splits the first lines into the most equal, widest tables. */
 export function detectDelimiter(text: string): ',' | ';' | '\t' {

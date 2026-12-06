@@ -5,7 +5,7 @@ import { createSales } from './sales.ts';
 import { createReports, defaultCashFlow } from './reports.ts';
 import { createProductivity } from './productivity.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
-import { createDashboard } from './dashboard.ts';
+import { createDashboard, type PeriodKey } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
 import { createBank } from './bank.ts';
 import { createBillScan } from './bill-scan.ts';
@@ -1221,14 +1221,20 @@ export function createService(
   }
 
   /** The dates behind the dashboard's period choices, by the fiscal year in the settings. */
-  function dashboardPeriod(key: 'this_year' | 'last_year' | 'this_quarter' | 'this_month') {
+  function dashboardPeriod(key: PeriodKey) {
     const t = today();
     const cur = fiscalYearOf(t);
+    const monthEnd = (ym: string) => `${ym}-${String(new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate()).padStart(2, '0')}`;
+    // The twelve months of last year then this one, so "the month before" and "the quarter before" cross a year end without special cases.
+    const months = [...fyRange(cur - 1).keys, ...fyRange(cur).keys];
+    const now = months.indexOf(t.slice(0, 7));
+    const quarterStart = now - (now % 3);
     if (key === 'last_year') { const r = fyRange(cur - 1); return { from: r.start, to: r.end }; }
-    if (key === 'this_month') return { from: `${t.slice(0, 7)}-01`, to: t };
-    const keys = fyRange(cur).keys;
-    if (key === 'this_quarter') return { from: `${keys[Math.floor(keys.indexOf(t.slice(0, 7)) / 3) * 3]}-01`, to: t };
-    return { from: keys[0] + '-01', to: t };
+    if (key === 'this_month') return { from: `${months[now]}-01`, to: t };
+    if (key === 'last_month') return { from: `${months[now - 1]}-01`, to: monthEnd(months[now - 1]) };
+    if (key === 'this_quarter') return { from: `${months[quarterStart]}-01`, to: t };
+    if (key === 'last_quarter') return { from: `${months[quarterStart - 3]}-01`, to: monthEnd(months[quarterStart - 1]) };
+    return { from: fyRange(cur).keys[0] + '-01', to: t };
   }
 
   function incomeStatement(input: unknown = {}) {

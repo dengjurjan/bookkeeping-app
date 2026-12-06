@@ -42,8 +42,6 @@ function fix(root: ParentNode) {
   // problems
   root.querySelectorAll<HTMLElement>('input.bad, select.bad, textarea.bad').forEach((el) => {
     el.setAttribute('aria-invalid', 'true');
-    const msg = el.parentElement?.querySelector<HTMLElement>('.fielderr');
-    if (msg) { if (!msg.id) msg.id = uid('e'); el.setAttribute('aria-describedby', msg.id); }
   });
   root.querySelectorAll<HTMLElement>('[aria-invalid="true"]:not(.bad)').forEach((el) => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); });
   // rows that open something

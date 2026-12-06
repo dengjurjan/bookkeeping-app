@@ -20,14 +20,14 @@ function company(startToday: string, fiscalStartMonth = 1) {
   return { db, svc, acct, post, setToday: (d: string) => { now = d; } };
 }
 
-test('the periods follow the fiscal year: this year, last year, this quarter and this month', () => {
+test('the periods follow the fiscal year: this and last month, quarter and year', () => {
   const cases: [string, number, Record<string, [string, string]>][] = [
-    ['2026-06-30', 1, { this_year: ['2026-01-01', '2026-06-30'], last_year: ['2025-01-01', '2025-12-31'], this_quarter: ['2026-04-01', '2026-06-30'], this_month: ['2026-06-01', '2026-06-30'] }],
-    ['2026-03-31', 1, { this_year: ['2026-01-01', '2026-03-31'], last_year: ['2025-01-01', '2025-12-31'], this_quarter: ['2026-01-01', '2026-03-31'], this_month: ['2026-03-01', '2026-03-31'] }],
-    ['2026-06-30', 4, { this_year: ['2026-04-01', '2026-06-30'], last_year: ['2025-04-01', '2026-03-31'], this_quarter: ['2026-04-01', '2026-06-30'], this_month: ['2026-06-01', '2026-06-30'] }],
+    ['2026-06-30', 1, { last_month: ['2026-05-01', '2026-05-31'], last_quarter: ['2026-01-01', '2026-03-31'],  this_year: ['2026-01-01', '2026-06-30'], last_year: ['2025-01-01', '2025-12-31'], this_quarter: ['2026-04-01', '2026-06-30'], this_month: ['2026-06-01', '2026-06-30'] }],
+    ['2026-03-31', 1, { last_month: ['2026-02-01', '2026-02-28'], last_quarter: ['2025-10-01', '2025-12-31'],  this_year: ['2026-01-01', '2026-03-31'], last_year: ['2025-01-01', '2025-12-31'], this_quarter: ['2026-01-01', '2026-03-31'], this_month: ['2026-03-01', '2026-03-31'] }],
+    ['2026-06-30', 4, { last_month: ['2026-05-01', '2026-05-31'], last_quarter: ['2026-01-01', '2026-03-31'],  this_year: ['2026-04-01', '2026-06-30'], last_year: ['2025-04-01', '2026-03-31'], this_quarter: ['2026-04-01', '2026-06-30'], this_month: ['2026-06-01', '2026-06-30'] }],
     // a fiscal year that began last calendar year: February 2026 is in the fiscal year that began in April 2025, and its fourth quarter began in January
-    ['2026-02-10', 4, { this_year: ['2025-04-01', '2026-02-10'], last_year: ['2024-04-01', '2025-03-31'], this_quarter: ['2026-01-01', '2026-02-10'], this_month: ['2026-02-01', '2026-02-10'] }],
-    ['2026-11-20', 10, { this_year: ['2026-10-01', '2026-11-20'], last_year: ['2025-10-01', '2026-09-30'], this_quarter: ['2026-10-01', '2026-11-20'], this_month: ['2026-11-01', '2026-11-20'] }],
+    ['2026-02-10', 4, { last_month: ['2026-01-01', '2026-01-31'], last_quarter: ['2025-10-01', '2025-12-31'],  this_year: ['2025-04-01', '2026-02-10'], last_year: ['2024-04-01', '2025-03-31'], this_quarter: ['2026-01-01', '2026-02-10'], this_month: ['2026-02-01', '2026-02-10'] }],
+    ['2026-11-20', 10, { last_month: ['2026-10-01', '2026-10-31'], last_quarter: ['2026-07-01', '2026-09-30'],  this_year: ['2026-10-01', '2026-11-20'], last_year: ['2025-10-01', '2026-09-30'], this_quarter: ['2026-10-01', '2026-11-20'], this_month: ['2026-11-01', '2026-11-20'] }],
   ];
   for (const [today, start, want] of cases) {
     const { svc } = company(today, start);
@@ -59,7 +59,7 @@ test('every figure for every period equals the reports for that period, and the 
   post('2026-06-05', [[expense.id, '60.25', '0'], [acct('1000'), '0', '60.25']]);
   const cashAt = (to: string) => svc.trialBalance({ asOf: to }).accounts.find((a) => a.code === '1000')!.balance;
 
-  for (const key of ['this_year', 'last_year', 'this_quarter', 'this_month'] as const) {
+  for (const key of ['this_year', 'last_year', 'this_quarter', 'this_month', 'last_quarter', 'last_month'] as const) {
     const d = svc.dashboard({ period: key });
     const is = svc.incomeStatement({ from: d.period.from, to: d.period.to }) as any;
     assert.deepEqual([d.yearToDate.revenue, d.yearToDate.expenses, d.yearToDate.netIncome], [is.totalRevenue, is.totalExpenses, is.netIncome], key);

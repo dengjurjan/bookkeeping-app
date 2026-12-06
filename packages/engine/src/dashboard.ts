@@ -23,7 +23,7 @@ export type DashboardCtx = {
   bankUndecided: () => number;
 };
 
-export const PERIODS = ['this_year', 'last_year', 'this_quarter', 'this_month'] as const;
+export const PERIODS = ['this_month', 'this_quarter', 'this_year', 'last_month', 'last_quarter', 'last_year'] as const;
 export type PeriodKey = (typeof PERIODS)[number];
 
 const pad = (n: number) => String(n).padStart(2, '0');

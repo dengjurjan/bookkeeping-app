@@ -227,7 +227,13 @@ function helperPath(): string | null {
 const env = () => ({ PATH: process.env.PATH ?? '' });
 
 /** The model's reading of the bill, or null when it is off, unavailable, or says nothing usable. */
-export function askAboutBill(text: string): Promise<ModelBill | null> {
+export function askAboutBill(text: string): Promise<ModelBill | null> { return askModel<ModelBill>({ text }); }
+
+/** The model's reading of a bank or card statement: which kind, which institution, which digits. Untrusted; the caller checks it against the text. */
+export type ModelStatement = { kind?: string; institution?: string; last4?: string };
+export function askAboutStatement(text: string): Promise<ModelStatement | null> { return askModel<ModelStatement>({ task: 'statement', text }); }
+
+function askModel<T>(request: { task?: string; text: string }): Promise<T | null> {
   if (process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return Promise.resolve(null);
   const bin = helperPath();
   if (!bin || spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), stdio: 'ignore' }).status !== 0) return Promise.resolve(null);
@@ -239,11 +245,11 @@ export function askAboutBill(text: string): Promise<ModelBill | null> {
     const end = () => {
       clearTimeout(timer);
       const s = out.indexOf('{'), e = out.lastIndexOf('}');
-      try { resolve(s >= 0 && e > s ? (JSON.parse(out.slice(s, e + 1)) as ModelBill) : null); } catch { resolve(null); }
+      try { resolve(s >= 0 && e > s ? (JSON.parse(out.slice(s, e + 1)) as T) : null); } catch { resolve(null); }
     };
     child.on('error', end); child.on('close', end);
     child.stdin.on('error', () => { /* it ended early; what it said still counts */ });
-    child.stdin.end(JSON.stringify({ text }));
+    child.stdin.end(JSON.stringify(request));
   });
 }
 

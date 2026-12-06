@@ -4,6 +4,8 @@
 // The one rule that makes a wrong reading impossible to save: a statement must add up. Opening balance + every line = closing balance, to
 // the cent, or nothing is stored. It does not matter what read the file (a CSV mapping now, a PDF and a language model later): they all
 // end here, so a misread digit, a flipped sign or a lost row is refused with the exact difference, never saved.
+import { addModelHints, type StatementHints, readHints, rankAccounts, suggestedAccountName } from './bank-detect.ts';
+import { askAboutStatement, readFileText } from './bill-scan.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
@@ -97,6 +99,34 @@ export function createBank(ctx: BankCtx) {
       rows: t.rows.slice(0, MAX), rowCount: t.rows.length, columns: Math.max(0, ...t.rows.map((r) => r.length)), sha256: createHash('sha256').update(bytes).digest('hex'),
       mode: t.mode, mapping: t.mapping, hints: t.hints, notes: t.notes,
     };
+  }
+
+  /**
+   * What is this statement and which account does it belong to? Reads the file's own words (its text, or a few lines of a CSV) for card or
+   * bank, the institution and the last four digits, and offers the accounts it could be, best first. Saves nothing and decides nothing.
+   */
+  function detectStatement(input: unknown) { // permission and reading are done now, while the signed-in person is known; only the model's answer is awaited
+    requirePerm('bank.write');
+    const v = (input ?? {}) as { filename?: unknown; csv?: unknown; pdfBase64?: unknown };
+    const filename = typeof v.filename === 'string' ? v.filename.slice(0, 200) : '';
+    let text = '';
+    if (typeof v.pdfBase64 === 'string') {
+      const bytes = decodePdf(v.pdfBase64);
+      try { text = readFileText(bytes, 'pdf').text; } catch (e) {
+        if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
+        text = ''; // no text layer and no recognition on this computer: the file name alone is used
+      }
+    } else if (typeof v.csv === 'string') text = v.csv.slice(0, 6000);
+    else throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'csv', message: 'Send the file as csv or pdfBase64' }]);
+    const rules = readHints(text, filename);
+    const st = ctx.getSettings();
+    const control = new Set([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId]);
+    const accounts = (db.prepare("SELECT id, code, name, type, cash_flow FROM accounts WHERE archived = 0 AND type IN ('asset', 'liability') ORDER BY code").all() as Row[])
+      .filter((a) => !control.has(a.id)).map((a) => ({ id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, cashFlow: (a.cash_flow ?? null) as string | null }));
+    const answer = (hints: StatementHints) => ({ ...hints, candidates: rankAccounts(hints, accounts), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' });
+    // the rules missed the bank or the digits: ask the on-device model, and keep only what the statement's own words confirm
+    if (!text || (rules.institution && rules.last4)) return Promise.resolve(answer(rules));
+    return askAboutStatement(text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));
   }
 
   function analyze(raw: unknown): Analysis {
@@ -640,7 +670,7 @@ export function createBank(ctx: BankCtx) {
 
   return {
     api: {
-      readPdfTable, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
+      readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
       listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,

@@ -2,8 +2,13 @@
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
+import { Combobox } from './Combobox.tsx';
+import { Field } from './Field.tsx';
+import { Modal, ModalActions } from './Modal.tsx';
+import { Slideout, SlideoutActions } from './Slideout.tsx';
+import { DateInput, fd, fdText } from './dates.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   api, ApiFailure, openFile,
   type Account, type ApplyOptions, type Aging, type CheckResult, type CreditMemo, type Customer, type CustomerDetail, type DocPreview, type Invoice, type Issue,
@@ -16,6 +21,7 @@ import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 
 export type Go = (tab: string, params?: any) => void;
 export type Fmt = (v: string) => string;
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 export const todayIso = () => new Date().toISOString().slice(0, 10);
 
 export function useGet<T>(path: string | null) {
@@ -43,16 +49,21 @@ export const issueAt = (issues: Issue[], path: string) => issues.find((i) => i.p
 
 const blankCustomer = { name: '', email: '', phone: '', address: '', taxId: '', termsDays: '30', notes: '' };
 
-export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number }) {
+export function Customers({ fmt, go, params, defaultTerms, accounts, settings }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.customerId ?? (params?.create ? 'new' : null));
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Customer[]>('/api/customers');
   const [q, setQ] = useSearch();
-  if (view) return <CustomerView id={view} fmt={fmt} go={go} defaultTerms={defaultTerms} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
+  const [tab, setTab] = useState('details');
+  const [linked, setLinked] = useState<{ kind: LinkedKind; id: string } | null>(null); // an invoice, credit memo or payment opened from this customer's Account tab
+  const close = () => { setView(null); setLinked(null); list.reload(); };
+  const openCustomer = (id: string | null) => { setTab('details'); setView(id); };
+  const open = view && view !== 'new' ? (list.data ?? []).find((c) => c.id === view) : undefined;
   const rows = (list.data ?? []).filter((c) => (showArchived || !c.archived) && matches(q, c.name, c.email, c.phone, `${c.termsDays} days`, fmt(c.owes), c.owes));
   return (
     <>
+      {view === 'new' && <NewPartyModal kind="customer" defaultTerms={defaultTerms} onClose={() => setView(null)} onCreated={(id) => { list.reload(); openCustomer(id); }} />}
       <h1 className="sronly">Customers</h1>
       <ListBar query={q} onQuery={setQ} what="customers" tip="Who you sell to, what they owe, and any credit they hold with you."><label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></ListBar>
       <Err msg={list.error} />
@@ -61,7 +72,7 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
           <div className="scrolltable"><table>
             <thead><tr><th>Customer</th><th>Terms</th><th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th><th /></tr></thead>
             <tbody>{rows.map((c) => (
-              <tr key={c.id} className="click" onClick={() => setView(c.id)}>
+              <tr key={c.id} className={'click' + (view === c.id ? ' selected' : '')} aria-selected={view === c.id} onClick={() => openCustomer(c.id)}>
                 <td>{c.name}</td><td className="muted">{c.termsDays} days</td><td className="num">{fmt(c.owes)}</td>
                 <td className="num">{fmt(c.creditMemoCredit)}</td><td className="num">{fmt(c.unappliedPayments)}</td>
                 <td>{c.archived && <span className="chip draft">archived</span>}</td>
@@ -70,82 +81,164 @@ export function Customers({ fmt, go, params, defaultTerms }: { fmt: Fmt; go: Go;
           </table></div>
         )}
       </FitCard>
+      {view && view !== 'new' && <Slideout title={open?.name ?? 'Customer'} onClose={close}
+        tabs={[{ id: 'details', label: 'Details' }, { id: 'account', label: 'Account' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
+        <CustomerView key={view} tab={tab} id={view} fmt={fmt} go={go} onBack={close} onChanged={() => list.reload()} onOpenDoc={(kind, id) => setLinked({ kind, id })} />
+      </Slideout>}
+      {linked && <CustomerLinkedSlideout {...linked} fmt={fmt} go={go} accounts={accounts} settings={settings} onClose={() => { setLinked(null); list.reload(); }} />}
     </>
   );
 }
 
-function CustomerView({ id, fmt, go, defaultTerms, onBack, onOpen }: { id: string; fmt: Fmt; go: Go; defaultTerms: number; onBack: () => void; onOpen: (id: string) => void }) {
+/** The form for a new customer or vendor (the same fields), in a dialog over the list. Creating one opens it. */
+export function NewPartyModal({ kind, defaultTerms, onClose, onCreated }: { kind: 'customer' | 'vendor'; defaultTerms: number; onClose: () => void; onCreated: (id: string) => void }) {
   const can = useCan()('sales.write');
-  const isNew = id === 'new';
-  const detail = useGet<CustomerDetail>(isNew ? null : `/api/customers/${id}`);
-  const archiveCheck = useGet<{ ok: boolean; message?: string }>(isNew ? null : `/api/customers/${id}/archive-check`);
-  const [form, setForm] = useState({ ...blankCustomer, termsDays: String(defaultTerms) }); // a new customer starts with the company's default terms
+  const [form, setForm] = useState({ ...blankCustomer, termsDays: String(defaultTerms) }); // starts with the company's default terms
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof blankCustomer, v: string) => setForm((cur) => ({ ...cur, [k]: v }));
+  const f = (label: string, key: keyof typeof blankCustomer, node: React.ReactElement<{ className?: string }>) => (
+    <div><label className="f">{label}</label><Field bare error={issueAt(issues, key)}>{node}</Field></div>
+  );
+  const create = async () => {
+    if (busy || !can || !form.name.trim()) return;
+    setBusy(true); setError(null); setIssues([]);
+    try { const r = await api<{ id: string }>('POST', kind === 'customer' ? '/api/customers' : '/api/vendors', { ...form, termsDays: Number(form.termsDays) }); onCreated(r.id); }
+    catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
+  return (
+    <Modal title={`New ${kind}`} onClose={onClose} dismissible={!busy}>
+      <form id="new-party-form" className="partyform" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        <Err msg={error} issues={issues} />
+        <div className="grid2">
+          {f('Name', 'name', <input autoFocus placeholder="Name" style={{ width: '100%' }} value={form.name} disabled={!can} onChange={(e) => set('name', e.target.value)} />)}
+          {f('Payment terms (days)', 'termsDays', <input placeholder="30" style={{ width: 100 }} inputMode="numeric" value={form.termsDays} disabled={!can} onChange={(e) => set('termsDays', e.target.value)} />)}
+          {f('Email', 'email', <input placeholder="name@example.com" style={{ width: '100%' }} value={form.email} disabled={!can} onChange={(e) => set('email', e.target.value)} />)}
+          {f('Phone', 'phone', <input placeholder="(555) 123-4567" style={{ width: '100%' }} value={form.phone} disabled={!can} onChange={(e) => set('phone', e.target.value)} />)}
+          {f('Address', 'address', <textarea placeholder="Street, city, postal code" rows={3} style={{ width: '100%', font: 'inherit' }} value={form.address} disabled={!can} onChange={(e) => set('address', e.target.value)} />)}
+          {f('Tax ID', 'taxId', <input placeholder="Tax ID" value={form.taxId} disabled={!can} onChange={(e) => set('taxId', e.target.value)} />)}
+        </div>
+        <div style={{ marginTop: 12 }}><label className="f">Notes</label><textarea placeholder="Notes" rows={2} style={{ width: '100%', font: 'inherit' }} value={form.notes} disabled={!can} onChange={(e) => set('notes', e.target.value)} /></div>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+          <button type="submit" form="new-party-form" className="btn primary" disabled={busy || !can || !form.name.trim()}>Create {kind}</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+function CustomerView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab: string; id: string; fmt: Fmt; go: Go; onBack: () => void; onChanged: () => void; onOpenDoc: (kind: LinkedKind, id: string) => void }) {
+  const can = useCan()('sales.write');
+  const detail = useGet<CustomerDetail>(`/api/customers/${id}`);
+  const archiveCheck = useGet<{ ok: boolean; message?: string }>(`/api/customers/${id}/archive-check`);
+  const [form, setForm] = useState(blankCustomer);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const c = detail.data;
+  // An existing customer saves itself: a moment after the last keystroke the changes are sent. `saved` is what the engine last confirmed.
+  const saved = useRef('');
+  const [status, setStatus] = useState('');
+  const bodyOf = (f: typeof form) => ({ ...f, termsDays: Number(f.termsDays) });
   useEffect(() => {
-    if (c) setForm({ name: c.name, email: c.email, phone: c.phone, address: c.address, taxId: c.taxId, termsDays: String(c.termsDays), notes: c.notes });
+    if (!c) return;
+    const f = { name: c.name, email: c.email, phone: c.phone, address: c.address, taxId: c.taxId, termsDays: String(c.termsDays), notes: c.notes };
+    saved.current = JSON.stringify(bodyOf(f));
+    setForm(f);
   }, [c?.id, c?.name, c?.email, c?.phone, c?.address, c?.taxId, c?.termsDays, c?.notes]);
+  useEffect(() => {
+    if (!c || !can || !form.name.trim()) return;
+    const body = bodyOf(form), json = JSON.stringify(body);
+    if (json === saved.current) return;
+    setStatus('');
+    const t = setTimeout(async () => {
+      setStatus('Saving…'); setError(null); setIssues([]);
+      try { await api('PUT', `/api/customers/${id}`, body); saved.current = json; setStatus(''); toast('Customer saved.'); onChanged(); } catch (e) { setStatus(''); fail(e, setError, setIssues); }
+    }, 700);
+    return () => clearTimeout(t);
+  }, [form]);
   const set = (k: keyof typeof blankCustomer, v: string) => { setForm({ ...form, [k]: v }); };
   const act = async (fn: () => Promise<unknown>, after?: () => void) => {
     setError(null); setIssues([]);
-    try { await fn(); detail.reload(); archiveCheck.reload(); after?.(); } catch (e) { fail(e, setError, setIssues); }
+    try { await fn(); detail.reload(); archiveCheck.reload(); onChanged(); after?.(); } catch (e) { fail(e, setError, setIssues); }
   };
-  const save = () => act(async () => {
-    const body = { ...form, termsDays: Number(form.termsDays) };
-    if (isNew) { const r = await api<Customer>('POST', '/api/customers', body); onOpen(r.id); } else { await api('PUT', `/api/customers/${id}`, body); toast('Customer saved.'); }
-  });
-  const f = (label: string, key: keyof typeof blankCustomer, node: React.ReactNode) => (
-    <div><label className="f">{label}</label>{node}{issueAt(issues, key === 'taxId' ? 'taxId' : key) && <div className="fielderr">{issueAt(issues, key)}</div>}</div>
+  const f = (label: string, key: keyof typeof blankCustomer, node: React.ReactElement<{ className?: string }>) => (
+    <div><label className="f">{label}</label><Field bare error={issueAt(issues, key)}>{node}</Field></div>
   );
   return (
     <>
-      <div className="row"><h1>{isNew ? 'New customer' : c?.name ?? 'Customer'}</h1>{c?.archived && <span className="chip draft">archived</span>}<span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
       <Err msg={error ?? detail.error} issues={issues} />
+      <SlideoutActions>
+        {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
+        {c && !c.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
+        {c?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
+        {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('creditmemos', { newFor: id })}>New credit memo</button>}
+        {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('payments', { newFor: id })}>Record payment</button>}
+        {c && <button className="btn primary" disabled={!can || c.archived} onClick={() => go('invoices', { newFor: id })}>New invoice</button>}
+      </SlideoutActions>
+      <div hidden={tab !== 'details'}>
+      {c?.archived && <div className="banner warn">This customer is archived. Restore it to use it again.</div>}
       <div className="card"><div className="grid2">
-        {f('Name', 'name', <input style={{ width: '100%' }} value={form.name} disabled={!can} className={issueAt(issues, 'name') ? 'bad' : ''} onChange={(e) => set('name', e.target.value)} />)}
-        {f('Payment terms (days)', 'termsDays', <input style={{ width: 100 }} inputMode="numeric" value={form.termsDays} disabled={!can} onChange={(e) => set('termsDays', e.target.value)} />)}
-        {f('Email', 'email', <input style={{ width: '100%' }} value={form.email} disabled={!can} onChange={(e) => set('email', e.target.value)} />)}
-        {f('Phone', 'phone', <input style={{ width: '100%' }} value={form.phone} disabled={!can} onChange={(e) => set('phone', e.target.value)} />)}
-        {f('Address', 'address', <textarea rows={3} style={{ width: '100%', font: 'inherit' }} value={form.address} disabled={!can} onChange={(e) => set('address', e.target.value)} />)}
-        {f('Tax ID', 'taxId', <input value={form.taxId} disabled={!can} onChange={(e) => set('taxId', e.target.value)} />)}
+        {f('Name', 'name', <input placeholder="Name" style={{ width: '100%' }} value={form.name} disabled={!can} onChange={(e) => set('name', e.target.value)} />)}
+        {f('Payment terms (days)', 'termsDays', <input placeholder="30" style={{ width: 100 }} inputMode="numeric" value={form.termsDays} disabled={!can} onChange={(e) => set('termsDays', e.target.value)} />)}
+        {f('Email', 'email', <input placeholder="name@example.com" style={{ width: '100%' }} value={form.email} disabled={!can} onChange={(e) => set('email', e.target.value)} />)}
+        {f('Phone', 'phone', <input placeholder="(555) 123-4567" style={{ width: '100%' }} value={form.phone} disabled={!can} onChange={(e) => set('phone', e.target.value)} />)}
+        {f('Address', 'address', <textarea placeholder="Street, city, postal code" rows={3} style={{ width: '100%', font: 'inherit' }} value={form.address} disabled={!can} onChange={(e) => set('address', e.target.value)} />)}
+        {f('Tax ID', 'taxId', <input placeholder="Tax ID" value={form.taxId} disabled={!can} onChange={(e) => set('taxId', e.target.value)} />)}
       </div>
-        <div style={{ marginTop: 12 }}><label className="f">Notes</label><textarea rows={2} style={{ width: '100%', font: 'inherit' }} value={form.notes} disabled={!can} onChange={(e) => set('notes', e.target.value)} /></div>
-        <div className="row" style={{ marginTop: 12 }}>
-          <button className="btn primary" disabled={!can || !form.name.trim()} onClick={save}>{isNew ? 'Create customer' : 'Save changes'}</button>
-          {c && !c.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
-          {c?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
-          {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
-        </div>
+        <div style={{ marginTop: 12 }}><label className="f">Notes</label><textarea placeholder="Notes" rows={2} style={{ width: '100%', font: 'inherit' }} value={form.notes} disabled={!can} onChange={(e) => set('notes', e.target.value)} /></div>
+        {c && <p className="muted" style={{ marginBottom: 0 }}>{status || 'Changes are saved automatically.'}</p>}
         {c && !c.archived && archiveCheck.data?.ok === false && <p className="muted" style={{ marginBottom: 0 }}>Cannot archive yet: {archiveCheck.data.message}</p>}
       </div>
-      {c && <Attachments kind="customer" id={id} />}
+      </div>
+      <div hidden={tab !== 'files'}>{c && <Attachments kind="customer" id={id} bare />}</div>
+      <div hidden={tab !== 'account'}>
       {c && (
         <>
-          <div className="row" style={{ marginBottom: 12 }}>
-            <button className="btn primary" disabled={!can || c.archived} onClick={() => go('invoices', { newFor: id })}>New invoice</button>
-            <button className="btn" disabled={!can || c.archived} onClick={() => go('payments', { newFor: id })}>Record payment</button>
-            <button className="btn" disabled={!can || c.archived} onClick={() => go('creditmemos', { newFor: id })}>New credit memo</button>
-          </div>
           <div className="card">
             <div className="row"><b>Owes</b><span className="spacer" /><b>{fmt(c.owes)}</b></div>
             {c.openInvoices.length === 0 ? <p className="muted" style={{ marginBottom: 0 }}>No open invoices.</p> : (
               <table style={{ marginTop: 6 }}><thead><tr><th>Invoice</th><th>Due</th><th>Status</th><th className="num">Balance</th></tr></thead><tbody>
-                {c.openInvoices.map((i) => <tr key={i.id} className="click" onClick={() => go('invoices', { id: i.id })}><td>{i.label}</td><td>{i.dueDate}</td><td><Chip s={i.displayStatus} /></td><td className="num">{fmt(i.balance)}</td></tr>)}
+                {c.openInvoices.map((i) => <tr key={i.id} className="click" onClick={() => onOpenDoc('invoice', i.id)}><td>{i.label}</td><td>{fd(i.dueDate)}</td><td><Chip s={i.displayStatus} /></td><td className="num">{fmt(i.balance)}</td></tr>)}
               </tbody></table>
             )}
           </div>
           {(c.credits.payments.length > 0 || c.credits.creditMemos.length > 0) && (
             <div className="card"><b>Credit this customer holds</b>
               <table style={{ marginTop: 6 }}><tbody>
-                {c.credits.payments.map((p) => <tr key={p.id} className="click" onClick={() => go('payments', { id: p.id })}><td>{p.label}</td><td className="muted">unapplied payment · {p.date}</td><td className="num">{fmt(p.remainder)}</td></tr>)}
-                {c.credits.creditMemos.map((m) => <tr key={m.id} className="click" onClick={() => go('creditmemos', { id: m.id })}><td>{m.label}</td><td className="muted">credit memo · {m.date}</td><td className="num">{fmt(m.remainder)}</td></tr>)}
+                {c.credits.payments.map((p) => <tr key={p.id} className="click" onClick={() => onOpenDoc('payment', p.id)}><td>{p.label}</td><td className="muted">unapplied payment · {fd(p.date)}</td><td className="num">{fmt(p.remainder)}</td></tr>)}
+                {c.credits.creditMemos.map((m) => <tr key={m.id} className="click" onClick={() => onOpenDoc('credit_memo', m.id)}><td>{m.label}</td><td className="muted">credit memo · {fd(m.date)}</td><td className="num">{fmt(m.remainder)}</td></tr>)}
               </tbody></table>
             </div>
           )}
         </>
       )}
+      </div>
     </>
+  );
+}
+
+type LinkedKind = 'invoice' | 'credit_memo' | 'payment';
+
+/** An invoice, credit memo or payment opened in place from the customer's Account tab: the same slideout it has on its own page, stacked over the customer, so closing it returns to where the person was. */
+function CustomerLinkedSlideout({ kind, id: first, fmt, go, accounts, settings, onClose }: { kind: LinkedKind; id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onClose: () => void }) {
+  const [id, setId] = useState(first);
+  useEffect(() => setId(first), [first, kind]); // another record chosen while this slideout is open: it stays, its contents swap
+  const [tab, setTab] = useState('details');
+  const base = kind === 'invoice' ? 'invoices' : kind === 'credit_memo' ? 'credit-memos' : 'payments';
+  const d = useGet<{ status: string; displayStatus?: string; customerName: string; remainder?: string }>(`/api/${base}/${id}`);
+  const x = d.data;
+  const amber = kind === 'payment' ? x?.remainder !== '0' : ['open', 'overdue', 'available'].includes(x?.displayStatus ?? '');
+  const tone = x?.displayStatus === 'overdue' ? 'danger' : x?.status === 'draft' || (x?.status === 'posted' && amber) ? 'draft' : x?.status === 'posted' ? 'posted' : x?.status === 'voided' ? 'danger' : undefined;
+  const title = x ? `${cap(x.status === 'draft' ? 'draft' : kind === 'payment' ? x.status : x.displayStatus ?? x.status)} - ${x.customerName}` : cap(kind === 'payment' ? 'payment received' : NOUN[kind]);
+  const reload = () => d.reload();
+  return (
+    <Slideout tone={tone} title={title} onClose={onClose} tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
+      {kind === 'payment'
+        ? <PaymentDetail key={id} onChanged={reload} tab={tab} id={id} fmt={fmt} go={go} accounts={accounts} settings={settings} />
+        : <DocView key={id} onChanged={reload} tab={tab} kind={kind} id={id} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={onClose} onOpen={(n) => { reload(); setId(n); }} />}
+    </Slideout>
   );
 }
 
@@ -164,11 +257,22 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
   const [filter, setFilter] = useState('all');
   const list = useGet<(Invoice | CreditMemo)[]>(`/api/${base}?status=${filter}`);
   const [q, setQ] = useSearch();
-  const shown = (list.data ?? []).filter((d) => matches(q, d.label, d.customerName, d.date, (d as Invoice).dueDate, d.displayStatus, fmt(d.total), d.total));
+  const shown = (list.data ?? []).filter((d) => matches(q, d.label, d.customerName, d.date, fd(d.date), (d as Invoice).dueDate, fd((d as Invoice).dueDate), d.displayStatus, fmt(d.total), d.total));
   const filters = kind === 'invoice' ? ['all', 'draft', 'open', 'overdue', 'paid', 'voided'] : ['all', 'draft', 'available', 'used', 'voided'];
-  if (view) return <DocView kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
+  const open = view && view !== 'new' ? (list.data ?? []).find((d) => d.id === view) : undefined;
+  // amber while something is still to be done (a draft, an invoice still owed, a credit still unused); green once settled; red when voided or overdue
+  const tone = open?.displayStatus === 'overdue' ? 'danger' : view === 'new' || open?.status === 'draft' || ['open', 'available'].includes(open?.displayStatus ?? '') ? 'draft' : open?.status === 'posted' ? 'posted' : open?.status === 'voided' ? 'danger' : undefined;
+  const title = open ? `${cap(open.status === 'draft' ? 'draft' : open.displayStatus)} - ${open.customerName}` : cap(NOUN[kind]);
+  const [tab, setTab] = useState('details');
+  const close = () => { setView(null); list.reload(); };
+  const openDoc = (id: string | null) => { setTab('details'); setView(id); };
   return (
     <>
+      {view === 'new' && (
+        <Modal title={`New ${NOUN[kind]}`} dismissible={false} onClose={close}>
+          <DocEditor tab="details" kind={kind} prefillCustomer={params?.newFor} fmt={fmt} accounts={accounts} settings={settings} onBack={close} onOpen={(id) => { list.reload(); openDoc(id); }} />
+        </Modal>
+      )}
       <h1 className="sronly">{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1>
       <ListBar query={q} onQuery={setQ} what={kind === 'invoice' ? 'invoices' : 'credit memos'} tip={kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'} />
       <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
@@ -178,8 +282,8 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th>{kind === 'invoice' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'invoice' ? 'Balance' : 'Unused'}</th></tr></thead>
             <tbody>{shown.map((d) => (
-              <tr key={d.id} className="click" onClick={() => setView(d.id)}>
-                <td>{d.label}</td><td>{d.customerName}</td><td>{d.date}</td>{kind === 'invoice' && <td>{(d as Invoice).dueDate}</td>}
+              <tr key={d.id} className={'click' + (view === d.id ? ' selected' : '')} aria-selected={view === d.id} onClick={() => openDoc(d.id)}>
+                <td>{d.label}</td><td>{d.customerName}</td><td>{fd(d.date)}</td>{kind === 'invoice' && <td>{fd((d as Invoice).dueDate)}</td>}
                 <td><Chip s={d.displayStatus} />{kind === 'invoice' && (d as Invoice).daysOverdue > 0 && <span className="muted"> {(d as Invoice).daysOverdue}d late</span>}</td>
                 <td className="num">{fmt(d.total)}</td><td className="num">{fmt(kind === 'invoice' ? (d as Invoice).balance : (d as CreditMemo).remainder)}</td>
               </tr>))}
@@ -187,24 +291,26 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
           </table></div>
         )}
       </FitCard>
+      {view && view !== 'new' && <Slideout tone={tone} title={title} onClose={close} tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
+        <DocView key={view} onChanged={() => list.reload()} tab={tab} kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={close} onOpen={(id) => { list.reload(); openDoc(id); }} />
+      </Slideout>}
     </>
   );
 }
 
-function DocView(p: { kind: Kind; id: string; prefillCustomer?: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void }) {
+function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: string; prefillCustomer?: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void }) {
   const isNew = p.id === 'new';
   const doc = useGet<AnyDoc>(isNew ? null : `/api/${BASE[p.kind]}/${p.id}`);
-  if (!isNew && doc.error) return <><div className="row"><button className="btn" onClick={p.onBack}>Back</button></div><Err msg={doc.error} /></>;
+  if (!isNew && doc.error) return <Err msg={doc.error} />;
   if (!isNew && !doc.data) return <span className="muted">Loading…</span>;
-  if (isNew || doc.data!.status === 'draft')
-    return <DocEditor {...p} doc={isNew ? undefined : doc.data!} />;
-  return <DocDetail {...p} doc={doc.data!} reload={doc.reload} />;
+  if (isNew || doc.data!.status === 'draft') return <DocEditor {...p} doc={isNew ? undefined : doc.data!} />;
+  return <DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} />;
 }
 
 type EditLine = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId: string };
 
-function DocEditor({ kind, doc, prefillCustomer, fmt, accounts, settings, onBack, onOpen }: {
-  kind: Kind; doc?: AnyDoc; prefillCustomer?: string; fmt: Fmt; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void;
+function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, onBack, onOpen }: {
+  tab: string; kind: Kind; doc?: AnyDoc; prefillCustomer?: string; fmt: Fmt; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void;
 }) {
   const base = BASE[kind];
   const can = useCan()('sales.write');
@@ -275,41 +381,37 @@ function DocEditor({ kind, doc, prefillCustomer, fmt, accounts, settings, onBack
   const inv = (customerInvoices.data ?? []).filter((i) => i.status === 'posted');
 
   return (
-    <div onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !postBlock && can) { e.preventDefault(); void save(true); } }}>
-      <div className="row"><h1>{doc ? `Edit draft ${NOUN[kind]}` : `New ${NOUN[kind]}`}</h1><span className="chip draft">draft</span><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
+    <div className={!doc ? 'docform' : undefined} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !postBlock && can) { e.preventDefault(); void save(true); } }}>
+      <div hidden={tab === 'files'}>
       <p className="sub">Ctrl or Cmd + Enter saves and posts. Every figure below is calculated by the engine.</p>
       <Err msg={error} issues={issues} />
       <div className="card"><div className="grid2">
-        <div><label className="f">Customer</label>
-          <select style={{ width: '100%' }} value={customerId} disabled={!can} onChange={(e) => { setCustomerId(e.target.value); setRelated(''); }} className={issueAt(merged, 'customerId') ? 'bad' : ''}>
-            <option value="">Choose a customer…</option>
-            {(customers.data ?? []).filter((c) => !c.archived || c.id === customerId).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>{issueAt(merged, 'customerId') && <div className="fielderr">{issueAt(merged, 'customerId')}</div>}</div>
+        <Field label="Customer" error={issueAt(merged, 'customerId')}>
+          <Combobox ariaLabel="Customer" width="100%" placeholder="Choose a customer…" value={customerId} disabled={!can} onChange={(v) => { setCustomerId(v); setRelated(''); }}
+            options={(customers.data ?? []).filter((c) => !c.archived || c.id === customerId).map((c) => ({ value: c.id, label: c.name }))} />
+        </Field>
         <div className="row" style={{ alignItems: 'flex-start' }}>
-          <div><label className="f">{kind === 'invoice' ? 'Invoice date' : 'Date'}</label><input type="date" value={date} disabled={!can} onChange={(e) => setDate(e.target.value)} className={issueAt(merged, kind === 'invoice' ? 'issueDate' : 'date') ? 'bad' : ''} /></div>
-          {kind === 'invoice' && <div><label className="f">Due date</label><input type="date" value={dueDate} disabled={!can} onChange={(e) => setDueDate(e.target.value)} />
-            <div className="muted" style={{ fontSize: 11 }}>{dueDate ? '' : preview?.dueDate ? `Terms: due ${preview.dueDate}` : ''}</div></div>}
+          <div><label className="f">{kind === 'invoice' ? 'Invoice date' : 'Date'}</label><Field bare error={issueAt(merged, kind === 'invoice' ? 'issueDate' : 'date')}><DateInput value={date} disabled={!can} onChange={(e) => setDate(e.target.value)} /></Field></div>
+          {kind === 'invoice' && <div><label className="f">Due date</label><DateInput value={dueDate} disabled={!can} onChange={(e) => setDueDate(e.target.value)} />
+            <div className="muted" style={{ fontSize: 11 }}>{dueDate ? '' : preview?.dueDate ? `Terms: due ${fd(preview.dueDate)}` : ''}</div></div>}
         </div>
-        {kind === 'invoice' ? <div><label className="f">Reference (their PO number)</label><input value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} /></div>
+        {kind === 'invoice' ? <div><label className="f">Reference (their PO number)</label><input placeholder="Reference" value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} /></div>
           : <div><label className="f">Related invoice (optional)</label>
-              <select value={related} disabled={!can || !customerId} onChange={(e) => setRelated(e.target.value)}><option value="">None</option>{inv.map((i) => <option key={i.id} value={i.id}>{i.label} · {fmt(i.total)}</option>)}</select></div>}
-        <div><label className="f">Memo</label><input style={{ width: '100%' }} value={memo} disabled={!can} maxLength={500} onChange={(e) => setMemo(e.target.value)} /></div>
+              <Combobox value={related} disabled={!can || !customerId} onChange={(v) => setRelated(v)}><option value="">None</option>{inv.map((i) => <option key={i.id} value={i.id}>{i.label} · {fmt(i.total)}</option>)}</Combobox></div>}
+        <div><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} disabled={!can} maxLength={500} onChange={(e) => setMemo(e.target.value)} /></div>
       </div></div>
       <div className="card">
         <table>
           <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Revenue account</th><th>Tax</th><th className="num">Amount</th><th /></tr></thead>
           <tbody onKeyDown={(e) => { if (can) gridEnter(e, () => setLines((ls) => [...ls, blank()])); }} onPaste={(e) => { if (can) gridPaste(e, pasteLines); }}>{lines.map((l, i) => (
             <tr key={i}>
-              <td><input style={{ width: '100%', minWidth: 140 }} value={l.description} disabled={!can} className={issueAt(merged, `lines.${i}.description`) ? 'bad' : ''} onChange={(e) => setLine(i, { description: e.target.value })} />
-                {issueAt(merged, `lines.${i}.description`) && <div className="fielderr">{issueAt(merged, `lines.${i}.description`)}</div>}</td>
-              <td className="num"><input className={'amt' + (issueAt(merged, `lines.${i}.quantity`) ? ' bad' : '')} style={{ width: 80 }} inputMode="decimal" value={l.quantity} disabled={!can} onChange={(e) => setLine(i, { quantity: e.target.value })} />
-                {issueAt(merged, `lines.${i}.quantity`) && <div className="fielderr">{issueAt(merged, `lines.${i}.quantity`)}</div>}</td>
-              <td className="num"><input className={'amt' + (issueAt(merged, `lines.${i}.unitPrice`) ? ' bad' : '')} style={{ width: 110 }} inputMode="decimal" value={l.unitPrice} disabled={!can} onChange={(e) => setLine(i, { unitPrice: e.target.value })} />
-                {issueAt(merged, `lines.${i}.unitPrice`) && <div className="fielderr">{issueAt(merged, `lines.${i}.unitPrice`)}</div>}</td>
-              <td><select value={l.revenueAccountId} disabled={!can} className={issueAt(merged, `lines.${i}.revenueAccountId`) ? 'bad' : ''} onChange={(e) => setLine(i, { revenueAccountId: e.target.value })}>
-                <option value="">Choose…</option>{revenue.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></td>
-              <td><select value={l.taxRateId} disabled={!can} onChange={(e) => setLine(i, { taxRateId: e.target.value })}>
-                <option value="">No tax</option>{(taxRates.data ?? []).filter((t) => !t.archived || t.id === l.taxRateId).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.ratePercent}%)</option>)}</select></td>
+              <td><Field bare error={issueAt(merged, `lines.${i}.description`)}><input placeholder="Description" style={{ width: '100%', minWidth: 140 }} value={l.description} disabled={!can} onChange={(e) => setLine(i, { description: e.target.value })} /></Field></td>
+              <td className="num"><Field bare error={issueAt(merged, `lines.${i}.quantity`)}><input placeholder="1" className="amt" style={{ width: 80 }} inputMode="decimal" value={l.quantity} disabled={!can} onChange={(e) => setLine(i, { quantity: e.target.value })} /></Field></td>
+              <td className="num"><Field bare error={issueAt(merged, `lines.${i}.unitPrice`)}><input placeholder="0.00" className="amt" style={{ width: 110 }} inputMode="decimal" value={l.unitPrice} disabled={!can} onChange={(e) => setLine(i, { unitPrice: e.target.value })} /></Field></td>
+              <td><Field bare error={issueAt(merged, `lines.${i}.revenueAccountId`)}><Combobox value={l.revenueAccountId} disabled={!can} onChange={(v) => setLine(i, { revenueAccountId: v })}>
+                <option value="">Choose…</option>{revenue.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></Field></td>
+              <td><Combobox value={l.taxRateId} disabled={!can} onChange={(v) => setLine(i, { taxRateId: v })}>
+                <option value="">No tax</option>{(taxRates.data ?? []).filter((t) => !t.archived || t.id === l.taxRateId).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.ratePercent}%)</option>)}</Combobox></td>
               <td className="num">{preview?.valid ? fmt(preview.lines[i]?.amount ?? '0') : <span className="muted">—</span>}</td>
               <td>{can && lines.length > 1 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
@@ -320,74 +422,139 @@ function DocEditor({ kind, doc, prefillCustomer, fmt, accounts, settings, onBack
           {preview?.valid ? (<><span>Subtotal<b>{fmt(preview.subtotal!)}</b></span><span>Tax<b>{fmt(preview.taxTotal!)}</b></span><span>Total<b>{fmt(preview.total!)}</b></span></>)
             : <span className="muted">{customerId ? `Complete the lines to see totals${preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}` : 'Choose a customer to begin'}</span>}
         </div>
-        <div className="muted" style={{ textAlign: 'right', fontSize: 12 }}>{settings.amountDecimals} decimal places · tax rounded {settings.taxRounding === 'line' ? 'per line' : 'once per document'}</div>
       </div>
-      {doc && <Attachments kind={kind} id={doc.id} />}
-      <div className="row">
-        <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
-        <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
-        {doc && <button className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>}
-        {postBlock && <span className="muted">{postBlock}</span>}
+      {!doc ? (
+        <ModalActions>
+          <button type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
+          {postBlock && <span className="muted">{postBlock}</span>}
+          <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
+          <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
+        </ModalActions>
+      ) : (<>
+        <SlideoutActions>
+          <button className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>
+          <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
+          <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
+        </SlideoutActions>
+        {postBlock && <p className="muted">{postBlock}</p>}
+      </>)}
       </div>
+      <div hidden={tab !== 'files'}>{doc && <Attachments kind={kind} id={doc.id} bare />}</div>
     </div>
   );
 }
 
-/** Void, with the engine saying up front whether it can be done on the chosen date. */
-function VoidPanel({ base, id, label, onDone }: { base: string; id: string; label: string; onDone: () => void }) {
+/** An action button that opens a modal to void a posted record. */
+function VoidButton({ base, id, label, onDone }: { base: string; id: string; label: string; onDone: () => void }) {
   const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn danger" disabled={!can} onClick={() => setOpen(true)}>Void</button>
+      {open && <VoidModal base={base} id={id} label={label} onDone={() => { setOpen(false); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/** Void, with the engine saying up front whether it can be done on the chosen date. Not dismissible: only Cancel or Void ends it, so a half-typed reason is never lost. */
+function VoidModal({ base, id, label, onDone, onClose }: { base: string; id: string; label: string; onDone: () => void; onClose: () => void }) {
+  const fid = useId();
   const [date, setDate] = useState(todayIso());
   const [reason, setReason] = useState('');
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => { api<CheckResult>('POST', `/api/${base}/${id}/void-check`, { date }).then(setCheck).catch(() => setCheck(null)); }, 150);
     return () => clearTimeout(t);
   }, [base, id, date]);
-  const blocked = !check || !check.ok || reason.trim().length < 3;
+  const blocked = !check || !check.ok || reason.trim().length < 3 || busy;
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try { await api('POST', `/api/${base}/${id}/void`, { date, reason }); onDone(); } catch (e) { fail(e, setError); setBusy(false); }
+  };
   return (
-    <div className="card"><b>Void {label}</b>
-      <p className="muted" style={{ margin: '4px 0 10px' }}>Voiding keeps the record and its number and adds a mirror entry to the books. Use it to correct a mistake.</p>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end' }}>
-        <div><label className="f">Void date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-        <div><label className="f">Reason</label><input style={{ width: 260 }} value={reason} placeholder="At least 3 characters" onChange={(e) => setReason(e.target.value)} /></div>
-        <button className="btn danger" disabled={!can || blocked} onClick={async () => { try { await api('POST', `/api/${base}/${id}/void`, { date, reason }); onDone(); } catch (e) { fail(e, setError); } }}>Void {label}</button>
-      </div>
-      {check && !check.ok && <div className="fielderr" style={{ marginTop: 8 }}>{check.message}</div>}
-    </div>
+    <Modal title={`Void ${label}`} onClose={onClose} dismissible={false}>
+      <form id={fid} onSubmit={(e) => { e.preventDefault(); if (!blocked) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>Voiding keeps the record and its number and adds a mirror entry to the books. Use it to correct a mistake.</p>
+        <Err msg={error} />
+        <label className="f">Void date</label><Field bare error={check && !check.ok ? check.message : undefined}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+        <label className="f" style={{ marginTop: 10 }}>Reason</label>
+        <input autoFocus style={{ width: '100%' }} value={reason} placeholder="At least 3 characters" onChange={(e) => setReason(e.target.value)} />
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form={fid} className="btn danger" disabled={blocked}>Void {label}</button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }
 
-function ApplyPanel({ endpoint, onDone, title }: { endpoint: string; onDone: () => void; title: string }) {
+/** An action button that opens a modal to apply what is left of an unapplied payment or credit memo to one of the customer's open invoices. */
+function ApplyButton({ endpoint, title, label = 'Apply', onDone }: { endpoint: string; title: string; label?: string; onDone: () => void }) {
   const can = useCan()('sales.write');
   const opts = useGet<ApplyOptions>(`${endpoint}/apply-options`);
+  const [open, setOpen] = useState(false);
+  const o = opts.data;
+  const none = !o || o.invoices.length === 0;
+  return (
+    <>
+      <button className="btn primary" disabled={!can || none} title={!o ? 'Loading…' : none ? 'This customer has no open invoices to apply it to' : title} onClick={() => setOpen(true)}>{label}</button>
+      {open && o && <ApplyModal endpoint={endpoint} title={title} o={o} onDone={() => { setOpen(false); opts.reload(); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function ApplyModal({ endpoint, title, o, onDone, onClose }: { endpoint: string; title: string; o: ApplyOptions; onDone: () => void; onClose: () => void }) {
+  const fid = useId();
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayIso());
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
-  const o = opts.data;
-  if (!o || o.invoices.length === 0) return <div className="card"><b>{title}</b><p className="muted" style={{ marginBottom: 0 }}>{o ? 'This customer has no open invoices to apply it to.' : 'Loading…'}</p></div>;
+  const [busy, setBusy] = useState(false);
+  const ready = !!invoiceId && !!amount && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', `${endpoint}/apply`, { invoiceId, amount, date }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
   return (
-    <div className="card"><b>{title}</b> <span className="muted">· {o.remainder} available</span>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end', marginTop: 8 }}>
-        <div><label className="f">Invoice</label>
-          <select value={invoiceId} onChange={(e) => { setInvoiceId(e.target.value); setAmount(o.invoices.find((i) => i.invoiceId === e.target.value)?.suggested ?? ''); }}>
-            <option value="">Choose…</option>{o.invoices.map((i) => <option key={i.invoiceId} value={i.invoiceId}>{i.label} · owes {i.balance}</option>)}</select></div>
-        <div><label className="f">Amount</label><input className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
-        <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} />{issueAt(issues, 'date') && <div className="fielderr">{issueAt(issues, 'date')}</div>}</div>
-        <button className="btn primary" disabled={!can || !invoiceId || !amount} onClick={async () => { setError(null); setIssues([]); try { await api('POST', `${endpoint}/apply`, { invoiceId, amount, date }); onDone(); } catch (e) { fail(e, setError, setIssues); } }}>Apply</button>
-      </div>
-    </div>
+    <Modal title={title} onClose={onClose} dismissible={false}>
+      <form id={fid} onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>{o.remainder} available to apply.</p>
+        <Err msg={error} />
+        <label className="f">Invoice</label>
+        <Combobox autoFocus style={{ width: '100%' }} value={invoiceId} onChange={(v) => { setInvoiceId(v); setAmount(o.invoices.find((i) => i.invoiceId === v)?.suggested ?? ''); }}>
+          <option value="">Choose…</option>{o.invoices.map((i) => <option key={i.invoiceId} value={i.invoiceId}>{i.label} · owes {i.balance}</option>)}</Combobox>
+        <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <div><label className="f">Amount</label><Field bare error={issueAt(issues, 'amount')}><input placeholder="0.00" className="amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field></div>
+          <div><label className="f">Date</label><Field bare error={issueAt(issues, 'date')}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
+        </div>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form={fid} className="btn primary" disabled={!ready}>Apply</button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }
 
-function RefundPanel({ customerId, sourceKind, sourceId, remainder, accounts, settings, onDone }: {
-  customerId: string; sourceKind: 'payment' | 'credit_memo'; sourceId: string; remainder: string; accounts: Account[]; settings: Settings; onDone: () => void;
-}) {
+type RefundSource = { customerId: string; sourceKind: 'payment' | 'credit_memo'; sourceId: string; remainder: string; accounts: Account[]; settings: Settings; onDone: () => void };
+
+/** An action button that opens a modal to give what is left of an unapplied payment or credit memo back to the customer as money. */
+function RefundButton(p: RefundSource) {
   const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn" disabled={!can} onClick={() => setOpen(true)}>Refund</button>
+      {open && <RefundModal {...p} onDone={() => { setOpen(false); p.onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function RefundModal({ customerId, sourceKind, sourceId, remainder, accounts, settings, onDone, onClose }: RefundSource & { onClose: () => void }) {
+  const fid = useId();
   const banks = accounts.filter((a) => a.type === 'asset' && !a.archived && a.id !== settings.receivablesAccountId);
   const [amount, setAmount] = useState(remainder);
   const [accountId, setAccountId] = useState(banks[0]?.id ?? '');
@@ -396,37 +563,94 @@ function RefundPanel({ customerId, sourceKind, sourceId, remainder, accounts, se
   const [reference, setReference] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const ready = !!accountId && !!amount && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', '/api/refunds', { customerId, date, sourceKind, sourceId, amount, accountId, method, reference }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
   return (
-    <div className="card"><b>Refund money to the customer</b> <span className="muted">· {remainder} available</span>
-      <Err msg={error} />
-      <div className="row" style={{ alignItems: 'flex-end', marginTop: 8 }}>
-        <div><label className="f">Amount</label><input className={'amt' + (issueAt(issues, 'amount') ? ' bad' : '')} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />{issueAt(issues, 'amount') && <div className="fielderr">{issueAt(issues, 'amount')}</div>}</div>
-        <div><label className="f">Paid from</label><select value={accountId} onChange={(e) => setAccountId(e.target.value)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></div>
-        <div><label className="f">Method</label><select value={method} onChange={(e) => setMethod(e.target.value)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</select></div>
-        <div><label className="f">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-        <div><label className="f">Reference</label><input value={reference} onChange={(e) => setReference(e.target.value)} /></div>
-        <button className="btn primary" disabled={!can || !accountId || !amount} onClick={async () => { setError(null); setIssues([]); try { await api('POST', '/api/refunds', { customerId, date, sourceKind, sourceId, amount, accountId, method, reference }); onDone(); } catch (e) { fail(e, setError, setIssues); } }}>Refund</button>
-      </div>
-    </div>
+    <Modal title="Refund money to the customer" onClose={onClose} dismissible={false}>
+      <form id={fid} onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>{remainder} available to refund.</p>
+        <Err msg={error} />
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div><label className="f">Amount</label><Field bare error={issueAt(issues, 'amount')}><input placeholder="0.00" autoFocus className="amt" value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} /></Field></div>
+          <div><label className="f">Date</label><Field bare error={issueAt(issues, 'date')}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
+        </div>
+        <label className="f" style={{ marginTop: 10 }}>Paid from</label>
+        <Combobox style={{ width: '100%' }} value={accountId} onChange={(v) => setAccountId(v)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox>
+        <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>
+          <div><label className="f">Method</label><Combobox value={method} onChange={(v) => setMethod(v)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</Combobox></div>
+          <div style={{ flex: 1 }}><label className="f">Reference</label><input placeholder="Reference" style={{ width: '100%' }} value={reference} onChange={(e) => setReference(e.target.value)} /></div>
+        </div>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form={fid} className="btn primary" disabled={!ready}>Record refund</button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }
 
-function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
-  kind: Kind; doc: AnyDoc; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; reload: () => void;
+/** An action button that opens a modal to write off the uncollectible balance of a posted invoice. */
+function WriteOffButton({ invoiceId, balance, onDone }: { invoiceId: string; balance: string; onDone: () => void }) {
+  const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn" disabled={!can} onClick={() => setOpen(true)}>Write off…</button>
+      {open && <WriteOffModal invoiceId={invoiceId} balance={balance} onDone={() => { setOpen(false); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function WriteOffModal({ invoiceId, balance, onDone, onClose }: { invoiceId: string; balance: string; onDone: () => void; onClose: () => void }) {
+  const fid = useId();
+  const [amount, setAmount] = useState(balance);
+  const [date, setDate] = useState(todayIso());
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const ready = !!reason.trim() && !!amount && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', `/api/invoices/${invoiceId}/write-off`, { amount, date, reason }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
+  return (
+    <Modal title="Write off the balance" onClose={onClose} dismissible={false}>
+      <form id={fid} onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>This moves the amount to bad debt expense. Use it only when the customer will not pay.</p>
+        <Err msg={error} />
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div><label className="f">Amount</label><Field bare error={issueAt(issues, 'amount')}><input placeholder="0.00" autoFocus className="amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field></div>
+          <div><label className="f">Date</label><Field bare error={issueAt(issues, 'date')}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
+        </div>
+        <label className="f" style={{ marginTop: 10 }}>Reason</label>
+        <input placeholder="Reason" style={{ width: '100%' }} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form={fid} className="btn danger" disabled={!ready}>Write off</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
+  tab: string; kind: Kind; doc: AnyDoc; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; reload: () => void;
 }) {
   const can = useCan()('sales.write');
   const base = BASE[kind];
   const [error, setError] = useState<string | null>(null);
-  const [wo, setWo] = useState<{ amount: string; date: string; reason: string } | null>(null);
-  const [woIssues, setWoIssues] = useState<Issue[]>([]);
   const posted = doc.status === 'posted';
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); reload(); } catch (e) { fail(e, setError); } };
   return (
     <>
-      <div className="row"><h1>{doc.label}</h1><Chip s={doc.displayStatus} /><span className="spacer" />
-        {kind === 'invoice' && <button className="btn" onClick={() => openFile(`/api/invoices/${doc.id}/pdf`).catch((e) => fail(e, setError))}>PDF</button>}
-        <button className="btn" onClick={onBack}>Back</button></div>
-      <p className="sub"><a href="#customer" onClick={(e) => { e.preventDefault(); go('customers', { customerId: doc.customerId }); }}>{doc.customerName}</a> · {kind === 'invoice' ? `issued ${doc.issueDate}, due ${doc.dueDate}` : doc.date}{doc.reference ? ` · ref ${doc.reference}` : ''}</p>
+      {kind === 'invoice' && <SlideoutActions><button className="btn" onClick={() => openFile(`/api/invoices/${doc.id}/pdf`).catch((e) => fail(e, setError))}>PDF</button></SlideoutActions>}
+      <div hidden={tab === 'files'}>
+      <p className="sub">{doc.label} · <a href="#customer" onClick={(e) => { e.preventDefault(); go('customers', { customerId: doc.customerId }); }}>{doc.customerName}</a> · {kind === 'invoice' ? `issued ${fd(doc.issueDate)}, due ${fd(doc.dueDate)}` : fd(doc.date)}{doc.reference ? ` · ref ${doc.reference}` : ''}</p>
       <Err msg={error} />
       {doc.status === 'voided' && <div className="banner warn">This {NOUN[kind]} was voided{doc.voidReason ? `: ${doc.voidReason}` : ''}. It stays on record and its number is not reused.</div>}
       {doc.memo && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{doc.memo}</div>}
@@ -449,7 +673,7 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
       {(doc.applications ?? []).length > 0 && (
         <div className="card"><b>Applied</b>
           <table style={{ marginTop: 6 }}><tbody>{(doc.applications ?? []).map((a) => (
-            <tr key={a.id}><td>{kind === 'invoice' ? a.sourceLabel : a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'payment' : a.kind === 'deposit' ? 'unapplied payment' : 'credit memo'} · {a.date}</td>
+            <tr key={a.id}><td>{kind === 'invoice' ? a.sourceLabel : a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'payment' : a.kind === 'deposit' ? 'unapplied payment' : 'credit memo'} · {fd(a.date)}</td>
               <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
               <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why unapply this?'); if (reason) void act(() => api('POST', `/api/applications/${a.id}/unapply`, { reason })); }}>Unapply</button>}</td></tr>))}
           </tbody></table>
@@ -458,7 +682,7 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
       {kind === 'invoice' && (doc.writeOffs ?? []).length > 0 && (
         <div className="card"><b>Written off</b>
           <table style={{ marginTop: 6 }}><tbody>{(doc.writeOffs ?? []).map((w) => (
-            <tr key={w.id}><td>{w.label}</td><td className="muted">{w.date} · {w.reason}</td><td className="num">{fmt(w.amount)}</td><td>{w.status === 'voided' && <span className="chip rev">voided</span>}</td>
+            <tr key={w.id}><td>{w.label}</td><td className="muted">{fd(w.date)} · {w.reason}</td><td className="num">{fmt(w.amount)}</td><td>{w.status === 'voided' && <span className="chip rev">voided</span>}</td>
               <td className="num">{w.status === 'posted' && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/write-offs/${w.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
@@ -466,38 +690,27 @@ function DocDetail({ kind, doc, fmt, go, accounts, settings, onBack, reload }: {
       {kind === 'credit_memo' && (doc.refunds ?? []).length > 0 && (
         <div className="card"><b>Refunded</b>
           <table style={{ marginTop: 6 }}><tbody>{(doc.refunds ?? []).map((r) => (
-            <tr key={r.id}><td>{r.label}</td><td className="muted">{r.date} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
+            <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
               <td className="num">{r.status === 'posted' && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this refund?'); if (reason) void act(() => api('POST', `/api/refunds/${r.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
 
+      {posted && can && <SlideoutActions><VoidButton base={base} id={doc.id} label={NOUN[kind]} onDone={reload} /></SlideoutActions>}
       {posted && kind === 'invoice' && doc.balance !== '0' && (
-        <div className="row" style={{ marginBottom: 12 }}>
+        <SlideoutActions>
+          <WriteOffButton invoiceId={doc.id} balance={doc.balance} onDone={reload} />
           <button className="btn primary" disabled={!can} onClick={() => go('payments', { newFor: doc.customerId, invoiceId: doc.id, invoiceBalance: doc.balance })}>Record payment</button>
-          <button className="btn" disabled={!can} onClick={() => setWo({ amount: doc.balance, date: todayIso(), reason: '' })}>Write off…</button>
-        </div>
-      )}
-      {wo && (
-        <div className="card"><b>Write off the uncollectible balance</b>
-          <p className="muted" style={{ margin: '4px 0 10px' }}>This moves the amount to bad debt expense. Use it only when the customer will not pay.</p>
-          <div className="row" style={{ alignItems: 'flex-end' }}>
-            <div><label className="f">Amount</label><input className={'amt' + (issueAt(woIssues, 'amount') ? ' bad' : '')} value={wo.amount} onChange={(e) => setWo({ ...wo, amount: e.target.value })} />{issueAt(woIssues, 'amount') && <div className="fielderr">{issueAt(woIssues, 'amount')}</div>}</div>
-            <div><label className="f">Date</label><input type="date" value={wo.date} onChange={(e) => setWo({ ...wo, date: e.target.value })} /></div>
-            <div><label className="f">Reason</label><input style={{ width: 260 }} value={wo.reason} onChange={(e) => setWo({ ...wo, reason: e.target.value })} /></div>
-            <button className="btn danger" disabled={!can || !wo.reason.trim()} onClick={async () => { setWoIssues([]); try { await api('POST', `/api/invoices/${doc.id}/write-off`, wo); setWo(null); reload(); } catch (e) { fail(e, setError, setWoIssues); } }}>Write off</button>
-            <button className="btn cancel" onClick={() => setWo(null)}>Cancel</button>
-          </div>
-        </div>
+        </SlideoutActions>
       )}
       {posted && kind === 'credit_memo' && doc.remainder !== '0' && (
-        <>
-          <ApplyPanel endpoint={`/api/credit-memos/${doc.id}`} title="Apply to an invoice" onDone={reload} />
-          <RefundPanel customerId={doc.customerId} sourceKind="credit_memo" sourceId={doc.id} remainder={doc.remainder} accounts={accounts} settings={settings} onDone={reload} />
-        </>
+        <SlideoutActions>
+          <RefundButton customerId={doc.customerId} sourceKind="credit_memo" sourceId={doc.id} remainder={doc.remainder} accounts={accounts} settings={settings} onDone={reload} />
+          <ApplyButton endpoint={`/api/credit-memos/${doc.id}`} title="Apply to an invoice" onDone={reload} />
+        </SlideoutActions>
       )}
-      <Attachments kind={kind} id={doc.id} />
-      {posted && can && <VoidPanel base={base} id={doc.id} label={NOUN[kind]} onDone={reload} />}
+      </div>
+      <div hidden={tab !== 'files'}><Attachments kind={kind} id={doc.id} bare /></div>
     </>
   );
 }
@@ -509,11 +722,20 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
   const list = useGet<Payment[]>('/api/payments');
   const [q, setQ] = useSearch();
-  const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.customerName, p.date, p.method, p.status, fmt(p.amount), p.amount));
-  if (view === 'new') return <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={() => { setView(null); list.reload(); }} onOpen={(id) => setView(id)} />;
-  if (view) return <PaymentDetail id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={() => { setView(null); list.reload(); }} />;
+  const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.customerName, p.date, fd(p.date), p.method, p.status, fmt(p.amount), p.amount));
+  const open = view && view !== 'new' ? (list.data ?? []).find((x) => x.id === view) : undefined;
+  // amber while some of the payment is still unapplied, green once settled, red when voided
+  const tone = view === 'new' ? 'draft' : open?.status === 'posted' ? (open.remainder !== '0' ? 'draft' : 'posted') : open?.status === 'voided' ? 'danger' : undefined;
+  const [tab, setTab] = useState('details');
+  const close = () => { setView(null); list.reload(); };
+  const openPayment = (id: string | null) => { setTab('details'); setView(id); };
   return (
     <>
+      {view === 'new' && (
+        <Modal title="New payment received" dismissible={false} onClose={close}>
+          <PaymentForm fmt={fmt} accounts={accounts} settings={settings} prefill={params} onBack={close} onOpen={(id) => { list.reload(); openPayment(id); }} />
+        </Modal>
+      )}
       <h1 className="sronly">Payments</h1>
       <ListBar query={q} onQuery={setQ} what="payments" tip="Money received from customers. Anything not applied to an invoice stays as credit on the customer's account." />
       <Err msg={list.error} />
@@ -522,12 +744,16 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
           <div className="scrolltable"><table>
             <thead><tr><th>No.</th><th>Customer</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Unapplied</th></tr></thead>
             <tbody>{shown.map((p) => (
-              <tr key={p.id} className="click" onClick={() => setView(p.id)}><td>{p.label}</td><td>{p.customerName}</td><td>{p.date}</td><td className="muted">{p.method}</td>
+              <tr key={p.id} className={'click' + (view === p.id ? ' selected' : '')} aria-selected={view === p.id} onClick={() => openPayment(p.id)}><td>{p.label}</td><td>{p.customerName}</td><td>{fd(p.date)}</td><td className="muted">{p.method}</td>
                 <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
             </tbody>
           </table></div>
         )}
       </FitCard>
+      {view && view !== 'new' && <Slideout tone={tone} title={open ? `${cap(open.status)} - ${open.customerName}` : 'Payment received'} onClose={close}
+        tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
+        <PaymentDetail key={view} onChanged={() => list.reload()} tab={tab} id={view} fmt={fmt} go={go} accounts={accounts} settings={settings} />
+      </Slideout>}
     </>
   );
 }
@@ -564,21 +790,22 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
   const allocIdx = (invoiceId: string) => body.allocations.findIndex((a) => a.invoiceId === invoiceId); // matches the order the engine reports problems in
   const block = !customerId ? 'Choose a customer' : !preview ? 'Checking…' : !preview.valid ? (preview.issues[0]?.message ?? 'Complete the form first') : null;
   return (
-    <>
-      <div className="row"><h1>Record payment</h1><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
+    <div className="docform">
       <p className="sub">Tick off the invoices this payment covers. Whatever is left over stays as credit for the customer.</p>
       <Err msg={error} issues={issues} />
       <div className="card"><div className="grid2">
-        <div><label className="f">Customer</label><select style={{ width: '100%' }} value={customerId} disabled={!can} onChange={(e) => { setCustomerId(e.target.value); setAlloc({}); }}>
-          <option value="">Choose a customer…</option>{(customers.data ?? []).filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+        <Field label="Customer" error={issueAt(merged, 'customerId')}>
+          <Combobox ariaLabel="Customer" width="100%" placeholder="Choose a customer…" value={customerId} disabled={!can} onChange={(v) => { setCustomerId(v); setAlloc({}); }}
+            options={(customers.data ?? []).filter((c) => !c.archived || c.id === customerId).map((c) => ({ value: c.id, label: c.name }))} />
+        </Field>
         <div className="row" style={{ alignItems: 'flex-start' }}>
-          <div><label className="f">Amount received</label><input className={'amt' + (issueAt(merged, 'amount') ? ' bad' : '')} inputMode="decimal" value={amount} disabled={!can} onChange={(e) => setAmount(e.target.value)} />{issueAt(merged, 'amount') && <div className="fielderr">{issueAt(merged, 'amount')}</div>}</div>
-          <div><label className="f">Date</label><input type="date" value={date} disabled={!can} onChange={(e) => setDate(e.target.value)} className={issueAt(merged, 'date') ? 'bad' : ''} />{issueAt(merged, 'date') && <div className="fielderr">{issueAt(merged, 'date')}</div>}</div>
+          <div><label className="f">Amount received</label><Field bare error={issueAt(merged, 'amount')}><input placeholder="0.00" className="amt" inputMode="decimal" value={amount} disabled={!can} onChange={(e) => setAmount(e.target.value)} /></Field></div>
+          <div><label className="f">Date</label><Field bare error={issueAt(merged, 'date')}><DateInput value={date} disabled={!can} onChange={(e) => setDate(e.target.value)} /></Field></div>
         </div>
-        <div><label className="f">Deposited into</label><select value={accountId} disabled={!can} onChange={(e) => setAccountId(e.target.value)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></div>
-        <div className="row"><div><label className="f">Method</label><select value={method} disabled={!can} onChange={(e) => setMethod(e.target.value)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</select></div>
-          <div><label className="f">Reference (check number…)</label><input value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} /></div></div>
-        <div><label className="f">Memo</label><input style={{ width: '100%' }} value={memo} disabled={!can} onChange={(e) => setMemo(e.target.value)} /></div>
+        <div><label className="f">Deposited into</label><Combobox value={accountId} disabled={!can} onChange={(v) => setAccountId(v)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></div>
+        <div className="row"><div><label className="f">Method</label><Combobox value={method} disabled={!can} onChange={(v) => setMethod(v)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</Combobox></div>
+          <div><label className="f">Reference (check number…)</label><input placeholder="Reference" value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} /></div></div>
+        <div><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} disabled={!can} onChange={(e) => setMemo(e.target.value)} /></div>
       </div></div>
       {customerId && (
         <div className="card">
@@ -588,9 +815,8 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
             <table style={{ marginTop: 6 }}>
               <thead><tr><th>Invoice</th><th>Due</th><th className="num">Balance</th><th className="num">Apply</th></tr></thead>
               <tbody>{open.map((i) => (
-                <tr key={i.id}><td>{i.label}</td><td className="muted">{i.dueDate}{i.daysOverdue > 0 ? ` · ${i.daysOverdue}d late` : ''}</td><td className="num">{fmt(i.balance)}</td>
-                  <td className="num"><input className={'amt' + (issueAt(merged, `allocations.${allocIdx(i.id)}.amount`) ? ' bad' : '')} inputMode="decimal" value={alloc[i.id] ?? ''} disabled={!can} onChange={(e) => setAlloc({ ...alloc, [i.id]: e.target.value })} />
-                    {issueAt(merged, `allocations.${allocIdx(i.id)}.amount`) && <div className="fielderr">{issueAt(merged, `allocations.${allocIdx(i.id)}.amount`)}</div>}</td></tr>))}
+                <tr key={i.id}><td>{i.label}</td><td className="muted">{fd(i.dueDate)}{i.daysOverdue > 0 ? ` · ${i.daysOverdue}d late` : ''}</td><td className="num">{fmt(i.balance)}</td>
+                  <td className="num"><Field bare error={issueAt(merged, `allocations.${allocIdx(i.id)}.amount`)}><input placeholder="0.00" className={'amt' + (issueAt(merged, `allocations.${allocIdx(i.id)}.amount`) ? ' bad' : '')} inputMode="decimal" value={alloc[i.id] ?? ''} disabled={!can} onChange={(e) => setAlloc({ ...alloc, [i.id]: e.target.value })} /></Field></td></tr>))}
               </tbody>
             </table>
           )}
@@ -599,25 +825,28 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
           </div>
         </div>
       )}
-      <div className="row">
-        <button className="btn primary" disabled={busy || !can || !!block} title={block ?? ''} onClick={async () => { setBusy(true); setError(null); try { const p = await api<Payment>('POST', '/api/payments', body); onOpen(p.id); } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); } }}>Record payment</button>
+      <ModalActions>
+        <button type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
         {block && <span className="muted">{block}</span>}
-      </div>
-    </>
+        <button className="btn primary" disabled={busy || !can || !!block} title={block ?? ''} onClick={async () => { setBusy(true); setError(null); try { const p = await api<Payment>('POST', '/api/payments', body); onOpen(p.id); } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); } }}>Record payment</button>
+      </ModalActions>
+    </div>
   );
 }
 
-function PaymentDetail({ id, fmt, go, accounts, settings, onBack }: { id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void }) {
+function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { onChanged?: () => void; tab: string; id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const pay = useGet<Payment>(`/api/payments/${id}`);
+  const refresh = () => { refresh(); onChanged?.(); }; // the screen's own copy and the list beside it
   const [error, setError] = useState<string | null>(null);
   const p = pay.data;
-  if (!p) return <><div className="row"><button className="btn" onClick={onBack}>Back</button></div><Err msg={pay.error} /></>;
+  if (!p) return pay.error ? <Err msg={pay.error} /> : <span className="muted">Loading…</span>;
   const posted = p.status === 'posted';
   return (
     <>
-      <div className="row"><h1>{p.label}</h1><Chip s={p.status} /><span className="spacer" /><button className="btn" onClick={onBack}>Back</button></div>
-      <p className="sub"><a href="#c" onClick={(e) => { e.preventDefault(); go('customers', { customerId: p.customerId }); }}>{p.customerName}</a> · {p.date} · {p.method}{p.reference ? ` · ${p.reference}` : ''} · into {p.accountName}</p>
+      {posted && can && <SlideoutActions><VoidButton base="payments" id={p.id} label="payment" onDone={refresh} /></SlideoutActions>}
+      <div hidden={tab === 'files'}>
+      <p className="sub">{p.label} · <a href="#c" onClick={(e) => { e.preventDefault(); go('customers', { customerId: p.customerId }); }}>{p.customerName}</a> · {fd(p.date)} · {p.method}{p.reference ? ` · ${p.reference}` : ''} · into {p.accountName}</p>
       <Err msg={error} />
       {p.status === 'voided' && <div className="banner warn">This payment was voided{p.voidReason ? `: ${p.voidReason}` : ''}. It stays on record and the invoices it paid are open again.</div>}
       <div className="card">
@@ -627,28 +856,28 @@ function PaymentDetail({ id, fmt, go, accounts, settings, onBack }: { id: string
       {(p.applications ?? []).length > 0 && (
         <div className="card"><b>Applied to</b>
           <table style={{ marginTop: 6 }}><tbody>{(p.applications ?? []).map((a) => (
-            <tr key={a.id} className="click"><td onClick={() => go('invoices', { id: a.invoiceId })}>{a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {a.date}</td>
+            <tr key={a.id} className="click"><td onClick={() => go('invoices', { id: a.invoiceId })}>{a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {fd(a.date)}</td>
               <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
-              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); pay.reload(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</td></tr>))}
+              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
       {(p.refunds ?? []).length > 0 && (
         <div className="card"><b>Refunded</b>
           <table style={{ marginTop: 6 }}><tbody>{(p.refunds ?? []).map((r) => (
-            <tr key={r.id}><td>{r.label}</td><td className="muted">{r.date} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{r.status === 'posted' && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); pay.reload(); } catch (e) { fail(e, setError); } } }}>Void</button>}</td></tr>))}
+            <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
+              <td className="num">{r.status === 'posted' && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
       {posted && p.remainder !== '0' && (
-        <>
-          <ApplyPanel endpoint={`/api/payments/${p.id}`} title="Apply the unapplied balance to an invoice" onDone={pay.reload} />
-          <RefundPanel customerId={p.customerId} sourceKind="payment" sourceId={p.id} remainder={p.remainder} accounts={accounts} settings={settings} onDone={pay.reload} />
-        </>
+        <SlideoutActions>
+          <RefundButton customerId={p.customerId} sourceKind="payment" sourceId={p.id} remainder={p.remainder} accounts={accounts} settings={settings} onDone={refresh} />
+          <ApplyButton endpoint={`/api/payments/${p.id}`} title="Apply the unapplied balance to an invoice" label="Apply" onDone={refresh} />
+        </SlideoutActions>
       )}
-      <Attachments kind="payment" id={p.id} />
-      {posted && can && <VoidPanel base="payments" id={p.id} label="payment" onDone={pay.reload} />}
+      </div>
+      <div hidden={tab !== 'files'}><Attachments kind="payment" id={p.id} bare /></div>
     </>
   );
 }
@@ -674,9 +903,9 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
         <tbody>{(list.data ?? []).map((t) => (
           <tr key={t.id}>
             {editing?.id === t.id ? (<>
-              <td><input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></td>
-              <td className="num"><input className="amt" style={{ width: 80 }} disabled={editing.used} value={editing.ratePercent} onChange={(e) => setEditing({ ...editing, ratePercent: e.target.value })} />%</td>
-              <td><select disabled={editing.used} value={editing.accountId} onChange={(e) => setEditing({ ...editing, accountId: e.target.value })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></td>
+              <td><input placeholder="Name" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></td>
+              <td className="num"><input placeholder="0.00" className="amt" style={{ width: 80 }} disabled={editing.used} value={editing.ratePercent} onChange={(e) => setEditing({ ...editing, ratePercent: e.target.value })} />%</td>
+              <td><Combobox disabled={editing.used} value={editing.accountId} onChange={(v) => setEditing({ ...editing, accountId: v })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></td>
               <td className="num"><button className="btn primary" onClick={() => run(() => api('PUT', `/api/tax-rates/${t.id}`, { name: editing.name, ratePercent: editing.ratePercent, accountId: editing.accountId }))}>Save</button> <button className="btn cancel" onClick={() => setEditing(null)}>Cancel</button></td>
             </>) : (<>
               <td>{t.name} {t.archived && <span className="chip draft">archived</span>}</td><td className="num">{t.ratePercent}%</td><td className="muted">{t.accountCode} · {t.accountName}</td>
@@ -690,9 +919,9 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
       </table>
       {can && (
         <div className="row" style={{ marginTop: 12, alignItems: 'flex-start' }}>
-          <div><label className="f">Name</label><input value={form.name} className={issueAt(issues, 'name') ? 'bad' : ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-          <div><label className="f">Rate (%)</label><input className={'amt' + (issueAt(issues, 'ratePercent') ? ' bad' : '')} style={{ width: 90 }} inputMode="decimal" value={form.ratePercent} onChange={(e) => setForm({ ...form, ratePercent: e.target.value })} />{issueAt(issues, 'ratePercent') && <div className="fielderr">{issueAt(issues, 'ratePercent')}</div>}</div>
-          <div><label className="f">Tax is kept in</label><select value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</select></div>
+          <div><label className="f">Name</label><Field bare error={issueAt(issues, 'name')}><input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
+          <div><label className="f">Rate (%)</label><Field bare error={issueAt(issues, 'ratePercent')}><input placeholder="0.00" className="amt" style={{ width: 90 }} inputMode="decimal" value={form.ratePercent} onChange={(e) => setForm({ ...form, ratePercent: e.target.value })} /></Field></div>
+          <div><label className="f">Tax is kept in</label><Combobox value={form.accountId} onChange={(v) => setForm({ ...form, accountId: v })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></div>
           <div style={{ paddingTop: 18 }}><button className="btn primary" disabled={!form.name.trim() || !form.ratePercent.trim()} onClick={async () => { if (await run(() => api('POST', '/api/tax-rates', form))) setForm({ ...form, name: '', ratePercent: '' }); }}>Add rate</button></div>
         </div>
       )}
@@ -707,7 +936,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
   const cols: [keyof Aging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
     <FitCard>
-      <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ?? 'today'}</span><span className="spacer" /><button className="btn" onClick={a.reload}>Refresh</button></div>
+      <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ? fd(a.data.asOf) : 'today'}</span><span className="spacer" /><button className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
         <div className="scrolltable">
