@@ -175,8 +175,12 @@ test('a line-style PDF whose lines do not reproduce its own totals is refused, n
 // ================================================================= scans (on-device text recognition, Mac only)
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ocrAvailable } from '../src/ocr.ts';
+import { extractOcrItems, ocrAvailable } from '../src/ocr.ts';
 
+/** The text recognition produced, as rows (words sharing a height), for the failure message: a difference between systems shows up here. */
+const readBack = (pdf: Buffer) => extractOcrItems(pdf).flat().sort((a, b) => b.y - a.y || a.x - b.x)
+  .reduce<{ y: number; h: number; s: string[] }[]>((rows, it) => { const r = rows[rows.length - 1]; if (r && Math.abs(r.y - it.y) <= 0.33 * Math.max(r.h, it.h)) r.s.push(it.s); else rows.push({ y: it.y, h: it.h, s: [it.s] }); return rows; }, [])
+  .map((r) => `${Math.round(r.y)}/${Math.round(r.h)}: ${r.s.join(' ')}`).join('\n');
 const scanned = () => makePdf((d) => { d.image(fileURLToPath(new URL('./fixtures/scan-statement.png', import.meta.url)), 30, 30, { width: 540 }); });
 
 test('a scanned statement is read by on-device recognition, and goes through the same totals and add-up proof', { skip: !ocrAvailable() && 'text recognition exists only on macOS and Windows' }, async () => {
@@ -186,7 +190,7 @@ test('a scanned statement is read by on-device recognition, and goes through the
   assert.equal(t.mode, 'lines');
   assert.match(t.notes.join(' '), /scan, read with on-device text recognition/);
   const pre = svc.previewStatement(lreq(bank, pdf));
-  assert.equal(pre.ok, true, JSON.stringify(pre.issues) + JSON.stringify(pre.notes));
+  assert.equal(pre.ok, true, JSON.stringify(pre.issues) + JSON.stringify(pre.notes) + '\nWHAT RECOGNITION READ (rows by height):\n' + readBack(pdf)); // the text that recognition produced, so a difference between systems can be seen
   assert.deepEqual([pre.lineCount, pre.opening, pre.closing], [5, '1000', '1160.5']);
   assert.match(pre.notes.join(' '), /match the statement's own total/);
   // the original scan is stored byte for byte

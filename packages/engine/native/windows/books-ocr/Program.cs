@@ -103,11 +103,17 @@ foreach (var (bitmap, boxW, boxH) in sheets)
         try { result = await engine!.RecognizeAsync(bitmap); } catch { Fail("unreadable"); return; }
         double sx = boxW / bitmap.PixelWidth, sy = boxH / bitmap.PixelHeight; // picture pixels -> the page's own units
         foreach (var line in result.Lines)
+        {
+            // Windows boxes each word tightly (a comma or a descender makes one word lower or taller than its neighbour), while the Mac gives the
+            // words of a line one shared height. The engine groups words into rows by height, so every word takes the line's own top and bottom.
+            double top = double.MaxValue, bottom = double.MinValue;
+            foreach (var word in line.Words) { var r = word.BoundingRect; top = Math.Min(top, r.Y); bottom = Math.Max(bottom, r.Y + r.Height); }
             foreach (var word in line.Words)
             {
                 var r = word.BoundingRect; // pixels, origin top-left; reported with the origin bottom-left, as the Mac helper does
-                items.Add((word.Text, r.X * sx, boxH - (r.Y + r.Height) * sy, r.Width * sx, r.Height * sy));
+                items.Add((word.Text, r.X * sx, boxH - bottom * sy, r.Width * sx, (bottom - top) * sy));
             }
+        }
     }
     pages.Add(items);
 }
