@@ -25,4 +25,5 @@ if (signing && (what === 'mac' || what === 'dir')) args.push('-c.mac.hardenedRun
 if (!signing) { process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'; console.log('No signing certificate supplied: this build will be UNSIGNED.'); }
 const problems = checkBuild({ release: process.env.BOOKS_RELEASE === '1', signing, updateUrl: process.env.BOOKS_UPDATE_URL });
 if (problems.length) { for (const p of problems) console.error('Refusing to build: ' + p); process.exit(1); }
-execFileSync(join(root, 'node_modules', '.bin', 'electron-builder'), args, { cwd: here, stdio: 'inherit', env: process.env });
+// the builder's own script, run by this Node: the .bin shortcut is a .cmd file on Windows, which cannot be started without a shell
+execFileSync(process.execPath, [join(root, 'node_modules', 'electron-builder', 'cli.js'), ...args], { cwd: here, stdio: 'inherit', env: process.env });

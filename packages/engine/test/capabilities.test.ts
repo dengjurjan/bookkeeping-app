@@ -49,3 +49,23 @@ test('helpers see only a scrubbed environment: no keys, no home folder', () => {
     for (const k of Object.keys(env)) assert.ok(allowed.includes(k), `unexpected variable ${k}`);
   } finally { delete process.env.ANTHROPIC_API_KEY; }
 });
+
+import { repairOcrWords } from '../src/ocr.ts';
+import type { PdfItem } from '../src/pdf-text.ts';
+
+test('recognition that splits a number at its comma and reads zeros as letters is repaired, and ordinary words are left alone', () => {
+  const w = (s: string, x: number, wd = s.length * 5): PdfItem => ({ s, x, y: 754, w: wd, h: 10, word: true });
+  // as Windows read the balance line of the scanned statement: "1" and ",OOO.OO" apart, zeros as the letter O
+  const read = repairOcrWords([w('LAST', 10), w('STATEMENT', 40), w('12/22/26', 100), w('1', 150, 4), w(',OOO.OO', 155)]);
+  assert.deepEqual(read.map((i) => i.s), ['LAST', 'STATEMENT', '12/22/26', '1,000.00']);
+  const joined = read[3]!; assert.equal(joined.x, 150); assert.ok(joined.w >= 40, 'one box that spans both pieces');
+  // a date split at its slash
+  assert.deepEqual(repairOcrWords([w('Statement', 0), w('01', 60, 10), w('/20/2027', 71)]).map((i) => i.s), ['Statement', '01/20/2027']);
+  // a number far from the previous word, or on another line, is not glued on
+  assert.deepEqual(repairOcrWords([w('1', 10, 4), w(',160.50', 80)]).map((i) => i.s), ['1', ',160.50']);
+  assert.deepEqual(repairOcrWords([{ ...w('1', 10, 4) }, { ...w(',160.50', 15), y: 700 }]).map((i) => i.s), ['1', ',160.50']);
+  // look-alike letters become digits only in something shaped like a number
+  assert.deepEqual(repairOcrWords([w('1,l5O.OO', 0)]).map((i) => i.s), ['1,150.00']);
+  for (const word of ['OIL', 'LOOP', 'Co.', 'No.5', 'Oslo,', 'Ol.Co', 'ROOM.OO', 'STATEMENT']) assert.deepEqual(repairOcrWords([w(word, 0)]).map((i) => i.s), [word], `left alone: ${word}`);
+  assert.deepEqual(repairOcrWords([w('1,000.00', 0)]).map((i) => i.s), ['1,000.00'], 'good text is unchanged');
+});

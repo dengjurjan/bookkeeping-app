@@ -13,7 +13,11 @@ const stage = join(here, 'stage');
 const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const product = process.env.BOOKS_PRODUCT_NAME || 'Books';
 const version = process.env.BOOKS_VERSION || rootPkg.version;
-const run = (cmd, args, cwd = root, env = {}) => execFileSync(cmd, args, { cwd, stdio: 'inherit', env: { ...process.env, ...env } });
+// On Windows npm is a .cmd file, which cannot be started without a shell. The arguments here are fixed words, never anything typed by a person.
+const run = (cmd, args, cwd = root, env = {}) => {
+  const cmdFile = process.platform === 'win32' && cmd === 'npm';
+  return execFileSync(cmdFile ? 'npm.cmd' : cmd, args, { cwd, stdio: 'inherit', env: { ...process.env, ...env }, ...(cmdFile ? { shell: true } : {}) });
+};
 
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
@@ -58,6 +62,8 @@ const deps = {
 writeFileSync(join(stage, 'package.json'), JSON.stringify({
   name: 'books-desktop', productName: product, version, description: `${product}: bookkeeping on your own computer`, author: process.env.BOOKS_AUTHOR || product,
   main: 'main.mjs', type: 'module', private: true, dependencies: deps,
+  // the Linux .deb needs a home page; a build can name its own (BOOKS_HOMEPAGE), else the repository it was built from
+  ...((process.env.BOOKS_HOMEPAGE || process.env.GITHUB_REPOSITORY) ? { homepage: process.env.BOOKS_HOMEPAGE || `https://github.com/${process.env.GITHUB_REPOSITORY}` } : {}),
 }, null, 2));
 run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], stage);
 console.log(`Staged ${product} ${version} in ${stage}`);

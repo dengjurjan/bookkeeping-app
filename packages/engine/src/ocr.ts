@@ -83,7 +83,33 @@ function ocrPages(stdout: Buffer): PdfItem[][] {
   if (o.error === 'too_many_pages') throw new PdfProblem('too_big', 'This scan has more than 20 pages. Import a shorter period.');
   if (o.error || !o.pages) throw new PdfProblem('unreadable', 'This scan could not be read.');
   if (!o.pages.some((p) => p.length > 0)) throw new PdfProblem('no_text', 'No text could be recognised in this scan. It may be blank or too faint. Download the statement from your bank’s website instead.');
-  return o.pages.map((p) => p.map((i) => ({ ...i, word: true })));
+  return o.pages.map((p) => repairOcrWords(p.map((i) => ({ ...i, word: true }))));
+}
+
+const NUMERIC_LOOK = /^[,.]?[0-9OoIl]+(?:[,.][0-9OoIl]+)*$/;
+const GLUES_TO_LEFT = /^[,./][0-9OoIl]/;
+/**
+ * Recognition on some systems splits a number or a date at its comma or slash ("1" and ",160.50", "01" and "/20/2027") and reads a zero as the
+ * letter O or a one as an l ("1,OOO.OO"). Both are repaired here, the same way for every system, before anything reads the words:
+ *  - a word that starts with a comma, point or slash and sits right against a word of digits is joined to it;
+ *  - a word that is plainly a number (digits and look-alike letters around a comma or point, ending in cents or a thousands group) gets its look-alike
+ *    letters turned back into digits. A word that is not shaped like a number is never touched ("OIL", "Co.").
+ * This only repairs how the text was read. The statement still has to add up before anything is saved.
+ */
+export function repairOcrWords(words: PdfItem[]): PdfItem[] {
+  const out: PdfItem[] = [];
+  for (const w of words) {
+    const prev = out[out.length - 1];
+    const sameRow = prev && Math.abs(prev.y - w.y) <= 0.5 * Math.max(prev.h, w.h);
+    const gap = prev ? w.x - (prev.x + prev.w) : Infinity;
+    if (prev && sameRow && gap >= -0.2 * w.h && gap <= 0.6 * w.h && /[0-9OoIl]$/.test(prev.s) && /\d/.test(prev.s) && GLUES_TO_LEFT.test(w.s)) {
+      out[out.length - 1] = { ...prev, s: prev.s + w.s, w: w.x + w.w - prev.x, h: Math.max(prev.h, w.h), y: Math.min(prev.y, w.y) };
+    } else out.push(w);
+  }
+  return out.map((w) => {
+    if (!NUMERIC_LOOK.test(w.s) || !/[,.][0-9OoIl]{2,3}$/.test(w.s)) return w;
+    return { ...w, s: w.s.replace(/[Oo]/g, '0').replace(/[Il]/g, '1') };
+  });
 }
 
 export function extractOcrItems(bytes: Buffer): PdfItem[][] {
