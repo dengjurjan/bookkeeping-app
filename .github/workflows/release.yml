@@ -1,4 +1,4 @@
-# Builds the installers for Mac, Windows and Linux and puts them on a DRAFT GitHub Release. Nothing is published until a person
+# Builds the installers for Mac and Windows (not Linux) and puts them on a DRAFT GitHub Release. Nothing is published until a person
 # opens the draft and clicks Publish.
 #
 # Starts only when:
@@ -49,7 +49,6 @@ jobs:
         include:
           - { os: macos-latest, target: mac, name: mac }
           - { os: windows-latest, target: win, name: windows }
-          - { os: ubuntu-latest, target: linux, name: linux }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
