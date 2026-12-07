@@ -90,8 +90,8 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </>) : (<>
         <p className="muted" style={{ marginTop: 0 }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
         <h3 className="setsection" style={{ marginTop: 4 }}>The company</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: '14px 18px' }}>
-          <div><label className="f">Company name</label><Field bare error={iss('name')}><input autoFocus placeholder="Name" style={{ width: '100%' }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
+        <div><label className="f">Company name</label><Field bare error={iss('name')}><input autoFocus placeholder="Name" style={{ width: '100%' }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.2fr)', gap: '14px 18px', marginTop: 14 }}>
           <div><label className="f">Currency (3 letters)</label><Field bare error={iss('currency')}><input placeholder="USD" style={{ width: '100%' }} value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} /></Field></div>
           <div><label className="f">Chart of accounts</label>
             <Combobox style={{ width: '100%' }} value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
