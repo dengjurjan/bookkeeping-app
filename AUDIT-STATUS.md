@@ -1,6 +1,6 @@
 # Audit status
 
-Source: `bookkeeping-comprehensive-audit-plan.md` (preliminary audit, 2026-12-06). Updated as work lands.
+Source: the preliminary audit plan (2026-12-06), kept outside this repository. Updated as work lands.
 
 ## Done (V01–V13, in code with tests)
 

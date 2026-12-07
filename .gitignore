@@ -25,3 +25,6 @@ packages/desktop/stage/
 *.mobileprovision
 .claude/settings.local.json
 .build/
+
+# Local editor/preview configuration (holds machine-specific paths)
+.claude/
