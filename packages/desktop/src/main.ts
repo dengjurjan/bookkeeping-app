@@ -4,7 +4,7 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { createServer, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
@@ -19,9 +19,16 @@ const IS_DEV = !app.isPackaged && process.env.BOOKS_DESKTOP_DEV === '1';
 
 app.setName(PRODUCT);
 
-/** The folder company files live in. Visible to the user (and to their own backups), not hidden in app data. */
+/**
+ * The folder company files live in unless a company is saved elsewhere: ~/<product>/Data in the user's home folder, visible to the user
+ * (and to their own backups), not hidden in app data. A computer that already has company files in the earlier place (Documents/<product>)
+ * and none in the new one keeps using the earlier place, so nothing seems to disappear after an update.
+ */
 function dataDir(): string {
-  const dir = process.env.BOOKS_DATA_DIR || join(app.getPath('documents'), PRODUCT);
+  const home = join(app.getPath('home'), PRODUCT, 'Data');
+  const earlier = join(app.getPath('documents'), PRODUCT);
+  const has = (d: string) => { try { return readdirSync(d).some((f) => f.endsWith('.books')); } catch { return false; } };
+  const dir = process.env.BOOKS_DATA_DIR || (!has(home) && has(earlier) ? earlier : home);
   mkdirSync(dir, { recursive: true });
   return dir;
 }
