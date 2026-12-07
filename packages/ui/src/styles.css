@@ -477,3 +477,16 @@ td.inline-ledger table { font-size: 13px; }
 .pweye.on { opacity: 1; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .pweye:disabled { opacity: .35; cursor: not-allowed; }
 .fieldbox.invalid:has(.pwbox) .fieldflag { right: 36px; }
+
+/* the company name in the top row, as a button that opens the list of companies (CompanySwitcher) */
+.companybtn { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 3px 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.companybtn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.companybtn:hover, .companybtn[aria-expanded="true"] { border-color: var(--line); background: var(--hover, rgba(127,127,127,.12)); color: var(--ink); }
+.companypop { position: fixed; z-index: 2500; width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 80px); overflow-y: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.companyitem { display: flex !important; flex-direction: column; gap: 1px; }
+.companyitem .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.companyitem .cmeta { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.companyitem[aria-current] .cname { font-weight: 600; }
+.companyitem:disabled { opacity: .55; cursor: not-allowed; }
+.companyask { display: flex; gap: 8px; padding: 4px 10px 8px; }
+.companyask .pwbox { flex: 1; }

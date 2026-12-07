@@ -33,6 +33,7 @@ import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
 import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
+import { CompanySwitcher } from './CompanySwitcher.tsx';
 
 type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'company' | 'settings' | 'profile';
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -255,7 +256,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
               {encrypted === true && <span className="yeslock" role="img" title="This company file is encrypted with a password." aria-label="Company file is encrypted">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
               </span>}
-              <span>{settings.name} · {settings.currency}</span>
+              <CompanySwitcher name={settings.name} currency={settings.currency} canSwitch={can('files.manage')} onOpened={onReboot} onAll={() => go('company', { switching: Date.now() })} />
             </span>
             <UserMenu me={me} profileOpen={tab === 'profile'} onProfile={() => go('profile')} onSwitchCompany={can('files.manage') ? () => go('company', { switching: Date.now() }) : undefined}
               onLogOut={async () => { if (getToken()) { try { await api('POST', '/api/session/logout', {}); } catch { /* the token is dropped locally either way */ } } onSwitchUser(); }} />
