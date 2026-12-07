@@ -4,7 +4,7 @@ import { Notify, toast } from './Toast.tsx';
 import { Field } from './Field.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
-import { passwordIssue } from '@shared';
+import { companyFolderName, passwordIssue } from '@shared';
 import { PasswordInput } from './PasswordInput.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
@@ -66,6 +66,10 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [folder, setFolder] = useState<string | null>(null); // null: the main folder
   const [typing, setTyping] = useState(false);
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  /** The folder the company's own folder is made in, and the full path the file will have: <folder>/<Company name>/ */
+  const parent = (folder ?? mainFolder).replace(/[\\/]+$/, '');
+  const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
+  const fullPath = mainFolder || folder ? `${parent}${sep}${form.name.trim() ? companyFolderName(form.name) : '<Company name>'}` : '…';
   useEffect(() => { void api<{ folder: string }>('GET', '/api/company/default-folder').then((r) => setMainFolder(r.folder)).catch(() => {}); }, []);
   const needsPassword = protect && !!form.password;
   const mismatch = confirming && again !== form.password;
@@ -75,7 +79,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
     if (blocked) return;
     if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
     setBusy(true); setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, folder: folder && folder !== mainFolder ? folder : undefined, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    try { await api('POST', '/api/company/new', { ...form, folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
@@ -103,15 +107,16 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
         <div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', width: '100%', minHeight: 34 }}>
             {window.booksDesktop || !typing
-              ? <div className="card" style={{ flex: 1, minWidth: 0, margin: 0, padding: '0 12px', display: 'flex', alignItems: 'center', wordBreak: 'break-all', fontSize: 13 }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && <span className="muted" style={{ marginLeft: 6 }}>(main folder)</span>}</div>
-              : <input autoFocus aria-label="Folder to save the company in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
-            {folder !== null && <button type="button" className="btn cancel" onClick={() => { setFolder(null); setTyping(false); }}>Use main folder</button>}
+              ? <div className="card" style={{ flex: 1, minWidth: 0, margin: 0, padding: '0 12px', display: 'flex', alignItems: 'center', wordBreak: 'break-all', fontSize: 13 }} title="The company file is saved in this folder">{fullPath}</div>
+              : <input autoFocus aria-label="Folder to make the company's folder in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
+            {folder !== null && <button type="button" className="btn cancel" onClick={() => { setFolder(null); setTyping(false); }}>Use default</button>}
             {window.booksDesktop
               ? <button type="button" className="btn" onClick={async () => { const p = await window.booksDesktop!.pickFolder(); if (p) setFolder(p); }}>Choose folder…</button>
               : <button type="button" className="btn" disabled={typing} onClick={() => { setTyping(true); if (folder === null) setFolder(mainFolder); }}>Choose folder…</button>}
           </div>
           {iss('folder') && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12, marginTop: 6 }}>{iss('folder')}</div>}
         </div>
+        {typing && window.booksDesktop === undefined && <div className="muted" style={{ fontSize: 12, marginTop: 6, wordBreak: 'break-all' }}>The company will be saved in {fullPath}</div>}
         <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Backups and the safeguards that detect tampering stay in the program’s own folder.</div>
         <h3 className="setsection">Protection</h3>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 18px', alignItems: 'start' }}>

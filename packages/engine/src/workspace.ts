@@ -1,7 +1,7 @@
 // The folder of company files, and the one that is currently open. One company is one file.
 // Everything that touches the file system for company files lives here, and file names are
 // validated so a request can never reach outside the company folder.
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import {
@@ -11,7 +11,7 @@ import { createCheckpointStore } from './checkpoints.ts';
 import { createSecretStore, type SecretStore } from './secrets.ts';
 import { ApiError, createService, type Service } from './service.ts';
 import {
-  companyFileName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
+  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -73,6 +73,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const isCompanyFile = (f: string) => companyFileName.safeParse(f).success;
   const stamp = () => (opts.clock ? opts.clock() : new Date()).toISOString().replace(/[:.]/g, '-');
 
+  /** A folder name that does not exist yet inside `parent`: the company's name, or with -2, -3 ... when that is taken. */
+  function uniqueFolder(parent: string, base: string): string {
+    let name = base;
+    for (let i = 2; existsSync(join(parent, name)); i++) name = `${base.slice(0, 76)}-${i}`;
+    return name;
+  }
+
   /** A file name that is free in the main folder, in the chosen folder and among the companies kept elsewhere (a name identifies one company everywhere). */
   function uniqueFile(base: string, dir: string, also: string = dataDir): string {
     const placed = readRegistry();
@@ -89,6 +96,8 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
    */
   function chosenFolder(input: string | undefined): { folder: string; approved: boolean } {
     if (input === undefined || input === '') return { folder: dataDir, approved: false };
+    // The program's own main folder is always a fine place and needs no pick.
+    if (typeof input === 'string' && isAbsolute(input) && resolve(input) === resolve(dataDir)) return { folder: dataDir, approved: false };
     const bad = (message: string, code = 'bad_folder') => new ApiError(422, code, message);
     if (typeof input !== 'string' || input.length > 1000 || input.includes('\0') || !isAbsolute(input)) throw bad('Choose a folder.', 'validation_failed');
     if (/^[\\/]{2}/.test(input) || /^[A-Za-z]:[^\\/]/.test(input)) throw bad('Choose a folder stored on this computer, not on the network.');
@@ -189,7 +198,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
 
   function create(input: unknown) {
     const c = validate(newCompanyInput, input);
-    const { folder, approved } = chosenFolder(c.folder);
+    const { folder: parent, approved } = chosenFolder(c.folder);
+    // With a folder given, the company gets a folder of its own inside it, named after the company (<folder>/<Company name>/<file>.books).
+    // Without one (the older, flat way) the file goes straight in the main folder.
+    const ownFolder = c.folder !== undefined && c.folder !== '';
+    const folder = ownFolder ? join(parent, uniqueFolder(parent, companyFolderName(c.name, parent === dataDir))) : parent;
+    if (ownFolder) mkdirSync(folder);
+    const dropFolder = () => { if (ownFolder) { try { rmdirSync(folder); } catch { /* not empty or already gone */ } } };
     const file = uniqueFile(slug(c.name), folder);
     const path = join(folder, file);
     createCheckpointStore(dataDir, file).clear(); // a brand-new file starts with no history
@@ -198,7 +213,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const unregister = () => { if (folder === dataDir) return; const r = readRegistry(); delete r[file]; writeRegistry(r); };
     // With a password the file is encrypted before the first byte is written, never created readable and locked afterwards.
     let db: Db;
-    try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { unregister(); throw e; }
+    try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { unregister(); dropFolder(); throw e; }
     try {
       const out = makeCurrent(file, db, c.password || undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
       if (approved) approvedFolders.delete(c.folder as string);
@@ -207,6 +222,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       try { db.close(); } catch { /* ignore */ }
       for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* ignore */ } }
       unregister();
+      dropFolder();
       throw e;
     }
   }
@@ -330,7 +346,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (statSync(dest).size !== statSync(path).size) { try { unlinkSync(dest); } catch { /* ignore */ } throw new ApiError(500, 'backup_failed', 'The safety copy could not be made, so nothing was deleted.'); }
     }
     for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
-    { const placed = readRegistry(); if (r.file in placed) { delete placed[r.file]; writeRegistry(placed); } }
+    { const placed = readRegistry(); if (r.file in placed) { const folder = placed[r.file]; delete placed[r.file]; writeRegistry(placed); try { if (readdirSync(folder).length === 0) rmdirSync(folder); } catch { /* it holds something else, or is already gone */ } } }
     createCheckpointStore(dataDir, r.file).clear(); // a new file of the same name must not be judged by the old one's checkpoints
     tries.delete(r.file);
     return { file: r.file, name: expected, backup };
