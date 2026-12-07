@@ -100,9 +100,9 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </div>
         <h3 className="setsection">Where it is saved</h3>
         <div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', width: '100%', minHeight: 34 }}>
             {window.booksDesktop || !typing
-              ? <div className="card" style={{ flex: 1, minWidth: 0, padding: '8px 12px', wordBreak: 'break-all', fontSize: 13 }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && <span className="muted"> (main folder)</span>}</div>
+              ? <div className="card" style={{ flex: 1, minWidth: 0, margin: 0, padding: '0 12px', display: 'flex', alignItems: 'center', wordBreak: 'break-all', fontSize: 13 }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && <span className="muted"> (main folder)</span>}</div>
               : <input autoFocus aria-label="Folder to save the company in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
             {folder !== null && <button type="button" className="btn cancel" onClick={() => { setFolder(null); setTyping(false); }}>Use main folder</button>}
             {window.booksDesktop
