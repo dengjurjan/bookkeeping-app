@@ -35,16 +35,19 @@ function crashAt(file: string, where: 'mid-transaction' | 'after-commit') {
     } else {
       const d2 = svc.createDraft(input('committed just before the kill')); svc.postEntry(d2.id);
     }
+    (await import('node:fs')).writeSync(1, 'KILLING'); // proves the program got this far before it was killed
     process.kill(process.pid, 'SIGKILL');
   `;
   return spawnSync(process.execPath, ['--input-type=module', '-e', code, file, where], { encoding: 'utf8' });
 }
+/** Killed without warning: on Mac and Linux that is the signal itself; Windows has no signals, so the program just ends with a failure code. Either way it reached the kill. */
+const wasKilled = (r: ReturnType<typeof crashAt>) => r.stdout.includes('KILLING') && (r.signal === 'SIGKILL' || (process.platform === 'win32' && r.status !== 0 && r.status !== null));
 
 test('a program killed in the middle of a write leaves only what was fully saved, and the books stay healthy', (t) => {
   const file = join(tmp(t), 'co.books');
   openDb(file).close();
   const r = crashAt(file, 'mid-transaction');
-  assert.equal(r.signal, 'SIGKILL', r.stderr);
+  assert.ok(wasKilled(r), `${r.signal} ${r.status} ${r.stderr}`);
   const db = openDb(file);
   const svc = createService(db);
   const memos = svc.listEntries().map((e: { memo: string }) => e.memo);
@@ -59,7 +62,7 @@ test('a program killed in the middle of a write leaves only what was fully saved
 test('work that finished is still there after a kill, even with the write-ahead file left behind', (t) => {
   const file = join(tmp(t), 'co.books');
   openDb(file).close();
-  assert.equal(crashAt(file, 'after-commit').signal, 'SIGKILL');
+  assert.ok(wasKilled(crashAt(file, 'after-commit')));
   const svc = createService(openDb(file));
   const memos = svc.listEntries().map((e: { memo: string }) => e.memo);
   assert.ok(memos.includes('committed just before the kill'));
