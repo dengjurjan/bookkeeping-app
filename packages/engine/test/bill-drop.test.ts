@@ -315,7 +315,7 @@ test('lines that come to more than the total are replaced by one line for the to
   } finally { done(); }
 });
 
-test('the question put to the model is capped, however long the file is', async () => {
+test('the question put to the model is capped, however long the file is', { skip: process.platform === 'win32' && 'the stand-in helper is a shell script' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fake-bill-'));
   const bin = join(dir, 'books-bill');
   writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--check" ]; then echo OK; exit 0; fi\ncat > "${dir}/seen.json"\necho '{}'\n`);

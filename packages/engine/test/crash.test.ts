@@ -11,7 +11,7 @@ import { createService, type Service } from '../src/service.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = join(here, '../src');
-const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), 'books-crash-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), 'books-crash-')); t.after(() => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows keeps a folder locked while a killed process lets go of it; a leftover temp folder is harmless */ } }); return d; };
 const entry = (svc: Service, amount: string, memo = 'x') => {
   const a = (c: string) => svc.listAccounts().find((x) => x.code === c)!.id;
   return { date: '2026-03-10', memo, lines: [{ accountId: a('1000'), debit: amount, credit: '0' }, { accountId: a('4000'), debit: '0', credit: amount }] };
