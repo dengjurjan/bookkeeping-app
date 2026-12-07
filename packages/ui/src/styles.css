@@ -288,6 +288,7 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .newmenu-item:hover, .newmenu-item:focus-visible { background: var(--hover, rgba(127,127,127,.15)); outline: none; }
 
 .modal { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--ink); padding: 0; width: min(560px, calc(100vw - 32px)); box-shadow: 0 16px 48px rgba(0,0,0,.4); }
+.modal.wide { width: min(780px, calc(100vw - 32px)); }
 .modal-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px 6px 22px; background: var(--bg); border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
 .modal-head h2 { margin: 0; font-size: 14px; font-weight: 600; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-head:not(:has(button)) { padding: 10px 22px; }

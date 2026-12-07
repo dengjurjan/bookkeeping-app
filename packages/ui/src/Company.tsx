@@ -78,7 +78,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
-    <Modal title="New company" onClose={onClose} dismissible={false}>
+    <Modal title="New company" onClose={onClose} dismissible={false} wide>
       <form id="new-company-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <Problem error={error} />
         {confirming ? (<>
@@ -89,31 +89,36 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </Field>
         </>) : (<>
         <p className="muted" style={{ marginTop: 0 }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
-        <div className="grid2">
+        <h3 className="setsection" style={{ marginTop: 4 }}>The company</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr)', gap: '14px 18px' }}>
           <div><label className="f">Company name</label><Field bare error={iss('name')}><input autoFocus placeholder="Name" style={{ width: '100%' }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
-          <div><label className="f">Currency (3 letters)</label><Field bare error={iss('currency')}><input placeholder="USD" value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} /></Field></div>
-          <div><label className="f">Fiscal year starts in</label>
-            <Combobox value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
+          <div><label className="f">Currency (3 letters)</label><Field bare error={iss('currency')}><input placeholder="USD" style={{ width: '100%' }} value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} /></Field></div>
           <div><label className="f">Chart of accounts</label>
-            <Combobox value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
+            <Combobox style={{ width: '100%' }} value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
+          <div><label className="f">Fiscal year starts in</label>
+            <Combobox style={{ width: '100%' }} value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
         </div>
-        <div style={{ marginTop: 12 }}><label className="f">Save in</label>
-          <Field bare error={iss('folder')}>
-            <div className="row" style={{ gap: 8 }}>
-              {window.booksDesktop || !typing
-                ? <div className="muted" style={{ flex: 1, wordBreak: 'break-all' }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && ' (the program’s main folder)'}</div>
-                : <input autoFocus aria-label="Folder to save the company in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
-              {window.booksDesktop
-                ? <button type="button" className="btn" onClick={async () => { const p = await window.booksDesktop!.pickFolder(); if (p) setFolder(p); }}>Choose folder…</button>
-                : <button type="button" className="btn" onClick={() => { setTyping(true); if (folder === null) setFolder(mainFolder); }}>{typing ? 'Typing a path' : 'Choose folder…'}</button>}
-              {folder !== null && <button type="button" className="btn" onClick={() => { setFolder(null); setTyping(false); }}>Use main folder</button>}
-            </div>
-          </Field>
-          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>The company file lives in this folder. Backups and the safeguards that detect tampering stay in the program’s own folder.</div></div>
-        <label className="row" style={{ marginTop: 12, gap: 8, alignItems: 'center' }}><input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
-        <div style={{ marginTop: 10, maxWidth: 'calc(50% - 6px)' }}><label className="f">Password (12 or more characters)</label>
-          <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
-        <div className="swapnote" style={{ marginTop: 8 }}>
+        <h3 className="setsection">Where it is saved</h3>
+        <div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+            {window.booksDesktop || !typing
+              ? <div className="card" style={{ flex: 1, minWidth: 0, padding: '8px 12px', wordBreak: 'break-all', fontSize: 13 }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && <span className="muted"> (main folder)</span>}</div>
+              : <input autoFocus aria-label="Folder to save the company in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
+            {folder !== null && <button type="button" className="btn cancel" onClick={() => { setFolder(null); setTyping(false); }}>Use main folder</button>}
+            {window.booksDesktop
+              ? <button type="button" className="btn" onClick={async () => { const p = await window.booksDesktop!.pickFolder(); if (p) setFolder(p); }}>Choose folder…</button>
+              : <button type="button" className="btn" disabled={typing} onClick={() => { setTyping(true); if (folder === null) setFolder(mainFolder); }}>Choose folder…</button>}
+          </div>
+          {iss('folder') && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12, marginTop: 6 }}>{iss('folder')}</div>}
+        </div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>Backups and the safeguards that detect tampering stay in the program’s own folder.</div>
+        <h3 className="setsection">Protection</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 18px', alignItems: 'start' }}>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', paddingTop: 22 }}><input type="checkbox" style={{ marginTop: 3, flex: 'none' }} checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
+          <div><label className="f">Password (12 or more characters)</label>
+            <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+        </div>
+        <div className="swapnote" style={{ marginTop: 10 }}>
           <div className="banner warn" hidden={!protect} aria-hidden={!protect}>A phrase of several unrelated words is easiest to remember and hardest to guess. If you forget it, nobody can recover the data in this file, including us.</div>
           <div className="banner warn" hidden={protect} aria-hidden={protect}>Without a password, anyone who can open this computer's folders (or a stolen laptop, or a copy in a cloud folder) can read all your books, and so can every backup.</div>
         </div>
