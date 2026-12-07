@@ -10,6 +10,8 @@ import { openDb, MIGRATIONS } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { secureOwner } from './support.ts';
 import Database from 'better-sqlite3-multiple-ciphers';
+/** The stand-in helper is a shell script, which Windows cannot run. */
+const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 
 const dir = mkdtempSync(join(tmpdir(), 'ai-setting-'));
 let n = 0;
@@ -126,7 +128,7 @@ test('only an owner can change it', () => {
   assert.equal(svc.getSettings().appleIntelligence, false);
 });
 
-test('bank proposals: off, the model is never started; on, it is asked and its answer is used', async () => {
+test('bank proposals: off, the model is never started; on, it is asked and its answer is used', { skip: noShell }, async () => {
   const svc = world();
   const s = statement(svc);
   const helper = spy('suggest', SUGGEST_ANSWER);
@@ -149,7 +151,7 @@ test('bank proposals: off, the model is never started; on, it is asked and its a
   clean();
 });
 
-test('the switch is read at the moment of asking, so changing it takes effect at once', () => {
+test('the switch is read at the moment of asking, so changing it takes effect at once', { skip: noShell }, () => {
   const svc = world();
   const s = statement(svc);
   const helper = spy('suggest', SUGGEST_ANSWER);
@@ -174,7 +176,7 @@ test('dropped bills: off, neither the bill model nor the account model is starte
   clean();
 });
 
-test('dropped bills: on, the bill model is asked', async () => {
+test('dropped bills: on, the bill model is asked', { skip: noShell }, async () => {
   const svc = world();
   const bill = spy('bill', JSON.stringify(GOOD_BILL));
   process.env.BOOKS_BILL_BIN = bill.bin; process.env.BOOKS_SUGGEST_BIN = spy('suggest', '').bin;
@@ -185,7 +187,7 @@ test('dropped bills: on, the bill model is asked', async () => {
   clean();
 });
 
-test('statement detection: off, the model is never started; the file’s own words still work', async () => {
+test('statement detection: off, the model is never started; the file’s own words still work', { skip: noShell }, async () => {
   const svc = world();
   const bill = spy('bill', '{"kind":"card","institution":"Mercury","last4":"4821"}');
   process.env.BOOKS_BILL_BIN = bill.bin;

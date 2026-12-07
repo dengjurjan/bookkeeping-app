@@ -14,6 +14,8 @@ import { createSecretStore, type Protect } from '../src/secrets.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
+/** The stand-in helper is a shell script, which Windows cannot run. */
+const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 
 const KEY_A = 'sk-ant-test-1234567890abcdefghijWXYZ'; // secret-scan:allow (a made-up test key)
 const KEY_O = 'sk-test-openai-1234567890abcdefgh9QRS'; // secret-scan:allow (a made-up test key)
@@ -91,8 +93,10 @@ test('the key store: private file, nothing readable when the system protects it,
   plain.set('ai.anthropic', KEY_A);
   assert.equal(plain.get('ai.anthropic'), KEY_A);
   assert.equal(plain.protection(), 'file');
-  assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600, 'only the current user can read the file');
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') { // Windows has no owner/group/other bits: the folder inside the user's profile is private by its access list
+    assert.equal(statSync(join(dir, 'secrets.json')).mode & 0o777, 0o600, 'only the current user can read the file');
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+  }
   plain.delete('ai.anthropic');
   assert.equal(plain.has('ai.anthropic'), false);
   assert.ok(!readFileSync(join(dir, 'secrets.json'), 'utf8').includes(KEY_A), 'deleted means gone from the file');
@@ -388,7 +392,7 @@ function appleSpy(reply = '') {
   return { bin, ran: () => existsSync(marker) };
 }
 
-test('a remote service in use answers bank suggestions instead of Apple; with none in use, Apple’s switch decides', async (t) => {
+test('a remote service in use answers bank suggestions instead of Apple; with none in use, Apple’s switch decides', { skip: noShell }, async (t) => {
   const api = await fakeApi((s) => anthropicAnswers(s));
   t.after(api.close);
   const apple = appleSpy();
@@ -431,7 +435,7 @@ test('a remote service that cannot be used here does not quietly hand the lines 
   delete process.env.BOOKS_SUGGEST_BIN;
 });
 
-test('bills and statements are read by Apple only when Apple is the AI in use, never by a remote service', async (t) => {
+test('bills and statements are read by Apple only when Apple is the AI in use, never by a remote service', { skip: noShell }, async (t) => {
   const api = await fakeApi((s) => anthropicAnswers(s));
   t.after(api.close);
   const marker = join(mkdtempSync(join(root, 'bill-')), 'ran');
