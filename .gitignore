@@ -9,6 +9,10 @@ dist/
 packages/desktop/release/
 packages/desktop/stage/
 
+# macOS folder metadata
+.DS_Store
+**/.DS_Store
+
 # Never commit secrets or signing material
 .env
 .env.*
