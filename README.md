@@ -1,36 +1,123 @@
-# Bookkeeping app (M0 walking skeleton)
+# Books: accrual bookkeeping for small businesses, on your own computer
 
-See [PLAN.md](PLAN.md) for the product plan and decisions.
+A GAAP-minded, double-entry bookkeeping program for small business owners and bookkeepers. It runs as a desktop app on **macOS and Windows**, needs **no server and no internet**, and keeps each company in **one portable file** you can back up, move or email.
 
-## Run it
+![Dashboard](docs/screenshots/dashboard.png)
 
-Node.js lives in the project folder (`.tools/node`), so nothing is installed system-wide.
+## What it is
+
+Books does the bookkeeping mechanics that good accounting depends on, and enforces them in more than one place so they hold even when something goes wrong:
+
+- **Double-entry and accrual basis.** Every transaction is a balanced journal entry. Income and expenses are recorded when they are earned or incurred, not when cash moves.
+- **Posted entries never change.** A mistake is fixed by a reversal, so the history is always complete.
+- **Period cutoffs and year-end close**, so a closed month stays closed.
+- **A tamper-evident audit trail.** Every change records who made it and when, and the records are chained so a removed or altered one is detected.
+- **The financial statements**: balance sheet, income statement, cash flow, owner's equity, trial balance, general ledger, receivables and payables aging, and a sales tax summary. Each has a cash-basis view.
+
+It does not claim to make you "GAAP compliant". It enforces the mechanics GAAP relies on and leaves the judgment to you and your accountant.
+
+## Features
+
+**Sales**
+- Customers, invoices with PDF output, credit memos, payments, overpayments and deposits, refunds, bad-debt write-off, and simple sales tax.
+- A posted invoice is locked. You void it and issue a new one.
+
+![Invoices](docs/screenshots/invoices.png)
+
+**Purchases**
+- Vendors, bills, bill payments, vendor credits and prepayments.
+- Drop a bill (PDF or image) onto the screen and the text is read for you, on this computer.
+
+**Accounting**
+- Chart of accounts with a starter set, archive instead of delete, manual and reversing journal entries, recurring templates, and period locking.
+- **Bank statements**: drop a CSV or PDF statement in. Each line is matched to what is already in your books, and the lines that need a decision are put in front of you. Statements are checked to add up before they are accepted.
+
+**Reports**
+
+![Balance sheet](docs/screenshots/balance-sheet.png)
+
+**Safe by design**
+- **Check my books**: a built-in health check re-proves, every time you open the books and whenever you ask, that the books add up and the protections are in place.
+- Optional **password encryption** of the company file (SQLCipher format), including every backup made from it.
+- **Backups and restore.** Every backup is verified after it is written. A restore always makes a new company file and never overwrites the open one.
+- **Users and roles** (owner, bookkeeper, viewer), enforced in the engine on every action, with sign-in, lockout after repeated wrong passwords and an audit stamp on every change.
+
+![Check my books](docs/screenshots/health.png)
+
+**Your files, where you want them**
+- Each company gets its own folder: `~/Books/Data/<Company name>` by default (for example `C:\Users\you\Books\Data\Acme Ltd` on Windows). Choose another folder when you create the company.
+- Switch company from the company name at the top of every screen.
+
+![New company](docs/screenshots/new-company.png)
+
+**Optional AI suggestions, off by default**
+- Suggest accounts for bank lines the plain rules could not place. One service is in use at a time: nothing (the default), Apple Intelligence (on a Mac, on this computer), or your own Anthropic or OpenAI key.
+- For an outside service, only the bank line's description, whether money came in or went out, and your account names are sent: never amounts, dates, balances, your company's name, bills or statements. You agree explicitly first, set a ceiling on lines per search, and can switch each service off. Keys stay on your computer under the operating system's protection, not in the company file.
+- Every answer is only a suggestion. Each one is checked, and nothing is posted for you.
+
+**Getting data in and out**
+- CSV import for customers, vendors and opening balances, CSV export, attachments on documents, invoice PDFs, and a full export in open formats so your books are never locked in.
+
+## Install
+
+### Download
+
+Installers for **macOS** (`.dmg`) and **Windows** (`.exe`) are built by the *Release* workflow and attached to a draft on the repository's **Releases** page, where they are published by the owner. If no release is listed there yet, build the app yourself (below).
+
+These builds are **not signed**, so the operating system will warn you the first time:
+
+- **macOS:** open the `.dmg`, drag the app to *Applications*, then **right-click the app and choose Open** (once). If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Books.app` in Terminal.
+- **Windows:** if SmartScreen appears, choose **More info**, then **Run anyway**.
+
+### Build it yourself
+
+You need [Node.js](https://nodejs.org) 26 and git.
 
 ```bash
-source ./env.sh          # puts the project-local Node on your PATH
-npm run engine           # engine API on http://127.0.0.1:4000 (company files live in the data/ folder)
-npm run ui               # UI on http://localhost:5173 (second terminal, run source ./env.sh there too)
+git clone https://github.com/dengjurjan/bookkeeping-app.git
+cd bookkeeping-app
+npm ci
+npm run desktop:pack     # builds an app you can run from packages/desktop/release/
+```
+
+On a Mac, `npm run desktop:dist` makes the `.dmg`. The Windows installer is built on a Windows machine (or by the Release workflow) with `node packages/desktop/build.mjs && node packages/desktop/pack.mjs win`.
+
+### Try it with sample data
+
+```bash
+npm run seed             # makes a sample company, "Northwind Trading Co", with a year of activity
+```
+
+It is created in the project's `data/` folder. Open it from **Administration → Company**.
+
+## Run it from source (development)
+
+Node.js can live in the project folder (`.tools/node`), so nothing has to be installed system-wide.
+
+```bash
+source ./env.sh          # puts the project-local Node on your PATH (skip if you installed Node yourself)
+npm run engine           # engine API on http://127.0.0.1:4000
+npm run ui               # UI on http://localhost:5173 (second terminal)
 npm test                 # unit, trigger and random-sequence tests
 npm run typecheck
 ```
 
-## What is here
+To run a second, separate engine (for example to experiment): `node packages/engine/src/server.ts --port 4001 --dir /some/other/folder`.
+
+## How it is built
 
 - `packages/shared`: exact money math (6 decimals, BigInt) and the validation rules both sides use.
 - `packages/engine`: the API and all accounting logic, plus SQLite triggers as a second line of defense.
-- `packages/ui`: React UI with a live developer panel showing every engine call.
+- `packages/ui`: the React screens.
+- `packages/desktop`: the Electron shell and installers.
 
-## Rules to keep
+Rules that hold everywhere:
 
 - The UI never computes accounting results and never touches the database.
 - The engine re-validates every input and never trusts the UI.
-- Posted entries are immutable. Corrections are reversals.
+- Every rule is enforced in the database and the engine, mirrored by the screen, checked by the health check and covered by tests.
 
-## Users and company files
-
-- The desktop app signs in automatically as the owner. Turn that off under Users to require logins.
-- Company files (`*.books`) and their backups live in `data/`. Create, open, back up, restore and encrypt them from the Company screen.
-- To run a second, separate engine (for example to experiment): `node packages/engine/src/server.ts --port 4001 --dir /some/other/folder`.
+See [PLAN.md](PLAN.md) for the product plan, decisions and build status, and [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the security review.
 
 ## Keeping secrets out of the code
 
