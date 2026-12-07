@@ -479,7 +479,7 @@ test('the key is nowhere in the company file, a backup, an export or the develop
   assert.equal(put.status, 200, JSON.stringify(put.json));
   ws.backupNow();
   const everything = (d: string): { file: string; bytes: Buffer }[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? everything(join(d, e.name)) : [{ file: join(d, e.name), bytes: readFileSync(join(d, e.name)) }]);
-  const outsideSecrets = everything(dir).filter((f) => !f.file.includes(`${dir}/private`));
+  const outsideSecrets = everything(dir).filter((f) => !f.file.startsWith(join(dir, 'private') + sep)); // the key's own store is the one place it may be (join, not a slash: Windows paths use backslashes)
   assert.ok(outsideSecrets.length >= 2, 'the company file and its backup were looked at');
   for (const f of outsideSecrets) assert.ok(!f.bytes.includes(Buffer.from(KEY_A)), `${f.file} must not hold the key`);
   const exp = await fetch(`http://127.0.0.1:${port}/api/export/full`, { headers: { authorization: `Bearer ${login.token}` } });
