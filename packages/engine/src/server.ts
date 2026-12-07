@@ -11,7 +11,7 @@
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { basename, dirname, extname, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -454,7 +454,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     }
     const type = STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
     const body = readFileSync(file);
-    const hashed = /\/assets\//.test(file) && file !== resolve(uiRoot, 'index.html');
+    const hashed = file.startsWith(join(uiRoot, 'assets') + sep) && file !== resolve(uiRoot, 'index.html');
     res.writeHead(200, { ...headers, 'content-type': type, 'content-length': body.length, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-store' });
     res.end(method === 'HEAD' ? undefined : body);
     return true;
