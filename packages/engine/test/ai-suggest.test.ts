@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { askModel, parseAnswers } from '../src/ai-suggest.ts';
 import { suggest, type AcctRef } from '../src/bank-suggest.ts';
 
+/** The stand-in helper is a shell script, which Windows cannot run; Apple's model exists only on a Mac in any case. */
+const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 const APPLE = { kind: 'apple' } as const;
 const A = (id: string, c: string, name: string, type: string, extra: Partial<AcctRef> = {}): AcctRef => ({ id, code: c, name, type, archived: false, control: false, ...extra });
 const L = (id: string, description: string, amount: bigint) => ({ id, date: '2026-05-05', description, amount, accountId: 'bank' });
@@ -45,7 +47,7 @@ test('what the model says is cleaned and kept short; control characters never re
   assert.doesNotMatch(why, /[\u0000-\u001f]/);
 });
 
-test('it is asked only about lines the rules could not place, and never sees an amount or a date', () => {
+test('it is asked only about lines the rules could not place, and never sees an amount or a date', { skip: noShell }, () => {
   const lines = [L('l1', 'SHELL OIL 5542', -4500n), L('l2', 'ZOOM.US 888', -1500n), L('l3', 'XQ77 REF 99812', -700n)];
   const first = suggest({ accounts, lines, matches: new Map(), history: [] });
   assert.ok(first.unplaced.includes('l3'));
@@ -65,7 +67,7 @@ test('it is asked only about lines the rules could not place, and never sees an 
   assert.ok(!second.newAccounts.some((n) => /uncategori/i.test(n.name)), 'the model placed l3, so no uncategorized account is proposed for it');
 });
 
-test('when the model is missing, switched off, or answers nothing usable, the rules’ answer stands', () => {
+test('when the model is missing, switched off, or answers nothing usable, the rules’ answer stands', { skip: noShell }, () => {
   const lines = [L('l3', 'XQ77 REF 99812', -700n)];
   const none = withBin(fake('', false).bin, () => askModel(lines, accounts, APPLE));
   assert.equal(none.status, 'unavailable');
@@ -79,7 +81,7 @@ test('when the model is missing, switched off, or answers nothing usable, the ru
   assert.equal(out.proposals[0]!.confidence, 'low');
 });
 
-test('the search runs as a job that reports how many lines are looked at, and ends with the same result as the direct call', async () => {
+test('the search runs as a job that reports how many lines are looked at, and ends with the same result as the direct call', { skip: noShell }, async () => {
   const { openDb } = await import('../src/db.ts');
   const { createService } = await import('../src/service.ts');
   const svc = createService(openDb(':memory:'), { today: () => '2026-06-30' });
