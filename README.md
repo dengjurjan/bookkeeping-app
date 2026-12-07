@@ -90,6 +90,15 @@ npm run seed             # makes a sample company, "Northwind Trading Co", with 
 
 It is created in the project's `data/` folder. Open it from **Administration → Company**.
 
+## Releasing
+
+`main` is where work is stored; releases are cut from the `prod` branch.
+
+1. Make or update `prod` from `main`: `git switch prod && git merge main` (the first time: `git switch -c prod main && git push -u origin prod`).
+2. Tag it and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The *Release* workflow refuses a tag that is not on `prod`.
+3. It checks the code, builds the Mac and Windows installers and makes a **draft** release. Open the draft on the Releases page, test the files, then publish it yourself.
+4. When the draft has been made, the workflow merges `prod` into `main`, so `main` always contains everything that shipped.
+
 ## Run it from source (development)
 
 Node.js can live in the project folder (`.tools/node`), so nothing has to be installed system-wide.

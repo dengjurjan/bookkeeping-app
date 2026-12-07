@@ -1,10 +1,12 @@
 # Builds the installers for Mac and Windows (not Linux) and puts them on a DRAFT GitHub Release. Nothing is published until a person
 # opens the draft and clicks Publish.
 #
+# Branches: `main` is where work is stored. Releases are cut from `prod`, which is made from main when a release is being prepared.
 # Starts only when:
-#   - a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0), or
-#   - someone starts it by hand from the Actions tab. A hand-started run builds the installers and keeps them as downloadable
-#     files on the run, but creates NO release.
+#   - a version tag is pushed, and the tagged commit is on prod (git switch prod && git tag v0.1.0 && git push origin v0.1.0), or
+#   - someone starts it by hand from the Actions tab, choosing the prod branch. A hand-started run builds the installers and keeps
+#     them as downloadable files on the run, but creates NO release.
+# When the draft release has been made, prod is merged into main, so main always contains everything that was shipped.
 #
 # Branding comes from repository VARIABLES (Settings > Secrets and variables > Actions > Variables): BOOKS_PRODUCT_NAME,
 # BOOKS_APP_ID, BOOKS_UPDATE_URL. Unset, the build is called "Books". Signing certificates are repository SECRETS and are optional;
@@ -24,8 +26,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only code on prod is ever shipped: a tag on any other commit, or a hand-started run on another branch, stops here.
+  from-prod:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The release is built from prod
+        shell: bash
+        run: |
+          git fetch origin prod || { echo "There is no prod branch. Make it from main first: git switch -c prod main && git push origin prod"; exit 1; }
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/prod || { echo "Tag $GITHUB_REF_NAME is not on prod. Releases are cut from prod only."; exit 1; }
+          elif [[ "$GITHUB_REF" != "refs/heads/prod" ]]; then
+            echo "Start this by hand on the prod branch, not $GITHUB_REF_NAME."; exit 1
+          fi
+
   # The same checks as every push. A release is never built from code that fails them.
   check:
+    needs: from-prod
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -114,3 +135,28 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             --draft
+
+  # After the draft release exists, everything that was shipped is brought back into main.
+  merge-to-main:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge prod into main
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin prod
+          if git merge-base --is-ancestor origin/prod HEAD; then echo "main already contains prod."; exit 0; fi
+          git merge --no-edit -m "Merge prod into main after release $TAG" origin/prod
+          git push origin main
