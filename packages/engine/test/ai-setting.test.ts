@@ -34,7 +34,7 @@ function pdf(lines: string[]): Promise<Buffer> {
   });
 }
 const clean = () => { delete process.env.BOOKS_NO_AI; delete process.env.BOOKS_BILL_BIN; delete process.env.BOOKS_SUGGEST_BIN; };
-const world = () => { clean(); return createService(openDb(':memory:'), { today: () => '2026-06-30' }); };
+const world = () => { clean(); return createService(openDb(':memory:'), { today: () => '2026-06-30', appleSupported: () => true }); };
 const setAi = (svc: Service, on: boolean) => svc.updateSettings({ ...svc.getSettings(), appleIntelligence: on });
 
 function statement(svc: Service) {
@@ -104,13 +104,13 @@ test('company files from before keep what they did, whichever version of the AI 
     return v;
   };
   const N = MIGRATIONS.length;
-  assert.deepEqual(build('v14.books', N - 4), { apple: 1, remote: 'none', model: '' }, 'before any switch: the model was in use');
-  assert.deepEqual(build('v15-on.books', N - 3, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 1')), { apple: 1, remote: 'none', model: '' });
-  assert.deepEqual(build('v15-off.books', N - 3, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 0')), { apple: 0, remote: 'none', model: '' });
-  assert.deepEqual(build('v16-apple.books', N - 2, (d) => d.exec("UPDATE company_settings SET ai_provider = 'apple'")), { apple: 1, remote: 'none', model: '' });
-  assert.deepEqual(build('v16-none.books', N - 2, (d) => d.exec("UPDATE company_settings SET ai_provider = 'none'")), { apple: 0, remote: 'none', model: '' });
-  assert.deepEqual(build('v16-remote.books', N - 2, (d) => { d.exec("INSERT INTO ai_consents(provider, at, by_user) VALUES ('openai', 'x', 'user-owner')"); d.exec("UPDATE company_settings SET ai_provider = 'openai', ai_model = 'gpt-x'"); }), { apple: 0, remote: 'openai', model: 'gpt-x' }, 'an outside service stays in use, and Apple stays off as it was');
-  assert.deepEqual(build('v17-both.books', N - 1, (d) => { d.exec("INSERT INTO ai_consents(provider, at, by_user) VALUES ('openai', 'x', 'user-owner')"); d.exec("UPDATE company_settings SET ai_remote = 'openai', ai_model = 'gpt-x', apple_intelligence = 1"); }), { apple: 0, remote: 'openai', model: 'gpt-x' }, 'a file that had both on keeps the outside service and turns Apple off: one AI at a time');
+  assert.deepEqual(build('v14.books', N - 6), { apple: 1, remote: 'none', model: '' }, 'before any switch: the model was in use');
+  assert.deepEqual(build('v15-on.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 1')), { apple: 1, remote: 'none', model: '' });
+  assert.deepEqual(build('v15-off.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 0')), { apple: 0, remote: 'none', model: '' });
+  assert.deepEqual(build('v16-apple.books', N - 4, (d) => d.exec("UPDATE company_settings SET ai_provider = 'apple'")), { apple: 1, remote: 'none', model: '' });
+  assert.deepEqual(build('v16-none.books', N - 4, (d) => d.exec("UPDATE company_settings SET ai_provider = 'none'")), { apple: 0, remote: 'none', model: '' });
+  assert.deepEqual(build('v16-remote.books', N - 4, (d) => { d.exec("INSERT INTO ai_consents(provider, at, by_user) VALUES ('openai', 'x', 'user-owner')"); d.exec("UPDATE company_settings SET ai_provider = 'openai', ai_model = 'gpt-x'"); }), { apple: 0, remote: 'openai', model: 'gpt-x' }, 'an outside service stays in use, and Apple stays off as it was');
+  assert.deepEqual(build('v17-both.books', N - 3, (d) => { d.exec("INSERT INTO ai_consents(provider, at, by_user) VALUES ('openai', 'x', 'user-owner')"); d.exec("UPDATE company_settings SET ai_remote = 'openai', ai_model = 'gpt-x', apple_intelligence = 1"); }), { apple: 0, remote: 'openai', model: 'gpt-x' }, 'a file that had both on keeps the outside service and turns Apple off: one AI at a time');
 });
 
 test('only an owner can change it', () => {

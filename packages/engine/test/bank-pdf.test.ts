@@ -174,11 +174,12 @@ test('a line-style PDF whose lines do not reproduce its own totals is refused, n
 
 // ================================================================= scans (on-device text recognition, Mac only)
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { ocrAvailable } from '../src/ocr.ts';
 
-const scanned = () => makePdf((d) => { d.image(new URL('./fixtures/scan-statement.png', import.meta.url).pathname, 30, 30, { width: 540 }); });
+const scanned = () => makePdf((d) => { d.image(fileURLToPath(new URL('./fixtures/scan-statement.png', import.meta.url)), 30, 30, { width: 540 }); });
 
-test('a scanned statement is read by on-device recognition, and goes through the same totals and add-up proof', { skip: !ocrAvailable() && 'text recognition is only on a Mac' }, async () => {
+test('a scanned statement is read by on-device recognition, and goes through the same totals and add-up proof', { skip: !ocrAvailable() && 'text recognition exists only on macOS and Windows' }, async () => {
   const { svc, bank } = setup();
   const pdf = await scanned();
   const t = svc.readPdfTable({ pdfBase64: pdf.toString('base64') });

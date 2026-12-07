@@ -400,7 +400,32 @@ WHEN NEW.apple_intelligence = 1 AND NEW.ai_remote <> 'none'
 BEGIN SELECT RAISE(ABORT, 'only one AI can be in use: Apple Intelligence or an outside service'); END;
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION];
+// How many bank lines one search may send to an outside AI service: the company's own ceiling on what a single search can cost.
+const AI_LINES_MIGRATION = `
+ALTER TABLE company_settings ADD COLUMN ai_max_lines INTEGER NOT NULL DEFAULT 100 CHECK(ai_max_lines BETWEEN 10 AND 500);
+`;
+
+// What each outside AI service is allowed to do for this company: its own switch, what it may be sent, and whether the text is cleaned first.
+// One row per service that has been connected. The agreement itself stays in ai_consents; this is the day-to-day control over it.
+const AI_SERVICE_MIGRATION = `
+CREATE TABLE ai_service_settings (
+  provider TEXT PRIMARY KEY CHECK(provider IN ('anthropic', 'openai')),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+  send_bank_lines INTEGER NOT NULL DEFAULT 1 CHECK(send_bank_lines IN (0, 1)),
+  anonymize INTEGER NOT NULL DEFAULT 1 CHECK(anonymize IN (0, 1)),
+  updated_at TEXT NOT NULL
+);
+-- A service that is switched off, or may be sent nothing, cannot be the one in use...
+CREATE TRIGGER ai_in_use_needs_allowed BEFORE UPDATE OF ai_remote ON company_settings
+WHEN NEW.ai_remote <> 'none' AND EXISTS (SELECT 1 FROM ai_service_settings WHERE provider = NEW.ai_remote AND (enabled = 0 OR send_bank_lines = 0))
+BEGIN SELECT RAISE(ABORT, 'that AI service is switched off or may not be sent bank lines'); END;
+-- ...and cannot be switched off while it still is: the company goes back to plain rules first.
+CREATE TRIGGER ai_in_use_stays_allowed BEFORE UPDATE OF enabled, send_bank_lines ON ai_service_settings
+WHEN (NEW.enabled = 0 OR NEW.send_bank_lines = 0) AND NEW.provider = (SELECT ai_remote FROM company_settings WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'the AI service is still in use'); END;
+`;
+
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.

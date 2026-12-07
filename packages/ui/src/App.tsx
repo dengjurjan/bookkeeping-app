@@ -1082,6 +1082,14 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
       else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
     }
   };
+  /** Reads the AI choices again from the engine: some things change them from outside the form (a disconnect or a switched-off service puts the company back to plain rules). */
+  const refreshAi = async () => {
+    try {
+      const f = await api<Settings>('GET', '/api/settings');
+      const ai = { appleIntelligence: f.appleIntelligence, aiRemote: f.aiRemote, aiModel: f.aiModel, aiMaxLines: f.aiMaxLines };
+      setSaved((cur) => ({ ...cur, ...ai })); setForm((cur) => ({ ...cur, ...ai })); onSaved(f);
+    } catch { /* the next save reports it */ }
+  };
   /** Sends several changed settings together (an AI service and its model only make sense as a pair). */
   const commitMany = async (changes: Partial<Settings>, title: string): Promise<boolean> => {
     if (!canEdit) return false;
@@ -1200,7 +1208,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
 
       {section === 'tax' && <TaxRates accounts={accounts} />}
 
-      {section === 'ai' && <AiSettings settings={form} canEdit={canEdit} onChange={commitMany} />}
+      {section === 'ai' && <AiSettings settings={form} canEdit={canEdit} onChange={commitMany} onRefresh={refreshAi} />}
       </div>
     </>
   );

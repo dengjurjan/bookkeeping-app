@@ -36,6 +36,7 @@ export const companySettingsInput = z.object({
   accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a color like #2563eb'),
   appleIntelligence: z.boolean(),
   aiRemote: z.enum(['none', 'anthropic', 'openai']),
+  aiMaxLines: z.number().int('Use a whole number').min(10, 'At least 10 lines').max(500, 'At most 500 lines'),
   aiModel: z.string().regex(/^[A-Za-z0-9._:-]{0,100}$/, 'Choose a model from the list'),
   retainedEarningsAccountId: z.string().min(1, 'Choose the retained earnings account').max(64),
   receivablesAccountId: z.string().min(1, 'Choose the accounts receivable account').max(64),

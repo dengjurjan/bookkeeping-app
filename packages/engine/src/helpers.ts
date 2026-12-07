@@ -53,3 +53,12 @@ export async function helperReady(bin: string, env: Record<string, string>): Pro
   readyCache.set(bin, { ok, at: Date.now() });
   return ok;
 }
+
+/** What a helper program may see of the environment: the search path, and on Windows the few variables its runtime cannot start without. Nothing else (no keys, no home folder). */
+export function helperEnv(): Record<string, string> {
+  const keep = process.platform === 'win32' ? ['PATH', 'SystemRoot', 'windir', 'TEMP', 'TMP'] : ['PATH'];
+  const env: Record<string, string> = {};
+  for (const k of keep) { const v = process.env[k] ?? process.env[k.toUpperCase()]; if (v !== undefined) env[k] = v; }
+  if (env.PATH === undefined) env.PATH = '';
+  return env;
+}

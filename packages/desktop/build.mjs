@@ -39,7 +39,14 @@ if (process.platform === 'darwin') {
   run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-suggest.swift'), '-o', join(stage, 'books-suggest')]);
   // the bill reader (Apple's on-device model reads a dropped vendor bill; without it the plain rules read it)
   run('swiftc', ['-O', join(root, 'packages', 'engine', 'native', 'books-bill.swift'), '-o', join(stage, 'books-bill')]);
-} else console.log('Skipping the text recognition helper: it is built on a Mac only, so scanned statements are not readable in this build.');
+} else if (process.platform === 'win32') {
+  // the text recognition helper for Windows: one self-contained file that uses the recognition built into Windows (needs the .NET SDK to build, nothing to run)
+  const out = join(stage, 'win-ocr');
+  run('dotnet', ['publish', join(root, 'packages', 'engine', 'native', 'windows', 'books-ocr', 'books-ocr.csproj'), '-c', 'Release', '-r', process.arch === 'arm64' ? 'win-arm64' : 'win-x64', '-o', out]);
+  cpSync(join(out, 'books-ocr.exe'), join(stage, 'books-ocr.exe'));
+  rmSync(out, { recursive: true, force: true });
+  // there is no Apple Intelligence on Windows: the account and bill helpers are not part of this build, and the app says so
+} else console.log('Skipping the text recognition helper: it exists for macOS and Windows only, so scanned statements are not readable in this build.');
 
 // 3. what the installed app is made of
 const deps = {

@@ -46,6 +46,28 @@ function helperPath(): string | null {
 
 const env = () => ({ PATH: process.env.PATH ?? '' });
 
+/** Apple's on-device model exists only on a Mac (the environment can name a stand-in helper, which is how tests run anywhere). */
+export const appleSupported = () => process.platform === 'darwin' || !!process.env.BOOKS_SUGGEST_BIN || !!process.env.BOOKS_BILL_BIN;
+
+let appleChecked: { at: number; value: { available: boolean; reason: string | null } } | null = null;
+/** Whether Apple's on-device model can be used on this computer right now and, if not, why in words for the person. Cached for a minute. */
+export function appleReady(): { available: boolean; reason: string | null } {
+  if (appleChecked && Date.now() - appleChecked.at < 60_000) return appleChecked.value;
+  let value: { available: boolean; reason: string | null };
+  if (!appleSupported()) value = { available: false, reason: 'Apple Intelligence is only available on a Mac.' };
+  else {
+    const bin = helperPath();
+    if (!bin) value = { available: false, reason: 'The Apple Intelligence helper is not part of this build.' };
+    else {
+      const r = spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), encoding: 'utf8' });
+      const said = (r.stdout ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/^unavailable:\s*/i, '').trim().slice(0, 200);
+      value = r.status === 0 ? { available: true, reason: null } : { available: false, reason: said ? `Apple Intelligence is not ready on this Mac: ${said}` : 'Apple Intelligence is not ready on this Mac.' };
+    }
+  }
+  appleChecked = { at: Date.now(), value };
+  return value;
+}
+
 /** The account types a line can reasonably go to, by direction. Equity and the control accounts are never offered: those are decisions for a person. */
 function fits(a: AcctRef, inbound: boolean): boolean {
   return inbound ? ['revenue', 'asset', 'liability'].includes(a.type) : ['expense', 'asset', 'liability'].includes(a.type);
@@ -130,7 +152,7 @@ async function askOutside(lines: WaitingLine[], accounts: AcctRef[], route: Extr
   if (process.env.BOOKS_NO_AI === '1') return { picks: new Map(), status: 'off', provider: route.provider };
   if (lines.length === 0) return { picks: new Map(), status: 'nothing_to_ask', provider: route.provider };
   const offered = offeredAccounts(accounts);
-  const { text, failure } = await askCloud({ provider: route.provider, model: route.model, apiKey: route.apiKey }, lines, offered, onProgress);
+  const { text, failure } = await askCloud({ provider: route.provider, model: route.model, apiKey: route.apiKey, maxLines: route.maxLines, anonymize: route.anonymize }, lines, offered, onProgress);
   const picks = parseAnswers(text, offered, new Map(lines.map((l) => [l.id, l])));
   if (failure && picks.size === 0) return { picks, status: 'unavailable', provider: route.provider, reason: failureText[failure as CloudFailure] };
   return { picks, status: 'used', provider: route.provider, ...(failure ? { reason: failureText[failure as CloudFailure] } : {}) };

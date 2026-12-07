@@ -4,8 +4,9 @@
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
-import { CloudError, failureText, isCloudProvider, listModels, PROVIDER_INFO, type CloudProvider } from './ai-cloud.ts';
-import type { AiRoute } from './ai-suggest.ts';
+import { CloudError, failureText, curateModels, isCloudProvider, listModels, PROVIDER_INFO, type CloudProvider } from './ai-cloud.ts';
+import { cheapestOf, PRICES_AS_OF, priceList } from './ai-prices.ts';
+import { appleReady, type AiRoute } from './ai-suggest.ts';
 
 type Row = Record<string, any>;
 /** The outside service in use for bank suggestions, if any. Apple Intelligence is a separate on/off setting. */
@@ -31,8 +32,14 @@ export function createAi(ctx: AiCtx) {
     if (!isCloudProvider(v)) throw new ApiError(404, 'not_found', 'That AI service is not known.');
     return v;
   };
-  const settingsRow = () => db.prepare('SELECT apple_intelligence, ai_remote, ai_model FROM company_settings WHERE id = 1').get() as Row;
+  const settingsRow = () => db.prepare('SELECT apple_intelligence, ai_remote, ai_model, ai_max_lines FROM company_settings WHERE id = 1').get() as Row;
   const consentOf = (p: CloudProvider) => db.prepare('SELECT at, by_user FROM ai_consents WHERE provider = ?').get(p) as Row | undefined;
+  type Allowed = { enabled: boolean; sendBankLines: boolean; anonymize: boolean };
+  /** What a service may do. A service never configured has the starting values: on, may be sent bank lines, text cleaned first. */
+  const allowedOf = (p: CloudProvider): Allowed => {
+    const r = db.prepare('SELECT enabled, send_bank_lines, anonymize FROM ai_service_settings WHERE provider = ?').get(p) as Row | undefined;
+    return r ? { enabled: Number(r.enabled) === 1, sendBankLines: Number(r.send_bank_lines) === 1, anonymize: Number(r.anonymize) === 1 } : { enabled: true, sendBankLines: true, anonymize: true };
+  };
   const needStore = () => { if (!secrets) throw new ApiError(409, 'no_key_store', 'This program cannot keep keys on this computer.'); return secrets; };
 
   /** What is connected on THIS computer. Never the key itself: only whether there is one and its last four characters, so a person can tell which one it is. */
@@ -42,9 +49,10 @@ export function createAi(ctx: AiCtx) {
     const one = (p: CloudProvider) => {
       const key = secrets?.get(secretName(p)) ?? null;
       const c = consentOf(p);
-      return { provider: p, label: PROVIDER_INFO[p].label, keyUrl: PROVIDER_INFO[p].keyUrl, termsUrl: PROVIDER_INFO[p].termsUrl, connected: !!key, keyEnding: key ? last4(key) : null, consentAt: (c?.at ?? null) as string | null, consentBy: (c?.by_user ?? null) as string | null };
+      return { provider: p, label: PROVIDER_INFO[p].label, keyUrl: PROVIDER_INFO[p].keyUrl, termsUrl: PROVIDER_INFO[p].termsUrl, pricingUrl: PROVIDER_INFO[p].pricingUrl, connected: !!key, ...allowedOf(p), keyEnding: key ? last4(key) : null, consentAt: (c?.at ?? null) as string | null, consentBy: (c?.by_user ?? null) as string | null };
     };
-    return { apple: Number(st.apple_intelligence) === 1, selected: st.ai_remote as AiRemote, model: st.ai_model as string, storage: secrets ? secrets.protection() : 'none', providers: [one('anthropic'), one('openai')] };
+    const apple = appleReady();
+    return { apple: Number(st.apple_intelligence) === 1, appleAvailable: apple.available, appleReason: apple.reason, selected: st.ai_remote as AiRemote, model: st.ai_model as string, storage: secrets ? secrets.protection() : 'none', providers: [one('anthropic'), one('openai')] };
   }
 
   /** The key shape check shared by verify and connect. */
@@ -54,7 +62,7 @@ export function createAi(ctx: AiCtx) {
     return key;
   };
   const askService = async (p: CloudProvider, key: string) => {
-    try { return await listModels(p, key); }
+    try { return curateModels(p, await listModels(p, key)); }
     catch (e) { const kind = e instanceof CloudError ? e.kind : 'failed'; throw new ApiError(kind === 'rejected' ? 422 : 502, kind === 'rejected' ? 'key_rejected' : 'ai_unreachable', failureText[kind], kind === 'rejected' ? [{ path: 'apiKey', message: failureText[kind] }] : []); }
   };
 
@@ -86,6 +94,7 @@ export function createAi(ctx: AiCtx) {
       requirePerm('settings.manage');
       tx(() => {
         db.prepare('INSERT INTO ai_consents(provider, at, by_user) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, by_user = excluded.by_user').run(p, ctx.now(), who);
+        db.prepare('INSERT OR IGNORE INTO ai_service_settings(provider, updated_at) VALUES (?, ?)').run(p, ctx.now());
         ctx.log('ai_service', p, 'connected', { provider: p, consent: true });
       });
       store.set(secretName(p), key);
@@ -99,7 +108,11 @@ export function createAi(ctx: AiCtx) {
     const p = provider(name);
     const key = secrets?.get(secretName(p)) ?? null;
     if (!key) throw new ApiError(409, 'ai_not_connected', `${PROVIDER_INFO[p].label} is not connected on this computer.`);
-    try { return { models: await listModels(p, key) }; }
+    try {
+      const st = settingsRow();
+      const models = curateModels(p, await listModels(p, key), st.ai_remote === p ? (st.ai_model as string) : '');
+      return { models, prices: priceList(p, models), pricesAsOf: PRICES_AS_OF, cheapest: cheapestOf(p, models) };
+    }
     catch (e) { const kind = e instanceof CloudError ? e.kind : 'failed'; throw new ApiError(kind === 'rejected' ? 409 : 502, kind === 'rejected' ? 'key_rejected' : 'ai_unreachable', failureText[kind]); }
   }
 
@@ -111,10 +124,38 @@ export function createAi(ctx: AiCtx) {
     tx(() => {
       if (wasSelected) db.prepare("UPDATE company_settings SET ai_remote = 'none', ai_model = '', updated_at = ? WHERE id = 1").run(ctx.now());
       db.prepare('DELETE FROM ai_consents WHERE provider = ?').run(p);
+      db.prepare('DELETE FROM ai_service_settings WHERE provider = ?').run(p);
       ctx.log('ai_service', p, 'disconnected', { provider: p, switchedOff: wasSelected });
     });
     secrets?.delete(secretName(p));
     return { ok: true as const, switchedOff: wasSelected };
+  }
+
+  /**
+   * Changes what one connected service may do. Switching it off, or taking away bank lines, while it is the one in use first puts the company
+   * back to plain rules (in the same step), so the in-use service is never one that is not allowed. Each change is in the audit trail.
+   */
+  function setAllowed(name: unknown, input: unknown) {
+    requirePerm('settings.manage');
+    const p = provider(name);
+    if (!secrets?.has(secretName(p)) || !consentOf(p)) throw new ApiError(409, 'ai_not_connected', `${PROVIDER_INFO[p].label} is not connected on this computer.`);
+    const v = (input ?? {}) as Record<string, unknown>;
+    const now = allowedOf(p);
+    const next: Allowed = { ...now };
+    for (const k of ['enabled', 'sendBankLines', 'anonymize'] as const) {
+      if (v[k] === undefined) continue;
+      if (typeof v[k] !== 'boolean') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: k, message: 'Must be on or off.' }]);
+      next[k] = v[k] as boolean;
+    }
+    const changed = (Object.keys(next) as (keyof Allowed)[]).filter((k) => next[k] !== now[k]);
+    const switchedOff = settingsRow().ai_remote === p && (!next.enabled || !next.sendBankLines);
+    tx(() => {
+      if (switchedOff) db.prepare("UPDATE company_settings SET ai_remote = 'none', ai_model = '', updated_at = ? WHERE id = 1").run(ctx.now());
+      db.prepare('INSERT INTO ai_service_settings(provider, enabled, send_bank_lines, anonymize, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET enabled = excluded.enabled, send_bank_lines = excluded.send_bank_lines, anonymize = excluded.anonymize, updated_at = excluded.updated_at')
+        .run(p, next.enabled ? 1 : 0, next.sendBankLines ? 1 : 0, next.anonymize ? 1 : 0, ctx.now());
+      if (changed.length) ctx.log('ai_service', p, 'settings_changed', { provider: p, changed: Object.fromEntries(changed.map((k) => [k, next[k]])), switchedOff });
+    });
+    return { ...next, switchedOff };
   }
 
   /** The engine-side checks for choosing a service (the database repeats the agreement and model checks as triggers). */
@@ -124,6 +165,9 @@ export function createAi(ctx: AiCtx) {
     if (!secrets?.has(secretName(choice)) || !secrets.get(secretName(choice))) throw new ApiError(409, 'ai_not_connected', `${PROVIDER_INFO[choice].label} is not connected on this computer. Connect it first.`);
     if (!consentOf(choice)) throw new ApiError(409, 'ai_consent_required', `Agree to send bank line descriptions to ${PROVIDER_INFO[choice].label} when you connect it.`);
     if (!model) throw issue('aiModel', 'Choose a model.');
+    const a = allowedOf(choice);
+    if (!a.enabled) throw new ApiError(409, 'ai_switched_off', `${PROVIDER_INFO[choice].label} is switched off in its settings. Switch it on first.`);
+    if (!a.sendBankLines) throw new ApiError(409, 'ai_switched_off', `${PROVIDER_INFO[choice].label} is not allowed to be sent bank lines in its settings. Allow that first.`);
   }
 
   /**
@@ -140,12 +184,15 @@ export function createAi(ctx: AiCtx) {
     if (!consentOf(choice)) return { kind: 'unavailable', provider: choice, reason: `No one has agreed to send text to ${PROVIDER_INFO[choice].label}. Connect it again in Settings, AI.` };
     const model = st.ai_model as string;
     if (!model) return { kind: 'unavailable', provider: choice, reason: 'No model is chosen. Choose one in Settings, AI.' };
-    return { kind: 'cloud', provider: choice, model, apiKey: key };
+    const a = allowedOf(choice);
+    if (!a.enabled) return { kind: 'unavailable', provider: choice, reason: `${PROVIDER_INFO[choice].label} is switched off in its settings.` };
+    if (!a.sendBankLines) return { kind: 'unavailable', provider: choice, reason: `${PROVIDER_INFO[choice].label} is not allowed to be sent bank lines in its settings.` };
+    return { kind: 'cloud', provider: choice, model, apiKey: key, maxLines: Number(st.ai_max_lines), anonymize: a.anonymize };
   }
 
   /** Bills and statements are read by Apple's on-device model (if its switch is on) or by plain rules only: an outside service is used for bank suggestions. */
   const appleAllowed = () => Number(settingsRow().apple_intelligence) === 1;
 
-  return { status, verify, connect, models, disconnect, checkChoice, route, appleAllowed };
+  return { status, verify, connect, models, disconnect, setAllowed, checkChoice, route, appleAllowed };
 }
 export type Ai = ReturnType<typeof createAi>;

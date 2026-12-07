@@ -44,7 +44,7 @@ async function fakeApi(handle: (req: Seen, n: number) => Reply) {
   return { seen, url, close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections(); }) };
 }
 
-const MODELS = { data: [{ id: 'claude-haiku-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'gpt-test-1' }, { id: 'text-embedding-x' }, { id: 'bad id with spaces' }] };
+const MODELS = { data: [{ id: 'claude-haiku-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'gpt-5-test' }, { id: 'text-embedding-x' }, { id: 'bad id with spaces' }] };
 const isModelsList = (s: Seen) => s.method === 'GET' && s.url.startsWith('/v1/models');
 /** The number the prompt's chart gives to the first account of this type. */
 const numberFor = (prompt: string, type: string) => Number(new RegExp(`^(\\d+)\\. \\d+ [^\\n]*\\(${type}\\)$`, 'm').exec(prompt)?.[1]);
@@ -69,7 +69,7 @@ const openaiAnswers = (s: Seen): Reply => {
 
 function world() {
   const secrets = createSecretStore(tmp());
-  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', secrets });
+  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', secrets, appleSupported: () => true });
   return { svc, secrets };
 }
 function statement(svc: Service) {
@@ -146,8 +146,8 @@ test('OpenAI’s model list keeps chat models and drops the rest', async (t) => 
   t.after(api.close);
   const { svc } = world();
   const r = await connected(svc, 'openai');
-  assert.deepEqual(r.models, ['gpt-test-1']);
-  assert.deepEqual((await svc.aiModels('openai')).models, ['gpt-test-1']);
+  assert.deepEqual(r.models, ['gpt-5-test']);
+  assert.deepEqual((await svc.aiModels('openai')).models, ['gpt-5-test']);
   assert.equal(api.seen[0]!.headers.authorization, `Bearer ${KEY_O}`);
 });
 
@@ -228,7 +228,7 @@ test('OpenAI: the same, with its own request shape', async (t) => {
   const { svc } = world();
   const st = statement(svc);
   await connected(svc, 'openai');
-  choose(svc, 'openai', 'gpt-test-1');
+  choose(svc, 'openai', 'gpt-5-test');
   api.seen.length = 0;
   const r = await svc.proposeBankEntriesAsync({ statementId: st.id });
   assert.equal(r.assist.status, 'used'); assert.equal(r.assist.provider, 'openai'); assert.equal(r.assist.placed, 2);
@@ -515,4 +515,110 @@ test('verifying a key proves it with the service and keeps nothing', async (t) =
   const s = svc.aiStatus().providers[0]!;
   assert.equal(s.connected, false); assert.equal(s.consentAt, null, 'and no agreement is recorded');
   assert.doesNotMatch(JSON.stringify(svc.listAudit({ limit: 500 })), /ai_service/, 'verifying leaves no trace of a connection');
+});
+
+// ------------------------------------------------------------------------------------------------ the company's ceiling per search
+
+test('lines per search: the company’s own ceiling on what one search can send, checked at every layer', async (t) => {
+  const api = await fakeApi((s) => anthropicAnswers(s));
+  t.after(api.close);
+  const { svc } = world();
+  assert.equal(svc.getSettings().aiMaxLines, 100, 'a sensible ceiling to begin with');
+  for (const bad of [9, 501, 10.5, '50', null, -1, 0])
+    assert.throws(() => svc.updateSettings({ ...svc.getSettings(), aiMaxLines: bad }), (e: { status?: number }) => e.status === 422, `refused: ${String(bad)}`);
+  assert.equal(svc.getSettings().aiMaxLines, 100, 'a refused change changes nothing');
+  svc.updateSettings({ ...svc.getSettings(), aiMaxLines: 10 });
+  assert.equal(svc.getSettings().aiMaxLines, 10);
+  assert.match(JSON.stringify(svc.listAudit({ limit: 50 })), /ai_max_lines|aiMaxLines|company_settings/, 'the change is in the audit trail');
+
+  // 45 unknown lines, ceiling 10: only ten are ever sent
+  const bank = svc.listAccounts().find((a) => a.code === '1000')!.id;
+  const rows = Array.from({ length: 45 }, (_, i) => `2026-05-${String((i % 27) + 1).padStart(2, '0')},XQ${100 + i} REF ${i},-1.00,-${i + 1}.00`);
+  const map = { skipRows: 1, dateColumn: 0, dateFormat: 'ymd', descriptionColumns: [1], amount: { kind: 'signed', column: 2, positiveIs: 'in' }, balanceColumn: 3, numberStyle: 'us' };
+  const big = svc.importStatement({ accountId: bank, filename: 'big.csv', csv: ['Date,Description,Amount,Balance', ...rows].join('\n'), mapping: map, openingBalance: '0' } as never);
+  await connected(svc); choose(svc, 'anthropic', 'claude-haiku-5-5');
+  const r = await svc.proposeBankEntriesAsync({ statementId: big.id });
+  const sent = api.seen.filter((s) => s.url.startsWith('/v1/messages')).flatMap((s) => [...promptOf(s).matchAll(/"id":"(t\d+)"/g)]);
+  assert.equal(sent.length, 10, 'no more than the ceiling was sent');
+  assert.equal(r.assist.placed, 10);
+
+  // the database refuses a value the engine would never write
+  const { openDb } = await import('../src/db.ts');
+  const db = openDb(':memory:');
+  createService(db, { today: () => '2026-06-30' });
+  for (const v of [9, 501]) assert.throws(() => db.exec(`UPDATE company_settings SET ai_max_lines = ${v}`), /CHECK/i);
+});
+
+// ------------------------------------------------------------------------------------------------ what a service may do
+
+import { anonymize } from '../src/ai-cloud.ts';
+
+test('anonymizing keeps the merchant’s words and drops numbers, emails, links and reference codes', () => {
+  assert.equal(anonymize('SHELL OIL 5542 CARD 4111 1111 1111 1111'), 'SHELL OIL # CARD #');
+  assert.equal(anonymize('Payment from jane.doe@example.com ref INV-2026-0042'), 'Payment from [email] ref [ref]');
+  assert.equal(anonymize('see https://bank.example/tx/998877 or www.bank.example/a'), 'see [link] or [link]');
+  assert.equal(anonymize('XQ77REF1 UBER TRIP'), '[ref] UBER TRIP');
+  assert.equal(anonymize('Costco  Wholesale   #12'), 'Costco Wholesale #12', 'short numbers and spacing are left as they are');
+  assert.equal(anonymize(''), '');
+});
+
+test('what a service may do: its own switch, bank lines, and cleaning first; each enforced where it matters', async (t) => {
+  const api = await fakeApi((s) => anthropicAnswers(s));
+  t.after(api.close);
+  const { svc } = world();
+  assert.equal(await codeAsync(async () => svc.aiSetAllowed('anthropic', { enabled: false })), 'ai_not_connected', 'only a connected service has settings');
+  await connected(svc);
+  const start = svc.aiStatus().providers[0]!;
+  assert.deepEqual([start.enabled, start.sendBankLines, start.anonymize], [true, true, true], 'the starting values are the careful ones');
+  for (const bad of [{ enabled: 'no' }, { anonymize: 1 }, { sendBankLines: null }]) assert.equal(await codeAsync(async () => svc.aiSetAllowed('anthropic', bad)), 'validation_failed');
+  assert.equal(await codeAsync(async () => svc.aiSetAllowed('gemini', { enabled: false })), 'not_found');
+
+  // the text is cleaned before it leaves, unless that is switched off
+  choose(svc, 'anthropic', 'claude-haiku-5-5');
+  const bank = svc.listAccounts().find((a) => a.code === '1000')!.id;
+  const csv = ['Date,Description,Amount,Balance', '2026-05-02,XQZZ QUUX 5542 CARD 4111111111111111,-40.00,-40.00'].join('\n');
+  const map = { skipRows: 1, dateColumn: 0, dateFormat: 'ymd', descriptionColumns: [1], amount: { kind: 'signed', column: 2, positiveIs: 'in' }, balanceColumn: 3, numberStyle: 'us' };
+  const st = svc.importStatement({ accountId: bank, filename: 'a.csv', csv, mapping: map, openingBalance: '0' } as never);
+  await svc.proposeBankEntriesAsync({ statementId: st.id });
+  const sent = () => api.seen.filter((s) => s.url.startsWith('/v1/messages')).map((s) => promptOf(s)).join('\n');
+  assert.ok(sent().includes('XQZZ QUUX # CARD #') && !sent().includes('4111111111111111') && !sent().includes('5542'), 'numbers did not leave');
+  svc.aiSetAllowed('anthropic', { anonymize: false });
+  const before = api.seen.length;
+  await svc.proposeBankEntriesAsync({ statementId: st.id });
+  assert.ok(api.seen.slice(before).some((s) => s.url.startsWith('/v1/messages') && promptOf(s).includes('4111111111111111')), 'with cleaning off the text is sent as it is');
+
+  // switching off the service in use puts the company back to plain rules in the same step
+  const off = svc.aiSetAllowed('anthropic', { enabled: false });
+  assert.equal(off.switchedOff, true);
+  assert.equal(svc.getSettings().aiRemote, 'none'); assert.equal(svc.getSettings().aiModel, '');
+  // and a switched-off service cannot be chosen: the engine says why, and the database refuses on its own
+  assert.equal(code(() => choose(svc, 'anthropic', 'claude-haiku-5-5')), 'ai_switched_off');
+  svc.aiSetAllowed('anthropic', { enabled: true, sendBankLines: false });
+  assert.equal(code(() => choose(svc, 'anthropic', 'claude-haiku-5-5')), 'ai_switched_off', 'no bank lines allowed: not usable for the one thing it is used for');
+  svc.aiSetAllowed('anthropic', { sendBankLines: true });
+  choose(svc, 'anthropic', 'claude-haiku-5-5');
+  assert.equal(svc.getSettings().aiRemote, 'anthropic');
+  assert.match(JSON.stringify(svc.listAudit({ limit: 500 })), /settings_changed/, 'every change is in the audit trail');
+
+  // a disconnect forgets the settings: connecting again starts from the careful values
+  svc.aiDisconnect('anthropic');
+  await connected(svc);
+  const again = svc.aiStatus().providers[0]!;
+  assert.deepEqual([again.enabled, again.sendBankLines, again.anonymize], [true, true, true]);
+});
+
+test('the database itself keeps an in-use service allowed', async () => {
+  const { openDb } = await import('../src/db.ts');
+  const db = openDb(':memory:');
+  createService(db, { today: () => '2026-06-30' });
+  db.exec("INSERT INTO ai_consents(provider, at, by_user) VALUES ('anthropic', 'now', 'user-owner')");
+  db.exec("INSERT INTO ai_service_settings(provider, updated_at) VALUES ('anthropic', 'now')");
+  db.exec("UPDATE company_settings SET apple_intelligence = 0, ai_remote = 'anthropic', ai_model = 'm'");
+  assert.throws(() => db.exec("UPDATE ai_service_settings SET enabled = 0"), /still in use/i);
+  assert.throws(() => db.exec("UPDATE ai_service_settings SET send_bank_lines = 0"), /still in use/i);
+  db.exec("UPDATE company_settings SET ai_remote = 'none', ai_model = ''");
+  db.exec("UPDATE ai_service_settings SET enabled = 0");
+  assert.throws(() => db.exec("UPDATE company_settings SET ai_remote = 'anthropic', ai_model = 'm'"), /switched off/i);
+  assert.throws(() => db.exec("UPDATE ai_service_settings SET enabled = 2"), /CHECK/i);
+  assert.throws(() => db.exec("INSERT INTO ai_service_settings(provider, updated_at) VALUES ('gemini', 'now')"), /CHECK/i);
 });

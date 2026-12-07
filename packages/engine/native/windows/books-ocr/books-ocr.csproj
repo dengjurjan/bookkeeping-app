@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- books-ocr for Windows: reads the text of a scanned PDF or a photo with the text recognition built into Windows (Windows.Media.Ocr).
+       Built self-contained and as one file, so nothing has to be installed on the computer that runs it:
+         dotnet publish -c Release -r win-x64 -o <folder>      (win-arm64 for Windows on Arm) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <AssemblyName>books-ocr</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <UseWindowsForms>false</UseWindowsForms>
+  </PropertyGroup>
+</Project>

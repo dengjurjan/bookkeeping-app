@@ -13,9 +13,9 @@ export type CloudProvider = 'anthropic' | 'openai';
 export const CLOUD_PROVIDERS: CloudProvider[] = ['anthropic', 'openai'];
 export const isCloudProvider = (v: unknown): v is CloudProvider => v === 'anthropic' || v === 'openai';
 
-export const PROVIDER_INFO: Record<CloudProvider, { label: string; keyUrl: string; termsUrl: string }> = {
-  anthropic: { label: 'Anthropic', keyUrl: 'https://console.anthropic.com/settings/keys', termsUrl: 'https://www.anthropic.com/legal/commercial-terms' },
-  openai: { label: 'OpenAI', keyUrl: 'https://platform.openai.com/api-keys', termsUrl: 'https://openai.com/policies/business-terms' },
+export const PROVIDER_INFO: Record<CloudProvider, { label: string; keyUrl: string; termsUrl: string; pricingUrl: string }> = {
+  anthropic: { label: 'Anthropic', keyUrl: 'https://console.anthropic.com/settings/keys', termsUrl: 'https://www.anthropic.com/legal/commercial-terms', pricingUrl: 'https://platform.claude.com/docs/en/about-claude/pricing' },
+  openai: { label: 'OpenAI', keyUrl: 'https://platform.openai.com/api-keys', termsUrl: 'https://openai.com/policies/business-terms', pricingUrl: 'https://developers.openai.com/api/docs/pricing' },
 };
 
 /** Where to call. The environment can point it elsewhere (tests stand a local server in the place of the real one); a person cannot. */
@@ -69,6 +69,33 @@ export async function listModels(provider: CloudProvider, apiKey: string): Promi
   return ids;
 }
 
+/** The generation of a model, from its name: Anthropic's claude-sonnet-5-5 is 5.5, OpenAI's gpt-5.4-mini is 5.4. Null when the name does not say (those are left out of the choice). */
+export function versionOf(provider: CloudProvider, id: string): { major: number; minor: number } | null {
+  const m = provider === 'anthropic'
+    ? /^claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?:-\d{8}|-latest)?$/.exec(id)
+    : /^gpt-(\d+)(?:\.(\d+))?o?(?:-[a-z][a-z0-9-]*)?(?:-\d{4}-\d{2}-\d{2})?$/.exec(id);
+  return m ? { major: Number(m[1]), minor: Number(m[2] ?? 0) } : null;
+}
+const isDated = (id: string) => /-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/.test(id);
+
+/**
+ * The models worth offering, newest first, from the current line-up and the one before it (the two highest generations the service lists).
+ * A dated copy of a model is hidden when its plain name is listed too, and a name that does not say its generation is left out. The model
+ * already chosen is always kept, so the screen never shows a blank for something in use.
+ */
+export function curateModels(provider: CloudProvider, ids: string[], keep = ''): string[] {
+  const all = [...new Set(ids)];
+  const known = all.map((id) => ({ id, v: versionOf(provider, id) })).filter((x): x is { id: string; v: { major: number; minor: number } } => x.v !== null);
+  const majors = [...new Set(known.map((x) => x.v.major))].sort((a, b) => b - a).slice(0, 2);
+  const plain = new Set(all.filter((id) => !isDated(id)));
+  const base = (id: string) => id.replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, '');
+  const shown = known.filter((x) => majors.includes(x.v.major) && (!isDated(x.id) || !plain.has(base(x.id))));
+  shown.sort((a, b) => b.v.major - a.v.major || b.v.minor - a.v.minor || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const out = shown.map((x) => x.id);
+  if (keep && !out.includes(keep)) out.push(keep);
+  return out;
+}
+
 const SYSTEM = 'You file bank transactions into a company\'s chart of accounts. You are given the numbered chart and a list of transactions, each with a short id, its direction (in = money received, out = money paid) and its description. '
   + 'Use what you know about well-known merchants and payment wording (a gas station is fuel, a client payment received is sales). '
   + 'Answer n = 0 only when the description is nothing but a reference number, a code or a person\'s name, or when no account is a reasonable fit. '
@@ -107,7 +134,22 @@ async function askBatch(provider: CloudProvider, model: string, apiKey: string, 
   try { const v = JSON.parse(text) as unknown; return isObj(v) && Array.isArray(v.answers) ? v.answers : []; } catch { return []; }
 }
 
-export type CloudRoute = { provider: CloudProvider; model: string; apiKey: string };
+/**
+ * Cleans a bank description before it leaves this computer: runs of three or more digits (account, card and reference numbers), email
+ * addresses, web addresses and long codes that mix letters and digits are replaced with a short marker. The merchant's words stay, because
+ * they are what is being classified. It cannot recognise a person's name in free text, and the screen says so.
+ */
+export function anonymize(text: string): string {
+  return text
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, '[link]')
+    .replace(/\b(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{6,}\b/g, '[ref]')
+    .replace(/\d[\d\s-]{1,}\d|\d{3,}/g, (m) => (m.replace(/\D/g, '').length >= 3 ? '#' : m))
+    .replace(/\s+/g, ' ').trim();
+}
+
+export type CloudRoute = { provider: CloudProvider; model: string; apiKey: string; /** clean each description first (see anonymize) */ anonymize?: boolean; /** the most lines one search sends; the company's own setting, never above CLOUD_MAX_LINES_LIMIT */ maxLines?: number };
+export const CLOUD_MAX_LINES_LIMIT = 500;
 
 /**
  * Asks about the given lines, a batch at a time, and returns the answers as one JSON object per line ({id, n, why}, with the real line id),
@@ -115,7 +157,7 @@ export type CloudRoute = { provider: CloudProvider; model: string; apiKey: strin
  */
 export async function askCloud(route: CloudRoute, asked: WaitingLine[], offered: Map<number, AcctRef>, onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<{ text: string; failure: CloudFailure | null }> {
   const chart = [...offered].map(([n, a]) => ({ n, label: `${a.code} ${a.name} (${a.type})` }));
-  const lines = asked.slice(0, CLOUD_MAX_LINES);
+  const lines = asked.slice(0, Math.max(1, Math.min(route.maxLines ?? CLOUD_MAX_LINES, CLOUD_MAX_LINES_LIMIT)));
   const started = Date.now();
   const rows: string[] = [];
   let failure: CloudFailure | null = null;
@@ -124,7 +166,7 @@ export async function askCloud(route: CloudRoute, asked: WaitingLine[], offered:
     const left = TOTAL_MS - (Date.now() - started);
     if (left <= 1000) { failure = 'unreachable'; break; }
     const batch = lines.slice(i, i + BATCH);
-    const local = batch.map((l, k) => ({ id: `t${k + 1}`, dir: (l.amount > 0n ? 'in' : 'out') as 'in' | 'out', text: l.description.replace(/[\u0000-\u001f]/g, ' ').slice(0, 300) }));
+    const local = batch.map((l, k) => ({ id: `t${k + 1}`, dir: (l.amount > 0n ? 'in' : 'out') as 'in' | 'out', text: (route.anonymize ? anonymize(l.description) : l.description).replace(/[\u0000-\u001f]/g, ' ').slice(0, 300) }));
     try {
       const answers = await askBatch(route.provider, route.model, route.apiKey, buildPrompt(chart, local), Math.min(REQUEST_MS, left));
       for (const a of answers) {

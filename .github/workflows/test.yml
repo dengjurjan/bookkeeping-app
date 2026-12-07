@@ -23,3 +23,25 @@ jobs:
         run: node scripts/check-secrets.ts --all
       - run: npm run typecheck
       - run: npm test
+
+  # Text recognition is a different program on each system (Apple's Vision on a Mac, the recognition built into Windows), so the same
+  # scanned-statement tests run on both, against the real recognisers. The Windows helper is built here from source (the runner has the .NET SDK).
+  parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Text recognition and capability tests (must pass on both systems)
+        run: node --test packages/engine/test/capabilities.test.ts packages/engine/test/bank-pdf.test.ts
+      - name: The whole suite (informational on Windows until it has been proven there)
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
+        run: npm test

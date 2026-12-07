@@ -295,7 +295,7 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .modal-foot { display: flex; align-items: center; gap: 8px; padding: 10px 22px; background: var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
 .modal-foot:empty { display: none; }
 .modal-foot .spacer { flex: 1; }
-.modal::backdrop { background: rgba(0,0,0,.5); }
+.modal::backdrop { background: rgba(0,0,0,.4); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); } /* the page behind a dialog is softened so the dialog is the only thing in focus */
 .modal input, .modal select { height: 36px; box-sizing: border-box; }
 .modal select { appearance: none; -webkit-appearance: none; min-width: 130px; padding: 0 34px 0 12px; cursor: pointer; font-weight: 500;
   background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center; }
