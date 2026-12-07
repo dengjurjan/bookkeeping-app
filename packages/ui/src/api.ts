@@ -4,7 +4,7 @@ export type Issue = { path: string; message: string };
 
 /** Present only inside the desktop app. The screens use it for things a web page cannot do, like choosing a file on the computer. */
 declare global {
-  interface Window { booksDesktop?: { isDesktop: true; pickBackupFile: () => Promise<string | null>; showCompanyFolder: () => Promise<void>; info: () => Promise<{ product: string; version: string; folder: string; platform: string } | null> } }
+  interface Window { booksDesktop?: { isDesktop: true; pickBackupFile: () => Promise<string | null>; pickFolder: () => Promise<string | null>; showCompanyFolder: () => Promise<void>; info: () => Promise<{ product: string; version: string; folder: string; platform: string } | null> } }
 }
 /** The developer panel is for building the program, not for using it. */
 export const SHOW_DEV_PANEL = !(import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD;
@@ -77,7 +77,7 @@ export async function downloadFilePost(path: string, body: unknown, fallbackName
 export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean };
 export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
 export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
-export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null };
+export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null; folder: string; missing: boolean };
 export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean };
 
 export type Settings = {

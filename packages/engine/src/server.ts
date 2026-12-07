@@ -408,8 +408,9 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
   function companyRoute(req: IncomingMessage, method: string, path: string, body: unknown): unknown | undefined {
     const isInfo = method === 'GET' && path === '/api/company';
     const isFiles = method === 'GET' && path === '/api/company/files';
+    const isFolder = method === 'GET' && path === '/api/company/default-folder';
     const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open');
-    if (!isInfo && !isFiles && !isChange) return undefined;
+    if (!isInfo && !isFiles && !isFolder && !isChange) return undefined;
     const service = workspace.service;
     let who: SessionUser | null = null;
     if (service) who = whoIs(service, req).user;
@@ -428,6 +429,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
       throw new ApiError(401, 'login_required', 'Sign in before changing company files.');
     }
     if (isFiles) return workspace.listFiles();
+    if (isFolder) return { folder: workspace.dataDir };
     return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
   }
 

@@ -1,8 +1,8 @@
 // The folder of company files, and the one that is currently open. One company is one file.
 // Everything that touches the file system for company files lives here, and file names are
 // validated so a request can never reach outside the company folder.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
-import { extname, isAbsolute, join } from 'node:path';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
@@ -15,7 +15,7 @@ import {
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
-type Current = { file: string; path: string; db: Db; service: Service; key?: string };
+type Current = { file: string; path: string; folder: string; db: Db; service: Service; key?: string };
 
 function validate<T>(schema: ZodType<T>, input: unknown): T {
   const r = schema.safeParse(input);
@@ -33,8 +33,9 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 const MAX_FILE_PASSWORD_TRIES = 5;
 const FILE_LOCK_SECONDS = [60, 300, 900];
 
-export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean; /** where this computer keeps its AI keys; the desktop passes one under the operating system's protection */ secrets?: SecretStore }) {
+export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean; /** where this computer keeps its AI keys; the desktop passes one under the operating system's protection */ secrets?: SecretStore; /** where the list of companies kept outside the main folder is written; the desktop passes one in the program's own data */ registryPath?: string }) {
   const dataDir = opts.dataDir;
+  const registryPath = opts.registryPath ?? join(dataDir, 'companies.json');
   const secrets = opts.secrets ?? createSecretStore(join(dataDir, 'private'));
   const backupDir = join(dataDir, 'backups');
   mkdirSync(backupDir, { recursive: true });
@@ -44,15 +45,71 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const tries = new Map<string, { fails: number; until: number; rounds: number }>();
   /** Paths the person has just chosen in the system's file chooser. Only the desktop shell can add one, and each is good once. */
   const approvedPaths = new Set<string>();
+  /** Folders the person has just chosen in the system's folder chooser, each good for one new company. */
+  const approvedFolders = new Set<string>();
 
-  const filePath = (file: string) => join(dataDir, file);
+  /**
+   * Companies kept outside the main folder: file name -> the folder that holds it. A company in the main folder is not listed here.
+   * The list is only a pointer: it never holds company data, and a damaged or edited one can only lose or misplace a pointer (the file is
+   * always still where it was saved), never expose or change a company.
+   */
+  const readRegistry = (): Record<string, string> => {
+    try {
+      const v = JSON.parse(readFileSync(registryPath, 'utf8')) as { companies?: Record<string, unknown> };
+      const out: Record<string, string> = {};
+      for (const [file, folder] of Object.entries(v.companies ?? {}))
+        if (companyFileName.safeParse(file).success && typeof folder === 'string' && isAbsolute(folder) && !folder.includes('\0')) out[file] = folder;
+      return out;
+    } catch { return {}; }
+  };
+  const writeRegistry = (r: Record<string, string>) => {
+    mkdirSync(join(registryPath, '..'), { recursive: true });
+    writeFileSync(`${registryPath}.tmp`, JSON.stringify({ companies: r }, null, 1));
+    renameSync(`${registryPath}.tmp`, registryPath);
+  };
+  const folderOf = (file: string) => readRegistry()[file] ?? dataDir;
+
+  const filePath = (file: string) => join(folderOf(file), file);
   const isCompanyFile = (f: string) => companyFileName.safeParse(f).success;
   const stamp = () => (opts.clock ? opts.clock() : new Date()).toISOString().replace(/[:.]/g, '-');
 
-  function uniqueFile(base: string, dir: string): string {
+  /** A file name that is free in the main folder, in the chosen folder and among the companies kept elsewhere (a name identifies one company everywhere). */
+  function uniqueFile(base: string, dir: string, also: string = dataDir): string {
+    const placed = readRegistry();
+    const taken = (n: string) => existsSync(join(dir, n)) || existsSync(join(also, n)) || n in placed;
     let name = `${base}.books`;
-    for (let i = 2; existsSync(join(dir, name)); i++) name = `${base}-${i}.books`;
+    for (let i = 2; taken(name); i++) name = `${base}-${i}.books`;
     return name;
+  }
+
+  /**
+   * Checks a folder chosen for a new company. It must be a real folder on this computer that already exists and can be written to, not a
+   * network or device path, and not one of the program's own folders (backups, checkpoints, keys), where a company file would be mistaken for
+   * something else. In the desktop app only a folder just picked in the system chooser is accepted.
+   */
+  function chosenFolder(input: string | undefined): { folder: string; approved: boolean } {
+    if (input === undefined || input === '') return { folder: dataDir, approved: false };
+    const bad = (message: string, code = 'bad_folder') => new ApiError(422, code, message);
+    if (typeof input !== 'string' || input.length > 1000 || input.includes('\0') || !isAbsolute(input)) throw bad('Choose a folder.', 'validation_failed');
+    if (/^[\\/]{2}/.test(input) || /^[A-Za-z]:[^\\/]/.test(input)) throw bad('Choose a folder stored on this computer, not on the network.');
+    const approved = approvedFolders.has(input);
+    if (opts.requireApprovedPaths && !approved) throw new ApiError(403, 'path_not_chosen', 'Choose the folder with the Choose folder button.');
+    let real: string;
+    try {
+      if (!statSync(input).isDirectory()) throw bad('That is not a folder.');
+      real = realpathSync(input);
+      accessSync(real, constants.W_OK);
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      throw bad('That folder does not exist or cannot be written to. Choose another one.');
+    }
+    const home = (() => { try { return realpathSync(dataDir); } catch { return resolve(dataDir); } })();
+    if (real === home) return { folder: dataDir, approved };
+    for (const own of ['backups', 'checkpoints', 'private']) {
+      const rel = relative(join(home, own), real);
+      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) throw bad(`Choose another folder: ${own} is used by the program itself.`);
+    }
+    return { folder: real, approved };
   }
 
   function info() {
@@ -60,18 +117,24 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const settings = cur.service.getSettings();
     return {
       open: true as const, file: cur.file, name: settings.name, encrypted: !!cur.key || isEncryptedFile(cur.path),
-      sizeBytes: statSync(cur.path).size, folder: dataDir,
+      sizeBytes: statSync(cur.path).size, folder: cur.folder,
     };
   }
 
   function listFiles() {
-    return readdirSync(dataDir).filter(isCompanyFile).sort().map((file) => {
-      const path = filePath(file);
+    const placed = readRegistry();
+    const home = readdirSync(dataDir).filter(isCompanyFile);
+    const names = [...new Set([...home, ...Object.keys(placed)])].sort();
+    return names.map((file) => {
+      const folder = home.includes(file) ? dataDir : placed[file];
+      const path = join(folder, file);
+      // A company kept on a drive that is not connected right now is still listed, so it is not mistaken for lost.
+      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, name: null as string | null };
       const st = statSync(path);
       const encrypted = isEncryptedFile(path);
       const isCurrent = cur?.file === file;
       return {
-        file, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent,
+        file, folder, missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent,
         name: isCurrent ? cur!.service.getSettings().name : encrypted ? null : peekCompanyName(path),
       };
     });
@@ -81,7 +144,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;
-    cur = { file, path: filePath(file), db, service, key };
+    cur = { file, path: filePath(file), folder: folderOf(file), db, service, key };
     try { previous?.db.close(); } catch { /* ignore */ }
     return info();
   }
@@ -105,7 +168,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const { file, password } = validate(openCompanyInput, input);
     if (cur?.file === file) return info();
     const path = filePath(file);
-    if (!existsSync(path)) throw new ApiError(404, 'not_found', 'That company file does not exist');
+    if (!existsSync(path)) throw new ApiError(404, 'not_found', folderOf(file) === dataDir ? 'That company file does not exist' : `That company file is not at ${folderOf(file)} right now. If it is on a drive, connect the drive and try again.`);
     const encrypted = isEncryptedFile(path);
     if (encrypted && !password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
     if (encrypted) refuseWhileLocked(file, 'file');
@@ -126,17 +189,24 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
 
   function create(input: unknown) {
     const c = validate(newCompanyInput, input);
-    const file = uniqueFile(slug(c.name), dataDir);
-    const path = filePath(file);
+    const { folder, approved } = chosenFolder(c.folder);
+    const file = uniqueFile(slug(c.name), folder);
+    const path = join(folder, file);
     createCheckpointStore(dataDir, file).clear(); // a brand-new file starts with no history
+    // The pointer to a company kept outside the main folder is written first, so the file is never made where nothing knows about it.
+    if (folder !== dataDir) writeRegistry({ ...readRegistry(), [file]: folder });
+    const unregister = () => { if (folder === dataDir) return; const r = readRegistry(); delete r[file]; writeRegistry(r); };
     // With a password the file is encrypted before the first byte is written, never created readable and locked afterwards.
-    const db = openDb(path, c.password ? { key: c.password } : {});
+    let db: Db;
+    try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { unregister(); throw e; }
     try {
       const out = makeCurrent(file, db, c.password || undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
+      if (approved) approvedFolders.delete(c.folder as string);
       return { ...out, encrypted: !!c.password };
     } catch (e) {
       try { db.close(); } catch { /* ignore */ }
-      try { unlinkSync(path); } catch { /* ignore */ }
+      for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* ignore */ } }
+      unregister();
       throw e;
     }
   }
@@ -239,7 +309,15 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const r = validate(deleteCompanyInput, input);
     if (cur?.file === r.file) throw new ApiError(409, 'company_open', 'This company is open. Open another company first, then delete this one.');
     const path = filePath(r.file);
-    if (!existsSync(path)) throw new ApiError(404, 'not_found', 'That company file does not exist');
+    if (!existsSync(path)) {
+      // A company on a drive that is gone can be taken off the list (typing its file name); there is no file to delete.
+      const placed = readRegistry();
+      if (!(r.file in placed)) throw new ApiError(404, 'not_found', 'That company file does not exist');
+      if (r.confirm !== r.file) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${r.file} exactly to confirm` }]);
+      delete placed[r.file]; writeRegistry(placed);
+      createCheckpointStore(dataDir, r.file).clear();
+      return { file: r.file, name: r.file, backup: null };
+    }
     const expected = (!isEncryptedFile(path) ? peekCompanyName(path) : null) ?? r.file;
     if (r.confirm !== expected)
       throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${expected} exactly to confirm` }]);
@@ -252,6 +330,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (statSync(dest).size !== statSync(path).size) { try { unlinkSync(dest); } catch { /* ignore */ } throw new ApiError(500, 'backup_failed', 'The safety copy could not be made, so nothing was deleted.'); }
     }
     for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
+    { const placed = readRegistry(); if (r.file in placed) { delete placed[r.file]; writeRegistry(placed); } }
     createCheckpointStore(dataDir, r.file).clear(); // a new file of the same name must not be judged by the old one's checkpoints
     tries.delete(r.file);
     return { file: r.file, name: expected, backup };
@@ -288,6 +367,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   return {
     get service(): Service | null { return cur?.service ?? null; },
     approveImportPath(path: string) { approvedPaths.add(path); },
+    approveFolder(path: string) { approvedFolders.add(path); },
     dataDir, secrets, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
   };
 }

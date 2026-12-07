@@ -4,7 +4,7 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { createServer, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
@@ -45,10 +45,11 @@ async function startEngine(): Promise<void> {
   const dir = dataDir();
   // AI keys belong to this computer: outside the company files and the documents folder, under the operating system's protection.
   const secrets = createSecretStore(join(app.getPath('userData'), 'private'), { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
-  workspace = createWorkspace({ dataDir: dir, deviceId: `desktop-${app.getPath('home').length}`, requireApprovedPaths: true, secrets });
+  workspace = createWorkspace({ dataDir: dir, deviceId: `desktop-${app.getPath('home').length}`, requireApprovedPaths: true, secrets, registryPath: join(app.getPath('userData'), 'companies.json') });
   // Reopen the company that was open last time. A wrong or missing password is the screens' business; anything else is shown.
   const last = readShell().lastCompany;
-  const candidate = last && existsSync(join(dir, last)) ? last : (readdirSync(dir).filter((f) => f.endsWith('.books')).sort()[0] ?? null);
+  const there = workspace.listFiles().filter((f) => !f.missing).map((f) => f.file);
+  const candidate = last && there.includes(last) ? last : (there[0] ?? null);
   if (candidate) {
     try { workspace.open({ file: candidate }); } catch (e: any) {
       if (e?.code !== 'password_required' && e?.code !== 'wrong_password') startupProblem = `${candidate} could not be opened: ${e?.message ?? e}`;
@@ -142,6 +143,13 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose a company or backup file', properties: ['openFile'], filters: [{ name: 'Company files', extensions: ['books'] }] });
     const picked = r.canceled ? null : r.filePaths[0] ?? null;
     if (picked) workspace?.approveImportPath(picked); // the engine accepts a path to import only if it was chosen here
+    return picked;
+  });
+  ipcMain.handle('books:pick-folder', async (e) => {
+    if (!trusted(e)) return null;
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose where to save the new company', buttonLabel: 'Choose folder', defaultPath: dataDir(), properties: ['openDirectory', 'createDirectory'] });
+    const picked = r.canceled ? null : r.filePaths[0] ?? null;
+    if (picked) workspace?.approveFolder(picked); // the engine accepts a folder for a new company only if it was chosen here
     return picked;
   });
   ipcMain.handle('books:show-folder', (e) => { if (trusted(e)) shell.showItemInFolder(dataDir()); });

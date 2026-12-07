@@ -194,6 +194,8 @@ export const newCompanyInput = z.object({
   fiscalYearStartMonth: z.number().int().min(1).max(12).default(1),
   template: z.enum(['standard', 'empty']).default('standard'),
   password: passwordField.optional(),
+  /** Where to save the new company file; left out means the program's main folder. */
+  folder: z.string().max(1000).optional(),
 });
 export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional() });
 export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });

@@ -60,7 +60,12 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false); // a new password is typed twice: the second time is asked for when Create is pressed
   const [again, setAgain] = useState('');
+  /** Where the file is saved. Starts at the program's main folder; the desktop app picks another with the system chooser, a browser types a path. */
+  const [mainFolder, setMainFolder] = useState('');
+  const [folder, setFolder] = useState<string | null>(null); // null: the main folder
+  const [typing, setTyping] = useState(false);
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  useEffect(() => { void api<{ folder: string }>('GET', '/api/company/default-folder').then((r) => setMainFolder(r.folder)).catch(() => {}); }, []);
   const needsPassword = protect && !!form.password;
   const mismatch = confirming && again !== form.password;
   const weak = protect ? passwordIssue(form.password) : null;
@@ -69,7 +74,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
     if (blocked) return;
     if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
     setBusy(true); setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    try { await api('POST', '/api/company/new', { ...form, folder: folder && folder !== mainFolder ? folder : undefined, password: protect ? form.password || undefined : undefined }); onCreated(); }
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
@@ -92,6 +97,19 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <div><label className="f">Chart of accounts</label>
             <Combobox value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
         </div>
+        <div style={{ marginTop: 12 }}><label className="f">Save in</label>
+          <Field bare error={iss('folder')}>
+            <div className="row" style={{ gap: 8 }}>
+              {window.booksDesktop || !typing
+                ? <div className="muted" style={{ flex: 1, wordBreak: 'break-all' }} title="The company file is saved in this folder">{folder ?? mainFolder ?? '…'}{folder === null && ' (the program’s main folder)'}</div>
+                : <input autoFocus aria-label="Folder to save the company in" placeholder="/full/path/to/a/folder" style={{ flex: 1 }} value={folder ?? ''} onChange={(e) => setFolder(e.target.value)} />}
+              {window.booksDesktop
+                ? <button type="button" className="btn" onClick={async () => { const p = await window.booksDesktop!.pickFolder(); if (p) setFolder(p); }}>Choose folder…</button>
+                : <button type="button" className="btn" onClick={() => { setTyping(true); if (folder === null) setFolder(mainFolder); }}>{typing ? 'Typing a path' : 'Choose folder…'}</button>}
+              {folder !== null && <button type="button" className="btn" onClick={() => { setFolder(null); setTyping(false); }}>Use main folder</button>}
+            </div>
+          </Field>
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>The company file lives in this folder. Backups and the safeguards that detect tampering stay in the program’s own folder.</div></div>
         <label className="row" style={{ marginTop: 12, gap: 8, alignItems: 'center' }}><input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
         <div style={{ marginTop: 10, maxWidth: 'calc(50% - 6px)' }}><label className="f">Password (12 or more characters)</label>
           <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
@@ -141,20 +159,20 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
         <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn cancel" onClick={onCancel}>Cancel</button>}<button className="btn primary" onClick={() => setCreating(true)}>New company</button></div>
         {files.length === 0 ? <p className="muted">No company files yet. Create the first one with New company.</p> : (
           <table style={{ marginTop: 8 }}>
-            <thead><tr><th>Company</th><th>File</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
+            <thead><tr><th>Company</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
             <tbody>
               {files.map((f) => (
                 <tr key={f.file}>
                   <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
-                  <td className="muted">{f.file}</td><td className="muted">{when(f.modified)}</td><td className="num">{size(f.sizeBytes)}</td>
+                  <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
                   <td className="num">
                     {f.current ? <span className="chip posted">open</span> : unlocking === f.file ? (
                       <span className="row" style={{ justifyContent: 'flex-end' }}>
                         <input type="password" autoFocus placeholder="Password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void open(f, pw); }} />
                         <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
                       </span>
-                    ) : <button className="btn" onClick={() => open(f)}>Open</button>}
-                    {canDelete && <button className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
+                    ) : <button className="btn" disabled={f.missing} onClick={() => open(f)}>Open</button>}
+                    {canDelete && <button className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
                   </td>
                 </tr>
               ))}

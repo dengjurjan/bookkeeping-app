@@ -27,7 +27,7 @@ test('the window cannot reach Node, other sites, or anything but the app', () =>
 });
 
 test('the screens can ask the shell only for four things, and the shell checks who is asking', () => {
-  assert.deepEqual([...preload.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]), ['isDesktop', 'pickBackupFile', 'showCompanyFolder', 'info']);
+  assert.deepEqual([...preload.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]), ['isDesktop', 'pickBackupFile', 'pickFolder', 'showCompanyFolder', 'info']);
   assert.doesNotMatch(preload, /exposeInMainWorld\('(?!booksDesktop)/);
   assert.equal((main.match(/trusted\(e\)/g) ?? []).length >= 3, true);
 });
