@@ -6,6 +6,7 @@ import { Toggle } from './Toggle.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout } from './Slideout.tsx';
+import { PasswordInput } from './PasswordInput.tsx';
 
 type Cloud = 'anthropic' | 'openai';
 type Service = { provider: Cloud; label: string; keyUrl: string; termsUrl: string; pricingUrl: string; connected: boolean; keyEnding: string | null; consentAt: string | null; enabled: boolean; sendBankLines: boolean; anonymize: boolean };
@@ -238,7 +239,7 @@ function ConfigureModal({ s, replace = false, onClose, onSaved }: { s: Service; 
           <p style={{ margin: '8px 0 0' }}>By saving you agree to this. <a href={s.termsUrl} target="_blank" rel="noreferrer">{s.label}’s terms</a> apply.</p>
         </div>
         <label style={{ display: 'block' }}>{s.label} key
-          <input type="password" autoComplete="off" spellCheck={false} autoFocus placeholder="Paste the key" disabled={busy !== null} value={key} onChange={(e) => { setKey(e.target.value); setProblem(null); }} style={{ display: 'block', width: '100%', marginTop: 6 }} />
+          <PasswordInput autoComplete="off" spellCheck={false} autoFocus placeholder="Paste the key" disabled={busy !== null} value={key} onChange={(e) => { setKey(e.target.value); setProblem(null); }} style={{ display: 'block', width: '100%', marginTop: 6 }} />
         </label>
         <p className="muted" style={{ margin: '6px 0 0', fontSize: 13 }}>Make a key in your {s.label} account (<a href={s.keyUrl} target="_blank" rel="noreferrer">where?</a>).</p>
         {problem && <div className="banner err" role="alert" style={{ marginTop: 10 }}>{problem}</div>}

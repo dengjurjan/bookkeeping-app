@@ -6,6 +6,7 @@ import { Avatar } from './Avatar.tsx';
 import { Field } from './Field.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { useGet } from './Sales.tsx';
+import { PasswordInput } from './PasswordInput.tsx';
 
 const MAX_BYTES = 128 * 1024;
 const HALF = 'Fill in both the first and the last name, or leave both empty.';
@@ -151,8 +152,8 @@ function MyPassword({ me, onChanged }: { me: PublicUser; onChanged: (u: PublicUs
       <p className="muted" style={{ margin: '4px 0 10px' }}>{me.hasPassword ? 'Changing it signs you out everywhere, so you sign in again with the new one.' : 'You have no password yet. Set one to protect your account.'}</p>
       <Notify kind="err" message={error} />
       <div className="row" style={{ alignItems: 'flex-end' }}>
-        {me.hasPassword && <div><label className="f" htmlFor="my-current-pw">Current password</label><Field bare error={wrong ?? undefined}><input id="my-current-pw" placeholder="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => { setCurrent(e.target.value); setWrong(null); }} /></Field></div>}
-        <div><label className="f" htmlFor="my-new-pw">{me.hasPassword ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={issue ?? undefined}><input id="my-new-pw" placeholder="12 or more characters" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
+        {me.hasPassword && <div><label className="f" htmlFor="my-current-pw">Current password</label><Field bare error={wrong ?? undefined}><PasswordInput id="my-current-pw" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => { setCurrent(e.target.value); setWrong(null); }} /></Field></div>}
+        <div><label className="f" htmlFor="my-new-pw">{me.hasPassword ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={issue ?? undefined}><PasswordInput id="my-new-pw" placeholder="12 or more characters" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
         <button className="btn primary" disabled={!!passwordIssue(next) || (me.hasPassword && !current)} onClick={() => setVerifying(true)}>{me.hasPassword ? 'Change password' : 'Set password'}</button>
       </div>
       {verifying && <VerifyPasswordModal title={me.hasPassword ? 'Change password' : 'Set password'} action={me.hasPassword ? 'Verify and change password' : 'Verify and set password'} password={next} onClose={() => setVerifying(false)} onConfirm={() => void save()} />}

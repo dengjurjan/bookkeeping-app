@@ -16,6 +16,7 @@ import { toast } from './Toast.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { useCan } from './Auth.tsx';
 import { Err, fail, issueAt, todayIso, useGet, type Fmt, type Go } from './Sales.tsx';
+import { PasswordInput } from './PasswordInput.tsx';
 
 const kb = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -354,7 +355,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
         <p className="muted" style={{ margin: '4px 0 10px' }}>One ZIP with every record as CSV, the complete audit trail, every attached file as it was stored, a README and a manifest that fingerprints each file. Readable without this program. Owners only.</p>
         <div className="row" style={{ alignItems: 'flex-end' }}>
           <div style={{ minWidth: 260 }}><label className="f">Password (optional)</label>
-            <Field bare error={exportWeak ?? undefined}><input type="password" autoComplete="new-password" placeholder="Leave empty for an unprotected ZIP" value={exportPw} onChange={(e) => setExportPw(e.target.value)} /></Field></div>
+            <Field bare error={exportWeak ?? undefined}><PasswordInput autoComplete="new-password" placeholder="Leave empty for an unprotected ZIP" value={exportPw} onChange={(e) => setExportPw(e.target.value)} /></Field></div>
           <button className="btn primary" disabled={!can('files.manage') || !!exportWeak} title={can('files.manage') ? '' : 'Only an owner can do this'} onClick={() => (exportPw ? downloadFilePost('/api/export/full', { password: exportPw }, 'books-export.zip.obx') : downloadFile('/api/export/full', 'books-export.zip')).then(() => setExportPw('')).catch((e) => fail(e, setError))}>{exportPw ? 'Download protected export' : 'Download the full export'}</button>
         </div>
         <p className="muted" style={{ margin: '8px 0 0' }}>{exportPw ? 'The file is sealed with this password and can only be opened with it. Keep the password safe: it cannot be recovered.' : 'Without a password the ZIP holds all your records in plain text. Keep it somewhere safe.'}</p>

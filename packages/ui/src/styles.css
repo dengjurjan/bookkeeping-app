@@ -468,3 +468,12 @@ td.inline-ledger table { font-size: 13px; }
 .who-text { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
 .who-user { font-size: 12px; }
 .who-text > span:first-child { white-space: nowrap; }
+
+/* a password box with an eye at its right end (PasswordInput) */
+.pwbox { position: relative; max-width: 100%; vertical-align: top; }
+.fieldbox .pwbox input.pw, .pwbox input.pw { padding-right: 34px; }
+.pweye { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted, var(--ink)); opacity: .75; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pweye:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.pweye.on { opacity: 1; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.pweye:disabled { opacity: .35; cursor: not-allowed; }
+.fieldbox.invalid:has(.pwbox) .fieldflag { right: 36px; }

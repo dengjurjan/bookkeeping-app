@@ -5,6 +5,7 @@ import { Field } from './Field.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { passwordIssue } from '@shared';
+import { PasswordInput } from './PasswordInput.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
@@ -85,7 +86,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <p className="muted" style={{ marginTop: 0 }}>Type the password once more to make sure it was entered correctly. If you forget it, nobody can recover the data in this file.</p>
           <label className="f">Password again</label>
           <Field bare error={again && mismatch ? 'The two passwords do not match.' : undefined}>
-            <input autoFocus placeholder="Type the password again" type="password" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
+            <PasswordInput autoFocus placeholder="Type the password again" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
           </Field>
         </>) : (<>
         <p className="muted" style={{ marginTop: 0 }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
@@ -116,7 +117,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 18px', alignItems: 'start' }}>
           <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', paddingTop: 22 }}><input type="checkbox" style={{ marginTop: 3, flex: 'none' }} checked={protect} onChange={(e) => setProtect(e.target.checked)} /> <span>Protect this company file with a password (recommended)</span></label>
           <div><label className="f">Password (12 or more characters)</label>
-            <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><input placeholder="12 or more characters" type="password" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+            <Field bare error={iss('password') ?? (protect && form.password ? weak ?? undefined : undefined)}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" disabled={!protect} style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
         </div>
         <div className="swapnote" style={{ marginTop: 10 }}>
           <div className="banner warn" hidden={!protect} aria-hidden={!protect}>A phrase of several unrelated words is easiest to remember and hardest to guess. If you forget it, nobody can recover the data in this file, including us.</div>
@@ -173,7 +174,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
                   <td className="num">
                     {f.current ? <span className="chip posted">open</span> : unlocking === f.file ? (
                       <span className="row" style={{ justifyContent: 'flex-end' }}>
-                        <input type="password" autoFocus placeholder="Password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void open(f, pw); }} />
+                        <PasswordInput autoFocus placeholder="Password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void open(f, pw); }} />
                         <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
                       </span>
                     ) : <button className="btn" disabled={f.missing} onClick={() => open(f)}>Open</button>}
@@ -282,7 +283,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
                 <tr><td colSpan={4}>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
                     <div><label className="f">Name for the restored company</label><input placeholder="Name for the restored company" style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
-                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><input placeholder="Password" type="password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
+                    {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><PasswordInput placeholder="Password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
                     <button className="btn primary" onClick={async () => {
                       setError(null);
                       try {
@@ -309,8 +310,8 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
         {!live.encrypted && <div className="banner err">This company file is not encrypted. Anyone who can open this computer's folders can read it, and every backup of it, without a password. Encrypt it below.</div>}
         <div className="banner warn">If you forget the password, the data cannot be recovered by anyone. Keep the password somewhere safe. Backups you made earlier are not changed: only new backups follow the file's current setting.</div>
         <div className="row" style={{ alignItems: 'flex-end' }}>
-          {live.encrypted && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="off" value={enc.current} onChange={(e) => setEnc({ ...enc, current: e.target.value })} /></div>}
-          <div><label className="f">{live.encrypted ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={enc.next ? passwordIssue(enc.next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={enc.next} onChange={(e) => setEnc({ ...enc, next: e.target.value })} /></Field></div>
+          {live.encrypted && <div><label className="f">Current password</label><PasswordInput placeholder="Current password" autoComplete="off" value={enc.current} onChange={(e) => setEnc({ ...enc, current: e.target.value })} /></div>}
+          <div><label className="f">{live.encrypted ? 'New password' : 'Password'} (12 or more characters)</label><Field bare error={enc.next ? passwordIssue(enc.next) ?? undefined : undefined}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" value={enc.next} onChange={(e) => setEnc({ ...enc, next: e.target.value })} /></Field></div>
           <button className="btn primary" disabled={!!passwordIssue(enc.next)} onClick={() => setVerifying(true)}>{live.encrypted ? 'Change password' : 'Encrypt this file'}</button>
           {live.encrypted && <button className="btn danger" onClick={() => setRemoving(true)}>Remove encryption</button>}
         </div>
@@ -336,7 +337,7 @@ export function VerifyPasswordModal({ title, action, password, onClose, onConfir
         <p className="muted" style={{ marginTop: 0 }}>Type the password once more to make sure it was entered correctly. If you forget it, nobody can recover the data in this file.</p>
         <label className="f">Password again</label>
         <Field bare error={again && mismatch ? 'The two passwords do not match.' : undefined}>
-          <input autoFocus placeholder="Type the password again" type="password" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
+          <PasswordInput autoFocus placeholder="Type the password again" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
         </Field>
         <ModalActions>
           <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
@@ -364,7 +365,7 @@ function RemoveEncryptionModal({ onClose, onRemoved }: { onClose: () => void; on
       <form id="remove-encryption-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
         <p className="muted" style={{ marginTop: 0 }}>After this, anyone who can open this computer's folders can read the file, and every new backup of it, without a password. Type the current password to confirm.</p>
         <label className="f">Current password</label>
-        <Field bare error={error ?? undefined}><input autoFocus placeholder="Current password" type="password" autoComplete="off" style={{ width: '100%' }} value={current} onChange={(e) => { setCurrent(e.target.value); setError(null); }} /></Field>
+        <Field bare error={error ?? undefined}><PasswordInput autoFocus placeholder="Current password" autoComplete="off" style={{ width: '100%' }} value={current} onChange={(e) => { setCurrent(e.target.value); setError(null); }} /></Field>
         <ModalActions>
           <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
           <span className="spacer" />

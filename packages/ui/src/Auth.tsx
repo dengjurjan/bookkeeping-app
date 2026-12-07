@@ -11,6 +11,7 @@ import { passwordIssue } from '@shared';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { VerifyPasswordModal } from './Company.tsx';
+import { PasswordInput } from './PasswordInput.tsx';
 
 /** What the signed-in user may do. The engine enforces it; the UI only hides what would be refused. */
 export const CanContext = createContext<(permission: string) => boolean>(() => true);
@@ -53,7 +54,7 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { c
         <label className="f" htmlFor="u">Username</label>
         <input placeholder="Username" id="u" autoFocus autoComplete="username" style={{ width: '100%', marginBottom: 12 }} value={username} onChange={(e) => setUsername(e.target.value)} />
         <label className="f" htmlFor="p">Password</label>
-        <input placeholder="Password" id="p" type="password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <PasswordInput placeholder="Password" id="p" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
         <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
       </form>
       {autoUserName && <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onContinueAuto}>Continue as {autoUserName} (automatic sign-in)</button>}
@@ -169,7 +170,7 @@ function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (nam
           <div><label className="f">Username</label><Field bare error={iss('username')}><input placeholder="Username" style={{ width: '100%' }} value={form.username} autoComplete="off" onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field></div>
           <div><label className="f">Role</label><Combobox value={form.role} onChange={(v) => setForm({ ...form, role: v })}><option>owner</option><option>bookkeeper</option><option>viewer</option></Combobox></div>
         </div>
-        <div style={{ marginTop: 10 }}><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? weak ?? undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
+        <div style={{ marginTop: 10 }}><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? weak ?? undefined}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
         <ModalActions>
           <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
@@ -225,8 +226,8 @@ function UserPassword({ user: u, mine, run }: { user: PublicUser; mine: boolean;
     <div>
       <p className="muted" style={{ marginTop: 0 }}>{u.hasPassword ? `Changing it signs ${mine ? 'you' : u.name} out everywhere.` : `${mine ? 'You have' : `${u.name} has`} no password yet.`} At least 12 characters, not containing the username.</p>
       <div className="row" style={{ alignItems: 'flex-end' }}>
-        {needsCurrent && <div><label className="f">Current password</label><input placeholder="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></div>}
-        <div><label className="f">{u.hasPassword ? 'New password' : 'Password'}</label><Field bare error={next ? passwordIssue(next) ?? undefined : undefined}><input placeholder="12 or more characters" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
+        {needsCurrent && <div><label className="f">Current password</label><PasswordInput placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></div>}
+        <div><label className="f">{u.hasPassword ? 'New password' : 'Password'}</label><Field bare error={next ? passwordIssue(next) ?? undefined : undefined}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field></div>
         <button className="btn primary" disabled={!!passwordIssue(next) || (needsCurrent && !current)} onClick={() => setVerifying(true)}>{u.hasPassword ? 'Change password' : 'Set password'}</button>
       </div>
       {verifying && <VerifyPasswordModal title={u.hasPassword ? 'Change password' : 'Set password'} action={u.hasPassword ? 'Verify and change password' : 'Verify and set password'} password={next} onClose={() => setVerifying(false)} onConfirm={() => void save()} />}
