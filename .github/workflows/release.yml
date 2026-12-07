@@ -44,7 +44,7 @@ jobs:
             echo "Start this by hand on the prod branch, not $GITHUB_REF_NAME."; exit 1
           fi
 
-  # The same checks as every push. A release is never built from code that fails them.
+  # The same checks as the Test workflow. A release is never built from code that fails them.
   check:
     needs: from-prod
     runs-on: ubuntu-latest

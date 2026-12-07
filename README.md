@@ -134,6 +134,6 @@ Three layers stop keys, passwords, tokens and credential files from being commit
 
 1. **Ignore rules** in `.gitignore` for `.env*`, certificates, keys and company files.
 2. **A commit hook** that runs `scripts/check-secrets.ts` on what is staged. Turn it on once per clone: `git config core.hooksPath .githooks`
-3. **CI** runs the same check on every file on every push (`.github/workflows/test.yml`).
+3. **CI** runs the same check on every file whenever the *Test* workflow is started by hand (`.github/workflows/test.yml`), and before every release.
 
 Secrets are read from the environment (for example signing certificates through `CSC_LINK`), never written into files. A deliberate fake, such as an example value in documentation, carries the marker `secret-scan:allow` on its line. Test folders may hold fake passwords but are still checked for real key shapes.

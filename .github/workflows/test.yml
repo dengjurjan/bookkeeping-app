@@ -1,9 +1,9 @@
-# Runs on every push and pull request: type check, then the full test suite. Nothing is deployed from here.
+# Type check, then the full test suite. Nothing is deployed from here.
+# Started by hand only (Actions tab > Test > Run workflow, choosing the branch): it does not start on a push or a pull request.
 name: Test
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
