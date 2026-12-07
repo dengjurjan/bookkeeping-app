@@ -96,7 +96,7 @@ test('V13: a release must be signed and updates must come over https', () => {
 });
 
 test('V03: company files and their leftovers can never be committed or packaged', () => {
-  const ignore = read('../../../.gitignore').split('\n');
+  const ignore = read('../../../.gitignore').split(/\r?\n/); // a Windows checkout may end lines with CR as well
   for (const p of ['*.books', '*.books-*', '*.books.*', 'data/', '*.pem', '*.p12', '.env']) assert.ok(ignore.includes(p), `.gitignore must keep ${p}`);
   const script = read('../../../scripts/package-source.mjs');
   assert.match(script, /git\('archive'/, 'the source package is built from what git tracks');
@@ -112,9 +112,9 @@ import { inspectCompanyFile } from '../src/db.ts';
 const codeOf = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e: any) { return e.code ?? e.message; } };
 function company(t: { after: (f: () => void) => void }, password?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'books-v06-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ws = createWorkspace({ dataDir: join(dir, 'w') });
-  t.after(() => ws.close());
+  // Close the company first, then remove the folder: Windows will not delete a file that is still open.
+  t.after(() => { try { ws.close(); } catch { /* already closed */ } rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
   ws.create({ name: 'Proof Co', ...(password ? { password } : {}) });
   return { dir, ws };
 }
@@ -194,9 +194,9 @@ test('V01: the standalone engine makes a fresh secret each start, in a file only
     const a = engineSecret(file, {});
     assert.match(a, /^[0-9a-f]{64}$/);
     assert.equal(readFile2(file, 'utf8').trim(), a);
-    assert.equal(statSync(file).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600); // Windows has no owner/group/other bits
     assert.notEqual(engineSecret(file, {}), a, 'a new one every start');
-    assert.equal(statSync(file).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600); // Windows has no owner/group/other bits
     assert.equal(engineSecret(file, { BOOKS_SECRET: 'x'.repeat(40) }), 'x'.repeat(40), 'one supplied by the environment wins');
     assert.throws(() => engineSecret(file, { BOOKS_SECRET: 'short' }), /at least 32/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -208,7 +208,7 @@ test('V01: the standalone engine requires the secret, and the development proxy 
   assert.match(server, /createApp\(workspace, \{ devLog: process\.env\.BOOKS_DEV_LOG === '1', secret \}\)/);
   const vite = readFileSync(join(here, '../../ui/vite.config.ts'), 'utf8');
   assert.match(vite, /setHeader\('x-books-secret'/);
-  assert.ok(readFileSync(join(here, '../../../.gitignore'), 'utf8').split('\n').includes('.engine-secret*'), 'the secret files are never committed');
+  assert.ok(readFileSync(join(here, '../../../.gitignore'), 'utf8').split(/\r?\n/).includes('.engine-secret*'), 'the secret files are never committed');
 });
 
 test('V01: with the secret set, a request without it is refused even though automatic sign-in is on', async (t) => {
