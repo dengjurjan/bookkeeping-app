@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { createApp, limitRequests } from '../../engine/src/server.ts';
 import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
+import { defaultDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,16 +20,10 @@ const IS_DEV = !app.isPackaged && process.env.BOOKS_DESKTOP_DEV === '1';
 
 app.setName(PRODUCT);
 
-/**
- * The folder company files live in unless a company is saved elsewhere: ~/<product>/Data in the user's home folder, visible to the user
- * (and to their own backups), not hidden in app data. A computer that already has company files in the earlier place (Documents/<product>)
- * and none in the new one keeps using the earlier place, so nothing seems to disappear after an update.
- */
+/** The folder company files live in unless a company is saved elsewhere: ~/<product>/Data (see defaultDataDir). */
 function dataDir(): string {
-  const home = join(app.getPath('home'), PRODUCT, 'Data');
-  const earlier = join(app.getPath('documents'), PRODUCT);
   const has = (d: string) => { try { return readdirSync(d).some((f) => f.endsWith('.books')); } catch { return false; } };
-  const dir = process.env.BOOKS_DATA_DIR || (!has(home) && has(earlier) ? earlier : home);
+  const dir = process.env.BOOKS_DATA_DIR || defaultDataDir({ home: app.getPath('home'), documents: app.getPath('documents'), product: PRODUCT, hasCompanyFiles: has });
   mkdirSync(dir, { recursive: true });
   return dir;
 }
