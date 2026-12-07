@@ -11,6 +11,7 @@ import { sameOrigin } from '../src/origin.ts';
 import { createApp, limitRequests } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { checkBuild } from '../../desktop/release-guard.mjs';
+import { removeDir } from './remove-dir.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (p: string) => readFileSync(join(here, p), 'utf8');
@@ -43,7 +44,7 @@ test('V14: a request from the same host but another scheme or port is refused', 
   ws.create({ name: 'Hard Co' });
   const server = limitRequests(createServer(createApp(ws)));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const get = (origin?: string) => fetch(`http://127.0.0.1:${port}/api/session`, { headers: origin ? { origin } : {} }).then((r) => r.status);
   assert.equal(await get(), 200);
@@ -114,7 +115,7 @@ function company(t: { after: (f: () => void) => void }, password?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'books-v06-'));
   const ws = createWorkspace({ dataDir: join(dir, 'w') });
   // Close the company first, then remove the folder: Windows will not delete a file that is still open.
-  t.after(() => { try { ws.close(); } catch { /* already closed */ } rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+  t.after(() => { try { ws.close(); } catch { /* already closed */ } removeDir(dir); });
   ws.create({ name: 'Proof Co', ...(password ? { password } : {}) });
   return { dir, ws };
 }
@@ -199,7 +200,7 @@ test('V01: the standalone engine makes a fresh secret each start, in a file only
     if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600); // Windows has no owner/group/other bits
     assert.equal(engineSecret(file, { BOOKS_SECRET: 'x'.repeat(40) }), 'x'.repeat(40), 'one supplied by the environment wins');
     assert.throws(() => engineSecret(file, { BOOKS_SECRET: 'short' }), /at least 32/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeDir(dir); }
 });
 
 test('V01: the standalone engine requires the secret, and the development proxy supplies it', () => {
@@ -217,7 +218,7 @@ test('V01: with the secret set, a request without it is refused even though auto
   ws.create({ name: 'Secret Co' });
   const server = limitRequests(createServer(createApp(ws, { secret: 'a'.repeat(64) })));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const status = (path: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, { headers }).then((r) => r.status);
   for (const p of ['/api/session', '/api/accounts', '/api/company', '/api/company/files']) {

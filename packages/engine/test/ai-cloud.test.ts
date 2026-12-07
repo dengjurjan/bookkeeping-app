@@ -14,6 +14,7 @@ import { createSecretStore, type Protect } from '../src/secrets.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 /** The stand-in helper is a shell script, which Windows cannot run. */
 const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 
@@ -22,7 +23,7 @@ const KEY_O = 'sk-test-openai-1234567890abcdefgh9QRS'; // secret-scan:allow (a m
 const root = mkdtempSync(join(tmpdir(), 'ai-cloud-'));
 let counter = 0;
 const tmp = () => join(root, `d${++counter}`);
-test.after(() => { delete process.env.BOOKS_ANTHROPIC_URL; delete process.env.BOOKS_OPENAI_URL; delete process.env.BOOKS_SUGGEST_BIN; rmSync(root, { recursive: true, force: true }); });
+test.after(() => { delete process.env.BOOKS_ANTHROPIC_URL; delete process.env.BOOKS_OPENAI_URL; delete process.env.BOOKS_SUGGEST_BIN; removeDir(root); });
 
 type Seen = { method: string; url: string; headers: IncomingMessage['headers']; body: string };
 type Reply = { status?: number; json?: unknown; raw?: string | Buffer };

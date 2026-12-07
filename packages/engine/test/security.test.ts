@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, contentDisposition } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
+import { removeDir } from './remove-dir.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER_SRC = readFileSync(join(here, '../src/server.ts'), 'utf8');
@@ -37,7 +38,7 @@ async function start(t: { after: (f: () => void) => void }) {
   ws.create({ name: 'Security Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, o: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -308,7 +309,7 @@ test('the page server stays inside its folder whatever the address says', async 
   const ws = createWorkspace({ dataDir: data });
   const server = createServer(createApp(ws, { uiDir: join(dir, 'ui') }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); removeDir(data); });
   const port = (server.address() as AddressInfo).port;
   const leaks: string[] = [];
   for (const p of ['/../secret.txt', '/%2e%2e/secret.txt', '/..%2fsecret.txt', '/%2e%2e%2fsecret.txt', '/....//secret.txt', '/ui/../secret.txt', '/%252e%252e/secret.txt', '/..\\secret.txt', '/%5c..%5csecret.txt', '/index.html%00.txt', '//etc/passwd']) {

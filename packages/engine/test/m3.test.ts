@@ -12,13 +12,14 @@ import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PW = 'correct horse battery';
 const PW2 = 'another long passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const tmp = (t: { after: (f: () => void) => void }) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   return dir;
 };
 function service(clock?: () => Date) {

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fuzz } from './fuzz-lib.ts';
+import { removeDir } from './remove-dir.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -23,7 +24,7 @@ for (const places of [0, 2, 3, 6]) {
 
 test('the sample company builds, passes its own health check, comes out the same every time, and is never overwritten', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-seed-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const run = () => spawnSync(process.execPath, [join(root, 'scripts/seed-sample.ts'), '--dir', dir], { encoding: 'utf8' });
   const first = run();
   assert.equal(first.status, 0, first.stderr + first.stdout);

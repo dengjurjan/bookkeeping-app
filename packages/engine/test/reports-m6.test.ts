@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -319,7 +320,7 @@ test('the health check notices a missing safeguard and a class that no longer fi
 
 test('an existing company upgrades to migration 9 with its accounts classified', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-up9-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const path = join(dir, 'v8.books');
   const old = new Database(path);
   for (let i = 0; i < 8; i++) old.exec(MIGRATIONS[i]);
@@ -346,7 +347,7 @@ test('HTTP: the new reports and the class change are served, and a viewer cannot
   ws.create({ name: 'Http Reports Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });

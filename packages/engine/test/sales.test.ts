@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { MIGRATIONS, openDb, type Db } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -663,7 +664,7 @@ test('the health check notices receivables that no longer agree with the custome
 
 test('an existing company with manual entries upgrades cleanly and starts using sales', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-up-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const path = join(dir, 'old.books');
   // a genuine version-6 file with data: build it with the real migrations, then add a posted manual entry
   const old = new Database(path);

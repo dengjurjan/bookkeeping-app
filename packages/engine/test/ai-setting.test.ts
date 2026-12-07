@@ -10,6 +10,7 @@ import { openDb, MIGRATIONS } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { secureOwner } from './support.ts';
 import Database from 'better-sqlite3-multiple-ciphers';
+import { removeDir } from './remove-dir.ts';
 /** The stand-in helper is a shell script, which Windows cannot run. */
 const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 
@@ -202,4 +203,4 @@ test('statement detection: off, the model is never started; the file’s own wor
   clean();
 });
 
-test.after(() => { clean(); rmSync(dir, { recursive: true, force: true }); });
+test.after(() => { clean(); removeDir(dir); });

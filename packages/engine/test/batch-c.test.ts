@@ -5,6 +5,7 @@ import { sealExport, openSealedExport } from '../src/seal.ts';
 import { inSlot, runHelper, slotsInUse } from '../src/helpers.ts';
 import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
+import { removeDir } from './remove-dir.ts';
 const openMemoryService = () => createService(openDb(':memory:'), { today: () => '2026-06-30' });
 
 const env = { PATH: process.env.PATH ?? '' };
@@ -69,7 +70,7 @@ import { secureOwner } from './support.ts';
 
 function anchored(t: { after: (f: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'books-anchor-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const store = createCheckpointStore(dir, 'co.books');
   const db = openDb(':memory:');
   const svc = createService(db, { checkpoints: store, today: () => '2026-06-30' });

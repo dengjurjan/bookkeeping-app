@@ -11,10 +11,11 @@ import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
+import { removeDir } from './remove-dir.ts';
 
 const NAME = 'Zebra Mango Ledger Co';
 const PW = 'the file passphrase 123';
-const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), 'books-enc-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), 'books-enc-')); t.after(() => removeDir(d)); return d; };
 /** Every byte of every file in the folder (company files, write-ahead files, backups), so nothing readable can hide in a side file. */
 function everything(dir: string): { file: string; bytes: Buffer }[] {
   const out: { file: string; bytes: Buffer }[] = [];

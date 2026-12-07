@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const world = (requireApprovedPaths = false) => {
@@ -13,7 +14,7 @@ const world = (requireApprovedPaths = false) => {
   mkdirSync(home); mkdirSync(away);
   const registryPath = join(root, 'ui', 'companies.json');
   const make = () => createWorkspace({ dataDir: home, registryPath, requireApprovedPaths });
-  return { root, home, away, registryPath, make, done: (...w: ReturnType<typeof make>[]) => { w.forEach((x) => x.close()); rmSync(root, { recursive: true, force: true }); } };
+  return { root, home, away, registryPath, make, done: (...w: ReturnType<typeof make>[]) => { w.forEach((x) => x.close()); removeDir(root); } };
 };
 
 test('a new company is saved in the chosen folder, listed with it, and found again after a restart', () => {
@@ -73,7 +74,7 @@ test('a company on a drive that is not there is listed as unreachable, cannot be
   const ws = make();
   const r = ws.create({ name: 'Drive Co', folder: away }) as { file: string; folder: string };
   ws.create({ name: 'Other' }); // another company is open now
-  rmSync(away, { recursive: true, force: true });
+  removeDir(away);
   const f = ws.listFiles().find((x) => x.file === r.file)!;
   assert.equal(f.missing, true);
   assert.equal(code(() => ws.open({ file: r.file })), 'not_found');

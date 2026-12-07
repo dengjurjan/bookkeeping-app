@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { renderInvoicePdf } from '../src/pdf.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase';
 
@@ -17,7 +18,7 @@ async function start(t: { after: (f: () => void) => void }) {
   ws.create({ name: 'Http Sales Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {

@@ -10,6 +10,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { EXPECTED_TRIGGERS, MIGRATIONS, changeKey, openDb, type Db } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const n = (db: Db, sql: string, ...p: any[]) => Number((db.prepare(sql).get(...p) as any).n);
@@ -33,7 +34,7 @@ const refused = (db: Db, label: string, pattern: RegExp, sql: string, ...p: any[
 
 test('every connection turns on recursive triggers, so INSERT OR REPLACE cannot dodge a delete safeguard', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-sg-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const pragma = (db: Db) => Number((db.prepare('PRAGMA recursive_triggers').get() as any).recursive_triggers);
   assert.equal(pragma(openDb(':memory:')), 1);
   const f = openDb(join(dir, 'a.books')); assert.equal(pragma(f), 1); changeKey(f, 'a long enough passphrase'); f.close();
@@ -300,7 +301,7 @@ test('the facts the screen relies on (balance, closed year, drafts) match what t
 
 test('a file upgraded from ANY older version ends up identical to a brand new one (never edit an applied migration)', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-mig-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const shape = (db: Db) => (db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all() as any[])
     .map((r) => `${r.type} ${r.name}: ${String(r.sql).replace(/\s+/g, ' ')}`);
   const fresh = shape(openDb(':memory:'));

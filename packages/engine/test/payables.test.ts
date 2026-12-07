@@ -11,6 +11,7 @@ import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -419,7 +420,7 @@ test('lowering the decimal places is refused while an open payable is finer than
 
 test('a company that already uses sales upgrades cleanly and starts using purchases', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-up8-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const path = join(dir, 'v7.books');
   const old = new Database(path);
   for (let i = 0; i < 7; i++) old.exec(MIGRATIONS[i]);
@@ -449,7 +450,7 @@ async function start(t: { after: (f: () => void) => void }) {
   ws.create({ name: 'Http Purchases Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {

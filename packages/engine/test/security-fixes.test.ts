@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase';
 
@@ -17,7 +18,7 @@ async function start(t: { after: (f: () => void) => void }, o: { secret?: string
   if (o.create !== false) ws.create({ name: 'Fix Co' });
   const server = createServer(createApp(ws, { devLog: o.devLog ?? true, secret: o.secret }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, x: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -96,7 +97,7 @@ test('S2: wrong passwords for an encrypted company file lock that file for a whi
   let nowMs = Date.parse('2026-06-01T10:00:00Z');
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
   const ws = createWorkspace({ dataDir: dir, clock: () => new Date(nowMs) });
-  t.after(() => { ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { ws.close(); removeDir(dir); });
   ws.create({ name: 'Locked Co', password: 'the right file password' });
   ws.create({ name: 'Other Co' });
   const code = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e: any) { return e.code; } };
@@ -143,7 +144,7 @@ test('S8: a backup can be imported only from a path the file chooser just return
   const { call, ws, dir, withPeople } = await start(t, { wsOpts: { requireApprovedPaths: true } });
   const { ownerToken } = await withPeople();
   const other = mkdtempSync(join(tmpdir(), 'books-fix-src-'));
-  t.after(() => rmSync(other, { recursive: true, force: true }));
+  t.after(() => removeDir(other));
   const real = ws.backupNow(); // a healthy .books file to import
   const path = join(dir, 'backups', real.file);
   const imp = (p: string) => call('POST', '/api/company/backups/import', { token: ownerToken, body: { path: p } });
@@ -252,7 +253,7 @@ test('S6: passwords must be long and not trivial, for people and for company fil
   try {
     assert.equal(code(() => ws.create({ name: 'Weak Co', password: 'password1234' })), 'validation_failed');
     assert.equal(code(() => ws.create({ name: 'Weak Co', password: 'a long enough passphrase' })), 'ok');
-  } finally { ws.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { ws.close(); removeDir(dir); }
 });
 
 // ---------------------------------------------------------------- S10
@@ -294,7 +295,7 @@ test('S10: the audit trail is a chain; changing, removing or slipping in a recor
 
 test('S10: a company file from before the chain keeps its old records, starts the chain at the first new one, and stays healthy', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const path = join(dir, 'old.books');
   const raw = new Database(path);
   for (let i = 0; i < 11; i++) raw.exec(MIGRATIONS[i]);
@@ -376,13 +377,13 @@ test('S15: a raw database message never reaches the screen, but the books\' own 
 
 test('S16: the built screens may not run or load inline style blocks, only style attributes', async (t) => {
   const ui = mkdtempSync(join(tmpdir(), 'books-ui-'));
-  t.after(() => rmSync(ui, { recursive: true, force: true }));
+  t.after(() => removeDir(ui));
   writeFileSync(join(ui, 'index.html'), '<!doctype html><title>x</title>');
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
   const ws = createWorkspace({ dataDir: dir });
   const server = createServer(createApp(ws, { uiDir: ui }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
   const csp = res.headers.get('content-security-policy') ?? '';
   assert.match(csp, /style-src 'self'; style-src-attr 'unsafe-inline'/);

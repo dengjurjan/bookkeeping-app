@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const world = () => {
@@ -15,7 +16,7 @@ const world = () => {
   const ws = createWorkspace({ dataDir: dir });
   const a = ws.create({ name: 'Keep Me Co' });
   const b = ws.create({ name: 'Delete Me Co' }); // b is open now
-  return { dir, ws, a: a.file as string, b: b.file as string, done: () => { ws.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { dir, ws, a: a.file as string, b: b.file as string, done: () => { ws.close(); removeDir(dir); } };
 };
 
 test('the open company cannot be deleted; a wrong name is refused; nothing is touched either way', () => {

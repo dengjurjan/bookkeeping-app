@@ -14,6 +14,7 @@ import { createService, type Service } from '../src/service.ts';
 import { detectDelimiter, orderAndCheck, parseDate, parseMoney, readTable, type ReadLine } from '../src/bank-read.ts';
 import { parseAmount, type BankMapping } from '../../shared/src/index.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
@@ -521,7 +522,7 @@ test('the routes: preview, import, list, decide, original file, remove; errors c
   ws.create({ name: 'Http Bank Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const raw = (method: string, path: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });

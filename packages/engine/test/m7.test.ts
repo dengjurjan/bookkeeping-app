@@ -15,6 +15,7 @@ import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { parseCsv, toCsv } from '../src/dataio.ts';
 import { secureOwner } from './support.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -486,7 +487,7 @@ test('full export: refuses to hand over a file that no longer matches what was s
 
 test('an existing company upgrades to migration 10 and can use attachments and recurring at once', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-up10-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   const path = join(dir, 'v9.books');
   const old = new Database(path);
   for (let i = 0; i < 9; i++) old.exec(MIGRATIONS[i]);
@@ -507,7 +508,7 @@ test('HTTP: a large upload gets through, downloads are safe, CSV and the full ex
   ws.create({ name: 'Http M7 Co' });
   const server = createServer(createApp(ws, { devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  t.after(() => { server.close(); ws.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const raw = (method: string, path: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });

@@ -11,9 +11,10 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { FileTooNewError, MIGRATIONS, openDb } from '../src/db.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
+import { removeDir } from './remove-dir.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.constructor?.name ?? e.message; } };
-const tmp = (t: { after: (f: () => void) => void }, prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const tmp = (t: { after: (f: () => void) => void }, prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); t.after(() => removeDir(d)); return d; };
 
 test('a file made by a newer version is refused and left exactly as it was', (t) => {
   const dir = tmp(t, 'books-new-');
