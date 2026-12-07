@@ -340,7 +340,67 @@ WHEN NEW.auto_sign_in_user_id IS NOT NULL AND NEW.auto_sign_in_user_id IS NOT OL
 BEGIN SELECT RAISE(ABORT, 'automatic sign-in is allowed only while there is one user'); END;
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION];
+/** 15: whether the program may use Apple Intelligence (the on-device model) for this company. On by default, which is what every earlier file already did. */
+const AI_MIGRATION = `
+ALTER TABLE company_settings ADD COLUMN apple_intelligence INTEGER NOT NULL DEFAULT 1 CHECK(apple_intelligence IN (0, 1));
+`;
+
+/** 16: which AI the company uses (none, Apple's on-device model, or an outside service) instead of a plain on/off, and who agreed to send text to which outside service. The keys are NOT here: they stay on each computer. */
+const AI_CHOICE_MIGRATION = `
+ALTER TABLE company_settings ADD COLUMN ai_provider TEXT NOT NULL DEFAULT 'apple' CHECK(ai_provider IN ('none', 'apple', 'anthropic', 'openai'));
+ALTER TABLE company_settings ADD COLUMN ai_model TEXT NOT NULL DEFAULT '' CHECK(length(ai_model) <= 100 AND ai_model NOT GLOB '*[^A-Za-z0-9._:-]*');
+UPDATE company_settings SET ai_provider = CASE apple_intelligence WHEN 1 THEN 'apple' ELSE 'none' END;
+ALTER TABLE company_settings DROP COLUMN apple_intelligence;
+CREATE TABLE ai_consents (
+  provider TEXT PRIMARY KEY CHECK(provider IN ('anthropic', 'openai')),
+  at TEXT NOT NULL,
+  by_user TEXT NOT NULL
+);
+-- An outside service can be chosen only after someone agreed to send text to it, and only with a model.
+CREATE TRIGGER ai_outside_needs_consent BEFORE UPDATE OF ai_provider, ai_model ON company_settings
+WHEN NEW.ai_provider IN ('anthropic', 'openai') AND NOT EXISTS (SELECT 1 FROM ai_consents WHERE provider = NEW.ai_provider)
+BEGIN SELECT RAISE(ABORT, 'an outside AI service can be chosen only after someone agreed to send text to it'); END;
+CREATE TRIGGER ai_outside_needs_model BEFORE UPDATE OF ai_provider, ai_model ON company_settings
+WHEN NEW.ai_provider IN ('anthropic', 'openai') AND NEW.ai_model = ''
+BEGIN SELECT RAISE(ABORT, 'an outside AI service needs a model'); END;
+-- The agreement cannot be withdrawn while the service is still the one in use.
+CREATE TRIGGER ai_consent_kept_while_used BEFORE DELETE ON ai_consents
+WHEN OLD.provider = (SELECT ai_provider FROM company_settings WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'the AI service is still in use'); END;
+`;
+
+/** 17: Apple Intelligence (local) and the outside service (remote) are separate settings, not one choice: a switch for the first, and none/Anthropic/OpenAI for the second. Nothing changes for anyone: a company that was using Apple keeps it on, one using an outside service keeps that and has Apple off, one with none has both off. */
+const AI_SPLIT_MIGRATION = `
+DROP TRIGGER ai_outside_needs_consent;
+DROP TRIGGER ai_outside_needs_model;
+DROP TRIGGER ai_consent_kept_while_used;
+ALTER TABLE company_settings ADD COLUMN apple_intelligence INTEGER NOT NULL DEFAULT 1 CHECK(apple_intelligence IN (0, 1));
+ALTER TABLE company_settings ADD COLUMN ai_remote TEXT NOT NULL DEFAULT 'none' CHECK(ai_remote IN ('none', 'anthropic', 'openai'));
+UPDATE company_settings SET apple_intelligence = CASE ai_provider WHEN 'apple' THEN 1 ELSE 0 END,
+  ai_remote = CASE WHEN ai_provider IN ('anthropic', 'openai') THEN ai_provider ELSE 'none' END;
+ALTER TABLE company_settings DROP COLUMN ai_provider;
+-- An outside service can be chosen only after someone agreed to send text to it, and only with a model.
+CREATE TRIGGER ai_outside_needs_consent BEFORE UPDATE OF ai_remote, ai_model ON company_settings
+WHEN NEW.ai_remote <> 'none' AND NOT EXISTS (SELECT 1 FROM ai_consents WHERE provider = NEW.ai_remote)
+BEGIN SELECT RAISE(ABORT, 'an outside AI service can be chosen only after someone agreed to send text to it'); END;
+CREATE TRIGGER ai_outside_needs_model BEFORE UPDATE OF ai_remote, ai_model ON company_settings
+WHEN NEW.ai_remote <> 'none' AND NEW.ai_model = ''
+BEGIN SELECT RAISE(ABORT, 'an outside AI service needs a model'); END;
+-- The agreement cannot be withdrawn while the service is still the one in use.
+CREATE TRIGGER ai_consent_kept_while_used BEFORE DELETE ON ai_consents
+WHEN OLD.provider = (SELECT ai_remote FROM company_settings WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'the AI service is still in use'); END;
+`;
+
+// One AI at a time: Apple Intelligence and an outside service are alternatives, never both. 'None' of them is the kill switch.
+const AI_ONE_MIGRATION = `
+UPDATE company_settings SET apple_intelligence = 0 WHERE ai_remote <> 'none';
+CREATE TRIGGER ai_one_at_a_time BEFORE UPDATE OF apple_intelligence, ai_remote ON company_settings
+WHEN NEW.apple_intelligence = 1 AND NEW.ai_remote <> 'none'
+BEGIN SELECT RAISE(ABORT, 'only one AI can be in use: Apple Intelligence or an outside service'); END;
+`;
+
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.

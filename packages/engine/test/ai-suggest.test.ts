@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { askModel, parseAnswers } from '../src/ai-suggest.ts';
 import { suggest, type AcctRef } from '../src/bank-suggest.ts';
 
+const APPLE = { kind: 'apple' } as const;
 const A = (id: string, c: string, name: string, type: string, extra: Partial<AcctRef> = {}): AcctRef => ({ id, code: c, name, type, archived: false, control: false, ...extra });
 const L = (id: string, description: string, amount: bigint) => ({ id, date: '2026-05-05', description, amount, accountId: 'bank' });
 const accounts = [A('bank', '1000', 'Checking', 'asset'), A('fuel', '6100', 'Fuel', 'expense'), A('sales', '4000', 'Sales', 'revenue'), A('eq', '3000', 'Owner equity', 'equity'), A('ar', '1100', 'Receivable', 'asset', { control: true })];
@@ -50,7 +51,7 @@ test('it is asked only about lines the rules could not place, and never sees an 
   assert.ok(first.unplaced.includes('l3'));
   assert.ok(!first.unplaced.includes('l2'), 'a line a category fits is not sent to the model');
   const f = fake('{"id":"l3","n":2,"why":"fuel"}'); // 1 is the bank account, 2 is Fuel
-  const r = withBin(f.bin, () => askModel(lines.filter((l) => first.unplaced.includes(l.id)), accounts));
+  const r = withBin(f.bin, () => askModel(lines.filter((l) => first.unplaced.includes(l.id)), accounts, APPLE));
   assert.equal(r.status, 'used');
   const sent = readFileSync(f.sent, 'utf8');
   assert.doesNotMatch(sent, /4500|1500|700|2026-05|"amount"|"date"/);
@@ -66,13 +67,13 @@ test('it is asked only about lines the rules could not place, and never sees an 
 
 test('when the model is missing, switched off, or answers nothing usable, the rules’ answer stands', () => {
   const lines = [L('l3', 'XQ77 REF 99812', -700n)];
-  const none = withBin(fake('', false).bin, () => askModel(lines, accounts));
+  const none = withBin(fake('', false).bin, () => askModel(lines, accounts, APPLE));
   assert.equal(none.status, 'unavailable');
-  const junk = withBin(fake('garbage\n{"id":"l3","n":0}').bin, () => askModel(lines, accounts));
+  const junk = withBin(fake('garbage\n{"id":"l3","n":0}').bin, () => askModel(lines, accounts, APPLE));
   assert.equal(junk.picks.size, 0);
   process.env.BOOKS_NO_AI = '1';
-  try { assert.equal(withBin(fake('{"id":"l3","n":1}').bin, () => askModel(lines, accounts)).status, 'off'); } finally { delete process.env.BOOKS_NO_AI; }
-  assert.equal(askModel([], accounts).status, 'nothing_to_ask');
+  try { assert.equal(withBin(fake('{"id":"l3","n":1}').bin, () => askModel(lines, accounts, APPLE)).status, 'off'); } finally { delete process.env.BOOKS_NO_AI; }
+  assert.equal(askModel([], accounts, APPLE).status, 'nothing_to_ask');
   const out = suggest({ accounts, lines, matches: new Map(), history: [], ai: junk.picks });
   assert.equal(out.proposals[0]!.source, 'rules');
   assert.equal(out.proposals[0]!.confidence, 'low');

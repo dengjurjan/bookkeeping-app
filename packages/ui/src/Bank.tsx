@@ -216,7 +216,8 @@ type Proposed = {
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string } | null;
   accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple';
 };
-type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number };
+type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number; provider: 'apple' | 'anthropic' | 'openai' | null; reason: string | null };
+const AI_NAME = { apple: 'Apple’s on-device model', anthropic: 'Anthropic', openai: 'OpenAI' } as const;
 /** Adds an account of the person's own for one line. Nothing is created yet: like the proposed ones, it is made when the drafts are. */
 function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description: string; inbound: boolean }; taken: Set<string>; onAdd: (a: Omit<ProposedAccount, 'key' | 'lines'>) => void; onClose: () => void }) {
   const [type, setType] = useState<ProposedAccount['type']>(line.inbound ? 'revenue' : 'expense');
@@ -321,8 +322,9 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
         </>}
       </div>) : data.proposals.length === 0 ? <p className="muted">No lines are waiting.</p> : <>
         <p className="muted" style={{ marginTop: 0 }}>Proposed from payments already in your books, what you decided before for the same name, transfers between your accounts, and plain words in the description. Change anything you disagree with. This makes <b>draft</b> entries only; nothing is posted.</p>
-        {data.assist.status === 'used' && <p className="muted" style={{ marginTop: 0 }}>{data.assist.placed > 0 ? `Apple’s on-device model suggested an account for ${data.assist.placed} line${data.assist.placed === 1 ? '' : 's'} the rules could not place. It runs on this Mac and nothing is sent anywhere. Check those ones.` : 'Apple’s on-device model was asked about the lines the rules could not place and had no confident answer.'}</p>}
-        {data.assist.status === 'unavailable' && <p className="muted" style={{ marginTop: 0 }}>Apple Intelligence is not available on this computer, so lines the rules cannot place go to an uncategorized account.</p>}
+        {data.assist.status === 'used' && (() => { const who = AI_NAME[data.assist.provider ?? 'apple']; const outside = data.assist.provider === 'anthropic' || data.assist.provider === 'openai'; return <p className="muted" style={{ marginTop: 0 }}>{data.assist.placed > 0 ? `${who} suggested an account for ${data.assist.placed} line${data.assist.placed === 1 ? '' : 's'} the rules could not place. ${outside ? `The description of those lines was sent to ${who}; no amounts or dates were.` : 'It runs on this Mac and nothing is sent anywhere.'} Check those ones.` : `${who} was asked about the lines the rules could not place and had no confident answer.`}{data.assist.reason ? ` It stopped early: ${data.assist.reason}` : ''}</p>; })()}
+        {data.assist.status === 'off' && <p className="muted" style={{ marginTop: 0 }}>No AI is chosen in Settings (AI tab), so lines the rules cannot place go to an uncategorized account.</p>}
+        {data.assist.status === 'unavailable' && <p className="muted" style={{ marginTop: 0 }}>{data.assist.provider === 'anthropic' || data.assist.provider === 'openai' ? `${AI_NAME[data.assist.provider]} could not be used. ${data.assist.reason ?? ''} Lines the rules cannot place go to an uncategorized account.` : 'Apple Intelligence is not available on this computer, so lines the rules cannot place go to an uncategorized account.'}</p>}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 10, minHeight: 30 }}><div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'lines'} className={tab === 'lines' ? 'on' : ''} onClick={() => setTab('lines')}>Entries ({chosen.length} of {data.proposals.length})</button>
           <button role="tab" aria-selected={tab === 'accounts'} className={tab === 'accounts' ? 'on' : ''} onClick={() => setTab('accounts')}>New accounts ({created.length})</button>

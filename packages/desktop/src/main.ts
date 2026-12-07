@@ -1,7 +1,7 @@
 // The desktop shell: starts the engine inside the app, serves the built screens from it on a private port that only this
 // computer can reach, and shows them in a locked-down window. The engine, not the shell, owns every rule about the books;
 // the shell only opens windows, picks files and keeps a second copy of the program from running at once.
-import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { createServer, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { createApp, limitRequests } from '../../engine/src/server.ts';
 import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
+import { createSecretStore } from '../../engine/src/secrets.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Books';
@@ -42,7 +43,9 @@ const SECRET = randomBytes(32).toString('hex');
 
 async function startEngine(): Promise<void> {
   const dir = dataDir();
-  workspace = createWorkspace({ dataDir: dir, deviceId: `desktop-${app.getPath('home').length}`, requireApprovedPaths: true });
+  // AI keys belong to this computer: outside the company files and the documents folder, under the operating system's protection.
+  const secrets = createSecretStore(join(app.getPath('userData'), 'private'), { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
+  workspace = createWorkspace({ dataDir: dir, deviceId: `desktop-${app.getPath('home').length}`, requireApprovedPaths: true, secrets });
   // Reopen the company that was open last time. A wrong or missing password is the screens' business; anything else is shown.
   const last = readShell().lastCompany;
   const candidate = last && existsSync(join(dir, last)) ? last : (readdirSync(dir).filter((f) => f.endsWith('.books')).sort()[0] ?? null);

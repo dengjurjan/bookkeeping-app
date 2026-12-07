@@ -83,7 +83,7 @@ export type BackupFile = { file: string; sizeBytes: number; modified: string; en
 export type Settings = {
   name: string; currency: string; fiscalYearStartMonth: number; amountDecimals: number; unitDecimals: number;
   taxRounding: 'line' | 'document'; dateFormat: string; numberFormat: 'us' | 'eu' | 'plain';
-  productName: string; accentColor: string; retainedEarningsAccountId: string;
+  productName: string; accentColor: string; appleIntelligence: boolean; aiRemote: 'none' | 'anthropic' | 'openai'; aiModel: string; retainedEarningsAccountId: string;
   receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string;
   invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;
   salesAccountsLocked?: boolean;

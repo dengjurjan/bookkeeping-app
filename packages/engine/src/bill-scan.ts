@@ -257,14 +257,15 @@ function helperPath(): string | null {
 const env = () => ({ PATH: process.env.PATH ?? '' });
 
 /** The model's reading of the bill, or null when it is off, unavailable, or says nothing usable. */
-export function askAboutBill(text: string): Promise<ModelBill | null> { return askModel<ModelBill>({ text }); }
+export function askAboutBill(allowed: boolean, text: string): Promise<ModelBill | null> { return askModel<ModelBill>(allowed, { text }); }
 
 /** The model's reading of a bank or card statement: which kind, which institution, which digits. Untrusted; the caller checks it against the text. */
 export type ModelStatement = { kind?: string; institution?: string; last4?: string };
-export function askAboutStatement(text: string): Promise<ModelStatement | null> { return askModel<ModelStatement>({ task: 'statement', text }); }
+export function askAboutStatement(allowed: boolean, text: string): Promise<ModelStatement | null> { return askModel<ModelStatement>(allowed, { task: 'statement', text }); }
 
-async function askModel<T>(request: { task?: string; text: string }): Promise<T | null> {
-  if (process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return null;
+/** `allowed` is the company's Apple Intelligence setting, read by the caller at the moment of asking; the environment switch is a second, hard off. */
+async function askModel<T>(allowed: boolean, request: { task?: string; text: string }): Promise<T | null> {
+  if (!allowed || process.env.BOOKS_NO_AI === '1' || (process.platform !== 'darwin' && !process.env.BOOKS_BILL_BIN)) return null;
   const bin = helperPath();
   if (!bin || !(await helperReady(bin, env()))) return null;
   // a bill never needs more than this; a huge file must not become a huge question
@@ -295,6 +296,8 @@ export type BillScanCtx = {
   tx: <T>(fn: () => T) => T;
   requirePerm: (p: 'sales.write') => void;
   getSettings: () => Row;
+  /** Whether Apple's on-device model may read bills. Read at the moment of asking. */
+  appleAllowed: () => boolean;
   today: () => string;
   /** Who is acting now, and a way to act as someone else for a while: a job that outlives its request commits as the person who started it. */
   actor: () => string;
@@ -331,11 +334,12 @@ export function createBillScan(ctx: BillScanCtx) {
     if (read.text.replace(/\s/g, '').length < 20) return fail(filename, 'No text could be found in this file. It may be blank, too faint, or not a bill.');
 
     set('Understanding the bill');
-    const facts = checkModelFacts(read.text, await askAboutBill(read.text));
+    const useModel = ctx.appleAllowed();
+    const facts = checkModelFacts(read.text, await askAboutBill(useModel, read.text));
     if (facts.total === null || facts.total <= 0n) return fail(filename, 'Could not find the total amount on this bill, so no draft was made. Enter it by hand.');
     if (!facts.vendor) return fail(filename, 'Could not tell who this bill is from, so no draft was made. Enter it by hand.');
     const warnings: string[] = [...(facts.notes ?? [])];
-    if (facts.by === 'rules') warnings.push('Apple’s on-device model was not available, so the bill was read with plain rules. Check everything.');
+    if (facts.by === 'rules') warnings.push(useModel ? 'Apple’s on-device model was not available, so the bill was read with plain rules. Check everything.' : 'Apple Intelligence is not the chosen AI in Settings, so the bill was read with plain rules. Check everything.');
 
     // vendor: an existing one, or a new one
     const vendors = db.prepare('SELECT id, name FROM vendors WHERE archived = 0').all() as { id: string; name: string }[];
@@ -367,7 +371,7 @@ export function createBillScan(ctx: BillScanCtx) {
     const expenses = charge.filter((a) => a.type === 'expense');
     if (!usual && expenses.length) {
       const asked = lines.map((l, i) => ({ id: String(i), date: '', description: l.d, amount: -1n, accountId: '' }));
-      const out = await inSlot(() => askModelLive(asked, expenses, () => {}));
+      const out = await inSlot(() => askModelLive(asked, expenses, ctx.appleAllowed() ? ({ kind: 'apple' } as const) : ({ kind: 'off' } as const), () => {}));
       for (const [id, p] of out.picks) picks.set(id, p.accountId);
     }
 

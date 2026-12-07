@@ -33,6 +33,8 @@ import {
 export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
 import type { CheckpointStore } from './checkpoints.ts';
+import type { SecretStore } from './secrets.ts';
+import { createAi } from './ai-service.ts';
 
 /** Run a shared schema. This is the engine's own, independent re-validation of every input. */
 function validate<T>(schema: ZodType<T>, input: unknown): T {
@@ -114,7 +116,7 @@ let dummyHash: string | null = null; // used so a missing user takes as long to 
 
 export function createService(
   db: Db,
-  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore } = {},
+  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore; secrets?: SecretStore } = {},
 ) {
   const deviceId = opts.deviceId ?? 'device-local';
   const now = () => (opts.clock ? opts.clock() : new Date()).toISOString();
@@ -246,6 +248,9 @@ export function createService(
     numberFormat: r.number_format,
     productName: r.product_name,
     accentColor: r.accent_color,
+    appleIntelligence: Number(r.apple_intelligence) === 1,
+    aiRemote: r.ai_remote as 'none' | 'anthropic' | 'openai',
+    aiModel: r.ai_model as string,
     retainedEarningsAccountId: (r.retained_earnings_account_id ?? '') as string,
     receivablesAccountId: (r.receivables_account_id ?? '') as string,
     depositsAccountId: (r.deposits_account_id ?? '') as string,
@@ -311,17 +316,19 @@ export function createService(
     }
     if (s.fiscalYearStartMonth !== before.fiscalYearStartMonth && (db.prepare('SELECT COUNT(*) AS n FROM fiscal_years').get() as Row).n > 0)
       throw new ApiError(409, 'fiscal_year_locked', 'The fiscal year start month cannot change once a fiscal year has been closed.');
+    if (s.appleIntelligence && s.aiRemote !== 'none') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'aiRemote', message: 'Only one AI can be in use: Apple Intelligence or an outside service.' }]);
+    if (s.aiRemote !== before.aiRemote || s.aiModel !== before.aiModel) ai.checkChoice(s.aiRemote, s.aiModel); // an outside service needs a key on this computer, an agreement and a model
     const posted = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted'").get() as Row;
     tx(() => {
       db.prepare(
         `UPDATE company_settings SET name=?, currency=?, fiscal_year_start_month=?, amount_decimals=?, unit_decimals=?,
-           tax_rounding=?, date_format=?, number_format=?, product_name=?, accent_color=?, retained_earnings_account_id=?,
+           tax_rounding=?, date_format=?, number_format=?, product_name=?, accent_color=?, apple_intelligence=?, ai_remote=?, ai_model=?, retained_earnings_account_id=?,
            receivables_account_id=?, deposits_account_id=?, bad_debt_account_id=?, invoice_prefix=?, payment_prefix=?, credit_memo_prefix=?,
            refund_prefix=?, writeoff_prefix=?, default_terms_days=?, payables_account_id=?, prepayments_account_id=?, bill_prefix=?, bill_payment_prefix=?,
            vendor_credit_prefix=?, vendor_refund_prefix=?, updated_at=? WHERE id = 1`,
       ).run(
         s.name, s.currency, s.fiscalYearStartMonth, s.amountDecimals, s.unitDecimals, s.taxRounding,
-        s.dateFormat, s.numberFormat, s.productName, s.accentColor, s.retainedEarningsAccountId,
+        s.dateFormat, s.numberFormat, s.productName, s.accentColor, s.appleIntelligence ? 1 : 0, s.aiRemote, s.aiRemote !== 'none' ? s.aiModel : '', s.retainedEarningsAccountId,
         s.receivablesAccountId, s.depositsAccountId, s.badDebtAccountId, s.invoicePrefix, s.paymentPrefix, s.creditMemoPrefix,
         s.refundPrefix, s.writeoffPrefix, s.defaultTermsDays, s.payablesAccountId, s.prepaymentsAccountId, s.billPrefix, s.billPaymentPrefix,
         s.vendorCreditPrefix, s.vendorRefundPrefix, now(),
@@ -1182,8 +1189,10 @@ export function createService(
     userDto: (id) => publicUser(userById(id)!),
   });
 
+  const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
+
   const bank = createBank({
-    db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any,
+    db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
     ops: () => ({ createDraft, deleteDraft, createAccount }),
   });
 
@@ -1193,7 +1202,7 @@ export function createService(
 
   // Dropping a vendor's bill: read it, find or make the vendor, make a draft bill, attach the file. It uses the same functions a person's click does.
   const billScan = createBillScan({
-    db, tx, requirePerm: () => requirePerm('sales.write'), getSettings: () => getSettings() as any, today, actor, as,
+    db, tx, requirePerm: () => requirePerm('sales.write'), getSettings: () => getSettings() as any, appleAllowed: ai.appleAllowed, today, actor, as,
     ops: () => ({
       createVendor: (i) => payables.api.createVendor(i) as { id: string; name: string },
       createBillDraft: (i) => payables.api.createBillDraft(i) as unknown as { id: string; label: string },
@@ -1669,6 +1678,7 @@ export function createService(
     ...dataio.api,
     ...bank.api,
     startBillDrop: billScan.start, billDropProgress: billScan.progress,
+    aiStatus: ai.status, aiVerify: ai.verify, aiConnect: ai.connect, aiModels: ai.models, aiDisconnect: ai.disconnect,
     cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary, setCashFlow,
   };
 }

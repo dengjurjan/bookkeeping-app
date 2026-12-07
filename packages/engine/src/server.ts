@@ -24,7 +24,7 @@ import { engineSecret } from './secret.ts';
 const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
 const BIG_BODY = 15_000_000;
-const SECRET_KEYS = /password|passphrase|token|secret|contentbase64|csv/i;
+const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv/i;
 
 type LogEntry = {
   id: number; at: string; method: string; path: string; status: number; ms: number; request: unknown; response: unknown;
@@ -147,6 +147,10 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && path === '/api/dashboard') return service.dashboard(Object.fromEntries(query));
     if (method === 'GET' && path === '/api/settings') return service.getSettings();
     if (method === 'PUT' && path === '/api/settings') return service.updateSettings(body);
+    // ---- outside AI services: the keys stay on this computer and are never sent back
+    if (method === 'GET' && path === '/api/ai') return service.aiStatus();
+    if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})\/(connect|verify|models)$/)) && method === (m[2] === 'models' ? 'GET' : 'POST')) return m[2] === 'connect' ? service.aiConnect(m[1], body) : m[2] === 'verify' ? service.aiVerify(m[1], body) : service.aiModels(m[1]);
+    if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})$/)) && method === 'DELETE') return service.aiDisconnect(m[1]);
     if (method === 'GET' && path === '/api/accounts') return service.listAccounts();
     if (method === 'POST' && path === '/api/accounts') return service.createAccount(body);
     if ((m = path.match(/^\/api\/accounts\/([\w-]{1,64})$/))) {
@@ -240,7 +244,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     if (method === 'GET' && path === '/api/bank/lines') {
       return service.listLines({ accountId: query.get('accountId') ?? undefined, statementId: query.get('statementId') ?? undefined, state: query.get('state') ?? undefined, limit: Number(query.get('limit') ?? 200), offset: Number(query.get('offset') ?? 0) });
     }
-    if (method === 'POST' && path === '/api/bank/proposals') return service.proposeBankEntries(body);
+    if (method === 'POST' && path === '/api/bank/proposals') return service.proposeBankEntriesAsync(body);
     if (method === 'POST' && path === '/api/bank/proposals/start') return service.startBankProposals(body);
     if (method === 'GET' && (m = at(`/api/bank/proposals/${ID}`))) return service.bankProposalProgress(m[1]);
     if (method === 'POST' && path === '/api/bank/proposals/apply') return service.applyBankProposals(body);

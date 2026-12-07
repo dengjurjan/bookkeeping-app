@@ -8,6 +8,7 @@ import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
 import { createCheckpointStore } from './checkpoints.ts';
+import { createSecretStore, type SecretStore } from './secrets.ts';
 import { ApiError, createService, type Service } from './service.ts';
 import {
   companyFileName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
@@ -32,8 +33,9 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 const MAX_FILE_PASSWORD_TRIES = 5;
 const FILE_LOCK_SECONDS = [60, 300, 900];
 
-export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean }) {
+export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean; /** where this computer keeps its AI keys; the desktop passes one under the operating system's protection */ secrets?: SecretStore }) {
   const dataDir = opts.dataDir;
+  const secrets = opts.secrets ?? createSecretStore(join(dataDir, 'private'));
   const backupDir = join(dataDir, 'backups');
   mkdirSync(backupDir, { recursive: true });
   let cur: Current | null = null;
@@ -76,7 +78,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), ...(init as object) });
+    const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;
     cur = { file, path: filePath(file), db, service, key };
@@ -286,7 +288,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   return {
     get service(): Service | null { return cur?.service ?? null; },
     approveImportPath(path: string) { approvedPaths.add(path); },
-    dataDir, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
+    dataDir, secrets, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
   };
 }
 

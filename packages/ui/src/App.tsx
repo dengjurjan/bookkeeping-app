@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FitCard } from './FitCard.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -6,6 +7,7 @@ import { DateInput, fd, fdText, setDateFormat } from './dates.tsx';
 import { Field } from './Field.tsx';
 import { ReasonModal } from './ReasonModal.tsx';
 import { Toggle } from './Toggle.tsx';
+import { AiSettings } from './AiSettings.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
@@ -216,7 +218,7 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
           {groups.map((g) => {
             if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
               const here = g.items.some(isCurrent);
-              return <Fragment key={g.title}><div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
+              return <Fragment key={g.title}><NewMenu can={can} go={go} /><div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
             }
             if (g.items.length === 1) { const [t, text, p] = g.items[0]; return <button key={g.title} title={g.title} className={'navtop' + (isCurrent(g.items[0]) ? ' on' : '')} aria-current={isCurrent(g.items[0]) ? 'page' : undefined} onClick={() => go(t, p)}><NavIcon name={g.title} /><span>{text}</span></button>; }
             const hasCurrent = g.items.some(isCurrent);
@@ -246,7 +248,6 @@ function Main({ session, onSwitchUser, onSignedOut, onReboot }: { session: Sessi
                 });
               })()}</ol>
             </div>
-            <NewMenu can={can} go={go} />
             <span className="companyname" title={`${settings.name} · ${settings.currency}`}>
               {encrypted === false && <button className="nolock" title="This company file is not encrypted. Anyone who can open this computer's folders can read it. Click to protect it with a password." aria-label="Company file is not encrypted. Open encryption settings" onClick={() => go('company', { encryption: Date.now() })}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /></svg>
@@ -1042,8 +1043,12 @@ function SettingRow({ id, title, description, error, children }: { id: string; t
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DECIMALS = [0, 1, 2, 3, 4, 5, 6];
 
+const SETTINGS_TABS = [['company', 'Company'], ['numbers', 'Numbers and dates'], ['accounts', 'Special accounts'], ['documents', 'Documents'], ['tax', 'Tax rates'], ['ai', 'AI']] as const;
+type SettingsTab = typeof SETTINGS_TABS[number][0];
+
 function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; accounts: Account[]; onSaved: (s: Settings) => void }) {
   const canEdit = useCan()('settings.manage');
+  const [section, setSection] = useState<SettingsTab>('company');
   const [fyLocked, setFyLocked] = useState(false);
   useEffect(() => { api<YearClose[]>('GET', '/api/fiscal-years').then((y) => setFyLocked(y.some((x) => x.closed))).catch(() => {}); }, []);
   const [saved, setSaved] = useState<Settings>(settings); // what the engine holds
@@ -1077,6 +1082,23 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
       else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
     }
   };
+  /** Sends several changed settings together (an AI service and its model only make sense as a pair). */
+  const commitMany = async (changes: Partial<Settings>, title: string): Promise<boolean> => {
+    if (!canEdit) return false;
+    setError(null); setFailed([]);
+    try {
+      const r = await api<{ settings: Settings; warnings: string[] }>('PUT', '/api/settings', { ...saved, ...changes });
+      onSaved(r.settings); setSaved(r.settings);
+      setForm((cur) => ({ ...cur, ...Object.fromEntries(Object.keys(changes).map((k) => [k, r.settings[k as keyof Settings]])), salesAccountsLocked: r.settings.salesAccountsLocked, payablesAccountsLocked: r.settings.payablesAccountsLocked }));
+      for (const w of r.warnings) toast(w, 'warn');
+      toast(`${title} saved.`);
+      return true;
+    } catch (e) {
+      if (e instanceof ApiFailure) { setError(`${title} was not saved. ${e.message}`); setFailed(e.issues); }
+      else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
+      return false;
+    }
+  };
   const enterSaves = (e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter') (e.currentTarget as HTMLElement).blur(); };
   const props = (k: keyof Settings) => ({ id: `set-${k}`, 'aria-describedby': `set-${k}-d`, disabled: !canEdit, className: iss(k) ? 'bad' : '' });
 
@@ -1105,8 +1127,14 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
       <p className="sub">{canEdit ? 'Each setting saves by itself when you leave it. The engine checks every change against the others.' : 'Only an owner can change settings.'}</p>
       <Notify kind="err" message={error} issues={failed} />
 
-      <h2 className="setsection">Company</h2>
-      <div className="card setlist">
+      <div className="tabs" role="tablist" aria-label="Settings" style={{ marginBottom: 12 }}>
+        {SETTINGS_TABS.map(([id, label]) => (
+          <button key={id} role="tab" id={`settab-${id}`} aria-selected={section === id} aria-controls="settings-panel" className={section === id ? 'on' : ''} onClick={() => setSection(id)}>{label}</button>
+        ))}
+      </div>
+      <div id="settings-panel" role="tabpanel" aria-labelledby={`settab-${section}`}>
+
+      {section === 'company' && <div className="card setlist">
         {text('name', 'Company name', 'Printed on every document you send and shown in the menu.')}
         <SettingRow id="set-currency" title="Currency" description="The currency every amount in these books is kept in: three capital letters, such as USD or EUR. It also decides the symbol shown on the dashboard." error={iss('currency')}>
           <input placeholder="USD" {...props('currency')} value={form.currency} maxLength={3} onChange={(e) => set('currency', e.target.value.toUpperCase())} onBlur={() => commit('currency', 'Currency')} onKeyDown={enterSaves} />
@@ -1116,10 +1144,16 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
             {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
           </Combobox>
         </SettingRow>
-      </div>
+        {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
+        <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor')}>
+          <div className="row" style={{ gap: 8 }}>
+            <input type="color" aria-label="Pick the accent color" disabled={!canEdit} value={/^#[0-9a-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#2563eb'} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} />
+            <input placeholder="#2563eb" {...props('accentColor')} style={{ flex: 1, minWidth: 0 }} value={form.accentColor} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} onKeyDown={enterSaves} />
+          </div>
+        </SettingRow>
+      </div>}
 
-      <h2 className="setsection">Numbers and dates</h2>
-      <div className="card setlist">
+      {section === 'numbers' && <div className="card setlist">
         <SettingRow id="set-taxRounding" title="Tax rounding" description="Whether tax is rounded on every line of a document or once on the document's total. Documents already posted keep the tax they were posted with." error={iss('taxRounding')}>
           <Combobox {...props('taxRounding')} value={form.taxRounding} onChange={(raw) => { const v = raw as Settings['taxRounding']; set('taxRounding', v); void commit('taxRounding', 'Tax rounding', v); }}>
             <option value="line">Round on each line</option><option value="document">Round once per document</option></Combobox>
@@ -1134,9 +1168,9 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
           <Combobox {...props('dateFormat')} value={form.dateFormat} onChange={(v) => { set('dateFormat', v); void commit('dateFormat', 'Date format', v); }}><option>YYYY-MM-DD</option><option>MM/DD/YYYY</option><option>DD/MM/YYYY</option></Combobox>
         </SettingRow>
         <div className="setrow"><div className="settext"><div className="settitle">Preview</div><div className="setdesc">How 1234567.891234 looks with the settings above.</div></div><div className="setinput"><b>{preview}</b></div></div>
-      </div>
+      </div>}
 
-      <h2 className="setsection">Special accounts</h2>
+      {section === 'accounts' && <>
       <p className="muted setintro">The engine posts to these automatically. All six must be different accounts.</p>
       <div className="card setlist">
         {account('retainedEarningsAccountId', 'Retained earnings account', 'equity', 'Where each closed year’s profit or loss is carried into equity. An active equity account.')}
@@ -1146,9 +1180,9 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
         {account('prepaymentsAccountId', 'Vendor prepayments account', 'asset', 'Holds money you paid a vendor before their bill arrived. An active asset account. It locks once purchase documents exist.', !!form.payablesAccountsLocked, 'purchase documents exist.')}
         {account('badDebtAccountId', 'Bad debt expense account', 'expense', 'Where invoices you write off are recorded as an expense. An active expense account.')}
       </div>
+      </>}
 
-      <h2 className="setsection">Documents</h2>
-      <div className="card setlist">
+      {section === 'documents' && <div className="card setlist">
         <SettingRow id="set-defaultTermsDays" title="Default payment terms" description="Days allowed to pay. A new customer or vendor starts with this; you can change it on each one." error={iss('defaultTermsDays')}>
           <input placeholder="30" {...props('defaultTermsDays')} inputMode="numeric" value={terms} onChange={(e) => { const d = e.target.value.replace(/\D/g, '').slice(0, 3); setTerms(d); set('defaultTermsDays', Number(d) || 0); }}
             onBlur={() => commit('defaultTermsDays', 'Default payment terms', Number(terms) || 0)} onKeyDown={enterSaves} />
@@ -1162,20 +1196,12 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
         {text('billPaymentPrefix', 'Bill payment number prefix', 'In front of every payment you make to a vendor. Up to 10 characters.', 10)}
         {text('vendorCreditPrefix', 'Vendor credit number prefix', 'In front of every credit a vendor gives you. Up to 10 characters.', 10)}
         {text('vendorRefundPrefix', 'Vendor refund number prefix', 'In front of every refund a vendor pays you. Up to 10 characters.', 10)}
-      </div>
+      </div>}
 
-      <h2 className="setsection">Appearance</h2>
-      <div className="card setlist">
-        {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
-        <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor')}>
-          <div className="row" style={{ gap: 8 }}>
-            <input type="color" aria-label="Pick the accent color" disabled={!canEdit} value={/^#[0-9a-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#2563eb'} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} />
-            <input placeholder="#2563eb" {...props('accentColor')} style={{ flex: 1, minWidth: 0 }} value={form.accentColor} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} onKeyDown={enterSaves} />
-          </div>
-        </SettingRow>
-      </div>
+      {section === 'tax' && <TaxRates accounts={accounts} />}
 
-      <div style={{ marginTop: 24 }}><TaxRates accounts={accounts} /></div>
+      {section === 'ai' && <AiSettings settings={form} canEdit={canEdit} onChange={commitMany} />}
+      </div>
     </>
   );
 }
@@ -1377,40 +1403,60 @@ function Audit() {
 
 type NewItem = { label: string; tab: Tab; perm: string };
 const NEW_GROUPS: { title: string; items: NewItem[] }[] = [
-  { title: 'Sales', items: [{ label: 'Invoice', tab: 'invoices', perm: 'sales.write' }, { label: 'Customer', tab: 'customers', perm: 'sales.write' }, { label: 'Payment received', tab: 'payments', perm: 'sales.write' }, { label: 'Credit memo', tab: 'creditmemos', perm: 'sales.write' }] },
   { title: 'Purchases', items: [{ label: 'Bill', tab: 'bills', perm: 'sales.write' }, { label: 'Vendor', tab: 'vendors', perm: 'sales.write' }, { label: 'Vendor payment', tab: 'billpayments', perm: 'sales.write' }, { label: 'Vendor credit', tab: 'vendorcredits', perm: 'sales.write' }] },
   { title: 'Accounting', items: [{ label: 'Journal entry', tab: 'journal', perm: 'entries.write' }, { label: 'Account', tab: 'accounts', perm: 'accounts.write' }, { label: 'Bank statement import', tab: 'bank', perm: 'bank.write' }, { label: 'Recurring template', tab: 'recurring', perm: 'entries.write' }] },
+  { title: 'Sales', items: [{ label: 'Invoice', tab: 'invoices', perm: 'sales.write' }, { label: 'Customer', tab: 'customers', perm: 'sales.write' }, { label: 'Payment received', tab: 'payments', perm: 'sales.write' }, { label: 'Credit memo', tab: 'creditmemos', perm: 'sales.write' }] },
 ];
 
 /** One place, on every page, to start something new. It only opens the right screen on a blank form; what you may do is still decided by your role there. */
 function NewMenu({ can, go }: { can: (p: string) => boolean; go: (t: string, p?: unknown) => void }) {
-  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null); // where the pop-up sits while it is open
+  const open = at !== null;
   const box = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const close = (refocus = false) => { setAt(null); if (refocus) box.current?.querySelector('button')?.focus(); };
   useEffect(() => {
     if (!open) return;
-    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('button')?.focus(); } };
-    document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') close(true); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
   }, [open]);
-  const groups = NEW_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => can(i.perm)) })).filter((g) => g.items.length > 0);
+  useEffect(() => { if (open) pop.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus(); }, [open]);
+  const groups = NEW_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => can(i.perm)).sort((a, b) => a.label.localeCompare(b.label)) })).filter((g) => g.items.length > 0); // A to Z within each column
   if (!groups.length) return null;
+  // The pop-up opens beside the menu, level with its button. It is drawn on the page itself (not inside the menu, which clips and scrolls).
+  const toggle = (e: React.MouseEvent) => {
+    if (open) return close();
+    // Beside the mouse, so the eye does not have to travel; a keyboard "click" has no mouse, so it opens beside the button instead.
+    if (e.detail > 0) { setAt({ left: e.clientX + 14, bottom: Math.max(12, window.innerHeight - e.clientY - 14) }); return; }
+    const r = box.current?.getBoundingClientRect(); const nav = document.getElementById('mainmenu')?.getBoundingClientRect();
+    const collapsed = !!document.querySelector('.app.menu-closed');
+    setAt({ left: collapsed ? 68 : (nav?.right ?? 264) + 8, bottom: Math.max(12, window.innerHeight - (r?.bottom ?? window.innerHeight)) });
+  };
+  // Keep the whole card on the screen, whatever the pointer position.
+  useLayoutEffect(() => {
+    const el = pop.current; if (!el || !at) return;
+    const r = el.getBoundingClientRect();
+    const left = Math.max(12, Math.min(at.left, window.innerWidth - 12 - r.width));
+    if (left !== at.left) setAt({ ...at, left });
+  }, [at]);
   return (
-    <div className="newmenu" ref={box}>
-      <button className="fab" aria-haspopup="menu" aria-expanded={open} aria-label="New" title="New" onClick={() => setOpen(!open)}>
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    <div className="navnew" ref={box}>
+      <button className="navtop" aria-haspopup="menu" aria-expanded={open} title="New" onClick={toggle}>
+        <svg className="navicon" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg><span>New</span>
       </button>
-      {open && <div className="newmenu-backdrop" aria-hidden="true" onMouseDown={() => setOpen(false)} />}
-      {open && (
-        <div className="newmenu-pop" role="menu" aria-label="Create new">
+      {open && createPortal(<>
+        <div className="newmenu-backdrop" aria-hidden="true" onMouseDown={() => close()} />
+        <div className="newmenu-pop newmenu-cols" ref={pop} role="menu" aria-label="Create new" style={{ position: 'fixed', left: at.left, bottom: at.bottom, right: 'auto', zIndex: 60, gridTemplateColumns: `repeat(${groups.length}, minmax(170px, 1fr))` }}>
+          <p className="newmenu-hint" role="presentation">Choose what to create. It opens on a blank form; nothing is saved until you save it.</p>
           {groups.map((g) => (
             <div key={g.title} role="group" aria-label={g.title}>
               <div className="newmenu-title">{g.title}</div>
-              {g.items.map((i) => <button key={i.label} role="menuitem" className="newmenu-item" onClick={() => { setOpen(false); go(i.tab, { create: Date.now() }); }}>{i.label}</button>)}
+              {g.items.map((i) => <button key={i.label} role="menuitem" className="newmenu-item" onClick={() => { close(); go(i.tab, { create: Date.now() }); }}>{i.label}</button>)}
             </div>
           ))}
         </div>
-      )}
+      </>, document.body)}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AcctRef, WaitingLine } from './bank-suggest.ts';
+import { askCloud, type CloudFailure, type CloudProvider, type CloudRoute, failureText } from './ai-cloud.ts';
 
 const MAX_LINES = 60;           // per request: the model answers about one line a second, and the engine waits for it
 const TIME_LIMIT_MS = 120_000;
@@ -16,7 +17,16 @@ const SOURCE = join(here, '..', 'native', 'books-suggest.swift');
 const DEV_BUILD = join(here, '..', '..', '..', '.build', 'books-suggest');
 
 export type AiPick = { accountId: string; why: string };
-export type AiOutcome = { picks: Map<string, AiPick>; status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask' };
+/** Who may be asked, decided by the caller from the company's setting and this computer's keys: nobody, Apple's on-device model, an outside service, or nobody because the chosen one cannot be used here. */
+export type AiRoute = { kind: 'off' } | { kind: 'apple' } | { kind: 'unavailable'; provider: CloudProvider; reason: string } | ({ kind: 'cloud' } & CloudRoute);
+export type AiOutcome = {
+  picks: Map<string, AiPick>;
+  status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask';
+  /** who answered (or was meant to), so the screen can say so */
+  provider?: 'apple' | CloudProvider;
+  /** why an outside service could not be used, in words for the person */
+  reason?: string;
+};
 
 function helperPath(): string | null {
   if (process.env.BOOKS_SUGGEST_BIN && existsSync(process.env.BOOKS_SUGGEST_BIN)) return process.env.BOOKS_SUGGEST_BIN;
@@ -58,9 +68,11 @@ export function parseAnswers(stdout: string, offered: Map<number, AcctRef>, line
 
 type Prepared = { bin: string; asked: WaitingLine[]; offered: Map<number, AcctRef>; body: string };
 
+const offeredAccounts = (accounts: AcctRef[]) => new Map<number, AcctRef>(accounts.filter((a) => !a.archived && !a.control && a.type !== 'equity').map((a, i) => [i + 1, a]));
+
 /** Everything needed to ask, or the reason it cannot be asked: switched off, nothing to ask, no helper, or the model is not ready on this Mac. */
-function prepare(lines: WaitingLine[], accounts: AcctRef[]): Prepared | AiOutcome['status'] {
-  if (process.env.BOOKS_NO_AI === '1') return 'off';
+function prepare(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute): Prepared | AiOutcome['status'] {
+  if (route.kind !== 'apple' || process.env.BOOKS_NO_AI === '1') return 'off'; // the company's choice decides; the environment switch is a second, hard off
   if (lines.length === 0) return 'nothing_to_ask';
   if (process.platform !== 'darwin' && !process.env.BOOKS_SUGGEST_BIN) return 'unavailable';
   const bin = helperPath();
@@ -68,8 +80,7 @@ function prepare(lines: WaitingLine[], accounts: AcctRef[]): Prepared | AiOutcom
   const ready = spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), stdio: ['ignore', 'ignore', 'ignore'] });
   if (ready.status !== 0) return 'unavailable';
   const asked = lines.slice(0, MAX_LINES);
-  const usable = accounts.filter((a) => !a.archived && !a.control && a.type !== 'equity');
-  const offered = new Map<number, AcctRef>(usable.map((a, i) => [i + 1, a]));
+  const offered = offeredAccounts(accounts);
   const body = JSON.stringify({
     accounts: [...offered].map(([n, a]) => ({ n, label: `${a.code} ${a.name} (${a.type})` })),
     lines: asked.map((l) => ({ id: l.id, text: l.description, dir: l.amount > 0n ? 'in' : 'out' })),
@@ -77,23 +88,27 @@ function prepare(lines: WaitingLine[], accounts: AcctRef[]): Prepared | AiOutcom
   return { bin, asked, offered, body };
 }
 
-export function askModel(lines: WaitingLine[], accounts: AcctRef[]): AiOutcome {
-  const p = prepare(lines, accounts);
-  if (typeof p === 'string') return { picks: new Map(), status: p };
+/** The direct, waiting form. It only ever uses Apple's on-device model: an outside service is reached only through askModelLive, which does not hold the engine still. */
+export function askModel(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute): AiOutcome {
+  if (route.kind === 'cloud' || route.kind === 'unavailable') return { picks: new Map(), status: 'unavailable', provider: route.kind === 'cloud' ? route.provider : route.provider, reason: 'This direct call never sends text to an outside service.' };
+  const p = prepare(lines, accounts, route);
+  if (typeof p === 'string') return { picks: new Map(), status: p, ...(route.kind === 'apple' ? { provider: 'apple' as const } : {}) };
   const r = spawnSync(p.bin, [], { input: p.body, timeout: TIME_LIMIT_MS, maxBuffer: 5_000_000, shell: false, env: env() });
   // a run cut short by the time limit still counts for the lines it finished
-  return { picks: parseAnswers(r.stdout?.toString('utf8') ?? '', p.offered, new Map(p.asked.map((l) => [l.id, l]))), status: 'used' };
+  return { picks: parseAnswers(r.stdout?.toString('utf8') ?? '', p.offered, new Map(p.asked.map((l) => [l.id, l]))), status: 'used', provider: 'apple' };
 }
 
 /** The same question, answered in the background so the screen can show progress: onProgress(done, total, next) after each line the model finishes. */
-export function askModelLive(lines: WaitingLine[], accounts: AcctRef[], onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<AiOutcome> {
-  const p = prepare(lines, accounts);
-  if (typeof p === 'string') return Promise.resolve({ picks: new Map(), status: p });
+export function askModelLive(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute, onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<AiOutcome> {
+  if (route.kind === 'unavailable') return Promise.resolve({ picks: new Map(), status: 'unavailable', provider: route.provider, reason: route.reason });
+  if (route.kind === 'cloud') return askOutside(lines, accounts, route, onProgress);
+  const p = prepare(lines, accounts, route);
+  if (typeof p === 'string') return Promise.resolve({ picks: new Map(), status: p, ...(route.kind === 'apple' ? { provider: 'apple' as const } : {}) });
   const byId = new Map(p.asked.map((l) => [l.id, l]));
   return new Promise((resolve) => {
     let out = '';
     let answered = 0;
-    const finish = () => resolve({ picks: parseAnswers(out, p.offered, byId), status: 'used' });
+    const finish = () => resolve({ picks: parseAnswers(out, p.offered, byId), status: 'used', provider: 'apple' });
     const child = spawn(p.bin, [], { shell: false, env: env(), stdio: ['pipe', 'pipe', 'ignore'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), TIME_LIMIT_MS);
     onProgress(0, p.asked.length, p.asked[0] ?? null);
@@ -108,4 +123,15 @@ export function askModelLive(lines: WaitingLine[], accounts: AcctRef[], onProgre
     child.stdin.on('error', () => { /* the helper ended early; what it answered still counts */ });
     child.stdin.end(p.body);
   });
+}
+
+/** An outside service: one request per batch of lines. A failure keeps the answers already received, and the screen is told why it stopped. */
+async function askOutside(lines: WaitingLine[], accounts: AcctRef[], route: Extract<AiRoute, { kind: 'cloud' }>, onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<AiOutcome> {
+  if (process.env.BOOKS_NO_AI === '1') return { picks: new Map(), status: 'off', provider: route.provider };
+  if (lines.length === 0) return { picks: new Map(), status: 'nothing_to_ask', provider: route.provider };
+  const offered = offeredAccounts(accounts);
+  const { text, failure } = await askCloud({ provider: route.provider, model: route.model, apiKey: route.apiKey }, lines, offered, onProgress);
+  const picks = parseAnswers(text, offered, new Map(lines.map((l) => [l.id, l])));
+  if (failure && picks.size === 0) return { picks, status: 'unavailable', provider: route.provider, reason: failureText[failure as CloudFailure] };
+  return { picks, status: 'used', provider: route.provider, ...(failure ? { reason: failureText[failure as CloudFailure] } : {}) };
 }

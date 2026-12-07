@@ -1,9 +1,9 @@
 import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-export type ComboOption = { value: string; label: string; hint?: string; group?: string; /** What the closed box says when this is chosen, if the label alone would be ambiguous outside its group ("Month" under Previous). */ display?: string };
+export type ComboOption = { value: string; label: string; hint?: string; group?: string; /** Shown in the list but not choosable (greyed, skipped by the arrow keys); `hint` can say why. */ disabled?: boolean; /** What the closed box says when this is chosen, if the label alone would be ambiguous outside its group ("Month" under Previous). */ display?: string };
 
-type OptionProps = { value?: string | number; children?: ReactNode; label?: string };
+type OptionProps = { value?: string | number; children?: ReactNode; label?: string; disabled?: boolean; title?: string };
 const textOf = (n: ReactNode): string => (typeof n === 'string' || typeof n === 'number' ? String(n) : Array.isArray(n) ? n.map(textOf).join('') : isValidElement(n) ? textOf((n.props as { children?: ReactNode }).children) : '');
 /** The <option> elements among the children (looking through fragments, arrays and <optgroup>s), as options. */
 function optionsOf(children: ReactNode, group?: string): ComboOption[] {
@@ -13,7 +13,7 @@ function optionsOf(children: ReactNode, group?: string): ComboOption[] {
     const el = c as ReactElement<OptionProps>;
     if (el.type === Fragment) out.push(...optionsOf(el.props.children, group));
     else if (el.type === 'optgroup') out.push(...optionsOf(el.props.children, el.props.label));
-    else if (el.type === 'option') { const label = textOf(el.props.children); out.push({ value: el.props.value !== undefined ? String(el.props.value) : label, label, group }); }
+    else if (el.type === 'option') { const label = textOf(el.props.children); out.push({ value: el.props.value !== undefined ? String(el.props.value) : label, label, group, disabled: el.props.disabled, hint: el.props.title }); }
   });
   return out;
 }
@@ -93,12 +93,13 @@ export function Combobox(props: ComboboxProps) {
   }, [open]);
   useEffect(() => { document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: 'nearest' }); }, [active, open, shown]);
 
-  const choose = (o: ComboOption) => { onChange(o.value); setOpen(false); setQuery(''); input.current?.blur(); };
+  const choose = (o: ComboOption) => { if (o.disabled) return; onChange(o.value); setOpen(false); setQuery(''); input.current?.blur(); };
   const openList = () => { if (disabled) return; setActive(Math.max(0, options.findIndex((o) => o.value === value))); setOpen(true); };
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) openList(); else setActive((a) => Math.min(a + 1, shown.length - 1)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
+    const step = (from: number, d: 1 | -1) => { for (let i = from + d; i >= 0 && i < shown.length; i += d) if (!shown[i]!.disabled) return i; return from; };
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) openList(); else setActive((a) => step(a, 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => step(a, -1)); }
     else if (e.key === 'Enter' && open) { e.preventDefault(); const o = shown[active]; if (o) choose(o); }
     else if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); setQuery(''); }
     else if (e.key === 'Tab') { setOpen(false); setQuery(''); }
@@ -119,8 +120,8 @@ export function Combobox(props: ComboboxProps) {
           {shown.map((o, i) => (
             <Fragment key={o.value}>
             {o.group && o.group !== shown[i - 1]?.group && <li role="presentation" className="combogroup">{o.group}</li>}
-            <li id={`${id}-${i}`} role="option" aria-selected={o.value === value} className={'comboopt' + (i === active ? ' on' : '') + (o.value === value ? ' sel' : '')}
-              onMouseEnter={() => setActive(i)} onClick={() => choose(o)}>
+            <li id={`${id}-${i}`} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined} className={'comboopt' + (i === active ? ' on' : '') + (o.value === value ? ' sel' : '') + (o.disabled ? ' off' : '')}
+              onMouseEnter={() => { if (!o.disabled) setActive(i); }} onClick={() => choose(o)}>
               <span>{o.label}</span>{o.hint && <span className="muted combohint">{o.hint}</span>}
             </li></Fragment>))}
         </ul>, input.current?.closest('dialog') ?? document.body)} {/* inside an open dialog, or the list would be drawn behind it */}

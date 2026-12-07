@@ -221,6 +221,7 @@ label.f { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4
 /* ---- settings: one row per setting, name and description on the left, the value on the right ---- */
 .setsection { font-size: 15px; margin: 22px 0 8px; }
 .setintro { margin: -4px 0 8px; }
+.setsection:first-child { margin-top: 0; }
 .setlist { padding-top: 0; padding-bottom: 0; }
 .setrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 300px); gap: 24px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .setrow:last-child { border-bottom: 0; }
@@ -270,19 +271,18 @@ label.f { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4
 .key.netkey { background: none; position: relative; }
 .key.netkey::after { content: ''; position: absolute; left: -1px; right: -1px; top: 50%; height: 2px; margin-top: -1px; background: var(--muted); border-radius: 1px; }
 
-.newmenu { position: fixed; right: 24px; bottom: 24px; z-index: 30; } /* a floating action button, docked at the bottom right; slideouts (41) and dialogs sit above it */
-.newmenu-backdrop { position: fixed; inset: 0; z-index: -1; background: color-mix(in srgb, var(--bg) 35%, transparent); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); animation: newmenu-fade .15s ease; } /* the page goes soft while the menu is open; a click on it closes the menu */
+/* "New" is an entry in the menu, just above Administration; its pop-up is drawn on the page beside it */
+nav .navnew { margin: auto 0 2px; }
+nav .navnew ~ .navgroup.bottom { margin-top: 0; }
+.newmenu-backdrop { position: fixed; inset: 0; z-index: 59; background: color-mix(in srgb, var(--bg) 35%, transparent); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); animation: newmenu-fade .15s ease; } /* the page goes soft while the menu is open; a click on it closes the menu */
 @keyframes newmenu-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .newmenu-backdrop { animation: none; } }
-.fab { width: 56px; height: 56px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; opacity: .55; box-shadow: 0 6px 16px rgba(0,0,0,.35), 0 2px 4px rgba(0,0,0,.25); transition: opacity .15s ease, box-shadow .15s ease, filter .15s ease; }
-.fab:hover, .fab:focus-visible, .fab[aria-expanded="true"] { opacity: 1; } /* solid when you reach for it, or while its menu is open */
-.fab:hover { filter: brightness(1.08); box-shadow: 0 8px 20px rgba(0,0,0,.4), 0 2px 6px rgba(0,0,0,.3); }
-.fab:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, #fff); outline-offset: 3px; }
-.fab[aria-expanded="true"] svg { transform: rotate(45deg); }
-.fab svg { transition: transform .15s ease; }
-@media (prefers-reduced-motion: reduce) { .fab, .fab svg { transition: none; } }
 .newmenu-pop { position: absolute; right: 0; bottom: calc(100% + 10px); max-height: calc(100vh - 120px); overflow-y: auto; z-index: 30; min-width: 210px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
 .newmenu-pop > [role=group]:not(:last-child) { border-bottom: 1px solid var(--line); padding-bottom: 6px; margin-bottom: 6px; }
+.newmenu-cols { display: grid; gap: 0; padding: 8px; max-width: calc(100vw - 84px); }
+.newmenu-hint { grid-column: 1 / -1; margin: 0 6px 8px; padding: 2px 0 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.4; white-space: normal; }
+.newmenu-cols > [role=group] { padding: 0 6px; min-width: 0; }
+.newmenu-cols > [role=group]:not(:last-child) { border-bottom: 0; border-right: 1px solid var(--line); padding-bottom: 0; margin-bottom: 0; }
 .newmenu-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px 10px 4px; }
 .newmenu-item { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink); font: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
 .newmenu-item:hover, .newmenu-item:focus-visible { background: var(--hover, rgba(127,127,127,.15)); outline: none; }
@@ -361,6 +361,7 @@ input.combo:focus { outline: 2px solid var(--accent); outline-offset: -1px; bord
 input.combo::placeholder { color: var(--ink); opacity: .75; }
 .combolist { position: fixed; z-index: 2000; margin: 0; padding: 4px; list-style: none; max-height: 260px; overflow-y: auto; background: var(--panel); color: var(--ink);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.35); box-sizing: border-box; }
+.comboopt.off { opacity: .5; cursor: not-allowed; }
 .comboopt { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .comboopt.on { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .comboopt.sel span:first-child { font-weight: 600; }

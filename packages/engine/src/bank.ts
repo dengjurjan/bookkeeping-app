@@ -14,7 +14,7 @@ import { parseCsv } from './dataio.ts';
 import { extractPdfTable, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
 import { suggest, type Candidate } from './bank-suggest.ts';
-import { askModel, askModelLive, type AiOutcome } from './ai-suggest.ts';
+import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
 import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
@@ -29,6 +29,9 @@ export type BankCtx = {
   requirePerm: (p: Perm) => void;
   now: () => string;
   getSettings: () => Row;
+  /** Who may be asked about bank lines right now (read at every search), and whether Apple's on-device model may read statements. */
+  aiRoute: () => AiRoute;
+  appleAllowed: () => boolean;
   /** The same functions a person's click uses. Entries made from bank lines go through them, so they get the same rules and safeguards. */
   ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown; createAccount: (i: unknown) => { id: string; code: string; name: string } };
 };
@@ -119,7 +122,7 @@ export function createBank(ctx: BankCtx) {
       const answer = (hints: StatementHints) => ({ ...hints, candidates: rankAccounts(hints, accounts), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' });
       // the rules missed the bank or the digits: ask the on-device model, and keep only what the statement's own words confirm
       if (!text || (rules.institution && rules.last4)) return Promise.resolve(answer(rules));
-      return askAboutStatement(text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));
+      return askAboutStatement(ctx.appleAllowed(), text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));
     };
     if (typeof v.pdfBase64 === 'string') {
       const bytes = decodePdf(v.pdfBase64);
@@ -530,7 +533,7 @@ export function createBank(ctx: BankCtx) {
     return {
       newAccounts: out.newAccounts,
       /** whether Apple's on-device model was available and how many lines it placed, so the screen can say so */
-      assist: { status: ai.status, placed: ai.picks.size },
+      assist: { status: ai.status, placed: ai.picks.size, provider: ai.provider ?? null, reason: ai.reason ?? null },
       proposals: out.proposals.map((p) => { const l = byId.get(p.lineId)!; return { ...p, date: l.date, description: l.description, amount: show(l.amount) }; }),
     };
   }
@@ -538,7 +541,13 @@ export function createBank(ctx: BankCtx) {
   /** What the engine would do with every waiting line. Reads only; the person looks at it, changes what they like, and sends back what to apply. */
   function proposeEntries(input: unknown) {
     const g = gatherForProposals(input);
-    return finishProposals(g, askModel(g.ask, g.accounts));
+    return finishProposals(g, askModel(g.ask, g.accounts, ctx.aiRoute()));
+  }
+
+  /** The same, for every kind of AI: waits for an outside service without holding the engine still. */
+  async function proposeEntriesAsync(input: unknown) {
+    const g = gatherForProposals(input);
+    return finishProposals(g, await askModelLive(g.ask, g.accounts, ctx.aiRoute(), () => {}));
   }
 
   // ---- the same, as a background job the screen can watch: how many lines have been looked at, which one is next
@@ -553,7 +562,7 @@ export function createBank(ctx: BankCtx) {
     const alreadyDone = total - g.ask.length; // lines the rules placed need no waiting
     const job: Job = { id: randomUUID(), total, done: alreadyDone, current: null, result: null, failed: false, at: Date.now() };
     jobs.set(job.id, job);
-    askModelLive(g.ask, g.accounts, (done, _n, next) => { job.done = alreadyDone + done; job.current = next ? next.description : null; })
+    askModelLive(g.ask, g.accounts, ctx.aiRoute(), (done, _n, next) => { job.done = alreadyDone + done; job.current = next ? next.description : null; })
       .then((ai) => { job.result = finishProposals(g, ai); job.done = total; job.current = null; })
       .catch(() => { job.failed = true; });
     return { jobId: job.id, total };
@@ -675,7 +684,7 @@ export function createBank(ctx: BankCtx) {
   return {
     api: {
       readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
-      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,
     healthProblems,
