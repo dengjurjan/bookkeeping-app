@@ -5,12 +5,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, copyFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openDb } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const SRC = join(here, '../src');
+const SRC = pathToFileURL(join(here, '../src')).href; // an import address, not a folder path: a Windows path (D:\...) is not one
 const tmp = (t: { after: (f: () => void) => void }) => { const d = mkdtempSync(join(tmpdir(), 'books-crash-')); t.after(() => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows keeps a folder locked while a killed process lets go of it; a leftover temp folder is harmless */ } }); return d; };
 const entry = (svc: Service, amount: string, memo = 'x') => {
   const a = (c: string) => svc.listAccounts().find((x) => x.code === c)!.id;
