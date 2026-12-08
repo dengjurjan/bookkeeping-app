@@ -230,6 +230,7 @@ Tests at every layer: the retention function (a date table covering week, quarte
 
 0. **TLS on the loopback listener, for the app as it is today.** Per-launch certificate, pinned by the window, `https` Host and Origin rules, the engine and the development proxy, and the shared test helper that moves every test off plain http. No hub features yet. This changes how every existing screen is reached, so it ships and is proven on its own first.
 1. **File lock and the second listener**, behind a switch that is off, with no UI. Tests that nothing changes when it is off.
+   *Built.* `lock.ts` (the lock beside each company file; stale locks recovered by process check on this computer and by heartbeat on a shared drive; a file open elsewhere cannot be deleted) and `network.ts` (the second listener: off unless `hub.json` in the program folder says exactly `"enabled": true`; TLS only; 5-year certificate kept in the secret store; Host must name this computer; **refuses every request** with `hub_not_ready` until stage 2 adds devices). There is deliberately no screen and no API to turn it on yet.
 2. **Device join and revocation** (join code, device credential, device list), the network sign-in rules, auto sign-in refused in hub mode.
 3. **TLS with pinning.** (Moved first in practice: the network listener is never switched on in any form before this exists, so stage 1's second listener is built TLS-only from the start.)
 4. **Spoke mode in the app**: first-run choice, connect screen, hub-unavailable state.

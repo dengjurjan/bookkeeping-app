@@ -25,6 +25,7 @@ import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
+import { readHubSwitch, startNetworkListener } from './network.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
 const DEFAULT_BODY = 1_000_000;
@@ -576,4 +577,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
+  // The second listener: off unless <company folder>/private/hub.json turns it on (see network.ts).
+  startNetworkListener({ settings: readHubSwitch(resolve(dataDir, 'private')), secrets: workspace.secrets })
+    .then((n) => { if (n) console.log(`Network listener on port ${n.port} (certificate ${n.fingerprint.slice(0, 16)}…)`); })
+    .catch((e) => console.error(`The network listener could not start: ${e?.message ?? e}`));
 }

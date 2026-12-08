@@ -1,0 +1,116 @@
+// The second listener (stage 1 of the hub-and-spoke plan, docs/HUB-AND-SPOKE-PLAN.md).
+//
+// The first listener, on 127.0.0.1, is the app's own window talking to its own engine; it is untouched by anything here. This one answers on
+// the local network, only while the switch is on, and the switch is OFF unless a file in the program folder says otherwise. There is no screen
+// for it yet and no way to turn it on from the engine's API: that is deliberate, because nothing behind it can authenticate a computer until
+// devices and sign-in rules exist (stage 2). Until then it is built TLS-only and DENY-BY-DEFAULT: every request that reaches a route is
+// refused with "not ready", and nothing of the company file is reachable through it.
+//
+// Rules that are already final:
+//   - TLS 1.2 or later, always. A plain HTTP connection is dropped without a reply and there is no redirect.
+//   - The certificate is the server's own, made once and kept in the secret store (under the operating system's protection on the desktop),
+//     valid 5 years. It is never remade by itself: an expired one stops the listener until the owner makes a new one.
+//   - The Host header must name this computer (its name or one of its addresses), never localhost: the hub's own window uses the other listener.
+//   - Its own limits, tighter than the loopback listener's (no uploads exist yet).
+import { X509Certificate } from 'node:crypto';
+import { networkInterfaces, hostname } from 'node:os';
+import { readFileSync } from 'node:fs';
+import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
+import type { Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { fingerprintOf, isSecure, makeCertificate, createSecureServer, type Credentials } from './tls.ts';
+import type { SecretStore } from './secrets.ts';
+
+export const NETWORK_CERT_YEARS = 5;
+export const DEFAULT_HUB_PORT = 4443;
+export const HUB_SWITCH_FILE = 'hub.json';
+const CERT_ENTRY = 'network.cert';
+const KEY_ENTRY = 'network.key';
+
+export type HubSwitch = { enabled: boolean; port: number };
+const OFF: HubSwitch = { enabled: false, port: DEFAULT_HUB_PORT };
+
+/**
+ * Reads the switch. Anything other than a file that says exactly `"enabled": true` is OFF: a missing file, damaged JSON, "true" as text, 1.
+ * A port outside 1024-65535 (or not a whole number) is not used, and the default port stands in.
+ */
+export function readHubSwitch(dir: string): HubSwitch {
+  try {
+    const v = JSON.parse(readFileSync(join(dir, HUB_SWITCH_FILE), 'utf8')) as { enabled?: unknown; port?: unknown };
+    if (!v || typeof v !== 'object' || v.enabled !== true) return OFF;
+    const port = typeof v.port === 'number' && Number.isInteger(v.port) && v.port >= 1024 && v.port <= 65535 ? v.port : DEFAULT_HUB_PORT;
+    return { enabled: true, port };
+  } catch { return OFF; }
+}
+
+/** The names and addresses this computer answers to on the network: its name, name.local, and every non-loopback address. */
+export function hostsOfThisComputer(): string[] {
+  const out = new Set<string>();
+  const name = hostname().toLowerCase();
+  if (name) { out.add(name); out.add(`${name.split('.')[0]}.local`); }
+  for (const list of Object.values(networkInterfaces()))
+    for (const a of list ?? []) if (!a.internal) out.add(a.address.replace(/%.*$/, '').toLowerCase());
+  return [...out];
+}
+
+/** The server's certificate: the one kept in the secret store, or a new one (5 years) made now and kept. Never remade by itself. */
+export function loadOrMakeNetworkCredentials(secrets: SecretStore, hosts: string[] = hostsOfThisComputer()): Credentials {
+  const cert = secrets.get(CERT_ENTRY);
+  const key = secrets.get(KEY_ENTRY);
+  if (cert && key) {
+    try {
+      const x = new X509Certificate(cert);
+      return { key, cert, fingerprint: fingerprintOf(cert), expires: new Date(x.validTo) };
+    } catch { /* damaged: refuse below rather than silently replace what clients have pinned */ }
+    throw new Error('The server certificate is damaged. Make a new one at the server (every client will have to join again).');
+  }
+  const made = makeCertificate({ years: NETWORK_CERT_YEARS, commonName: 'Bookkeeping server', hosts: hosts.length ? hosts : ['localhost'] });
+  secrets.set(KEY_ENTRY, made.key);
+  secrets.set(CERT_ENTRY, made.cert);
+  return made;
+}
+
+const HEADERS = {
+  'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'", connection: 'close',
+};
+
+/** The handler for the network listener. Stage 1: every request is refused. Nothing here reads a body or touches the company file. */
+export function createNetworkHandler(allowedHosts: () => string[] = hostsOfThisComputer): RequestListener {
+  return (req: IncomingMessage, res: ServerResponse) => {
+    // The server only makes TLS connections, so this cannot happen; if it ever does, nothing is answered.
+    if (!isSecure(req)) { req.socket.destroy(); return; }
+    const host = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1');
+    if (!allowedHosts().includes(host)) { res.writeHead(403, HEADERS); res.end(JSON.stringify({ error: { code: 'bad_host', message: 'This server does not answer to that name.' } })); return; }
+    req.resume(); // the body, if any, is thrown away unread
+    res.writeHead(503, HEADERS);
+    res.end(JSON.stringify({ error: { code: 'hub_not_ready', message: 'This computer is not accepting other computers yet.' } }));
+  };
+}
+
+export type NetworkListener = { server: Server; port: number; fingerprint: string; expires: Date; close(): Promise<void> };
+
+/**
+ * Starts the network listener, or returns null: when the switch is off nothing is read, made or opened (no certificate, no socket).
+ * It also refuses to start with an expired certificate. `bind` is the address to listen on; the default is every network interface.
+ */
+export async function startNetworkListener(o: { settings: HubSwitch; secrets: SecretStore; bind?: string; hosts?: string[]; allowedHosts?: () => string[]; now?: () => number }): Promise<NetworkListener | null> {
+  if (!o.settings.enabled) return null;
+  const creds = loadOrMakeNetworkCredentials(o.secrets, o.hosts);
+  if (creds.expires.getTime() <= (o.now ?? Date.now)()) throw new Error('The server certificate has expired. Make a new one at the server (every client will have to join again).');
+  const server = createSecureServer(creds, createNetworkHandler(o.allowedHosts));
+  // Tighter than the loopback listener: no uploads exist on this side yet, and only a handful of people use it at once.
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxConnections = 64;
+  server.maxHeadersCount = 50;
+  // A connection that does not speak TLS (plain HTTP, a port scanner) is closed with no reply.
+  server.on('tlsClientError', (_e, socket) => { socket.destroy(); });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.settings.port, o.bind ?? '0.0.0.0', () => { server.off('error', reject); resolve(); }); });
+  return {
+    server, port: (server.address() as AddressInfo).port, fingerprint: creds.fingerprint, expires: creds.expires,
+    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
+  };
+}

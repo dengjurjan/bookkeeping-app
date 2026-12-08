@@ -14,6 +14,7 @@ import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
+import { readHubSwitch, startNetworkListener, type NetworkListener } from '../../engine/src/network.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
@@ -40,6 +41,8 @@ function writeShell(v: { lastCompany?: string; port?: number }) {
 
 let workspace: Workspace | null = null;
 let server: Server | null = null;
+/** The second listener (see network.ts): null unless the switch file in the program folder turns it on. */
+let network: NetworkListener | null = null;
 let origin = '';
 /** SHA-256 of the certificate the engine made at this start; the only one the window accepts from the engine. */
 let engineFingerprint = '';
@@ -77,6 +80,8 @@ async function startEngine(): Promise<void> {
   if (port !== wanted) writeShell({ port });
   origin = `https://127.0.0.1:${port}`;
   if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
+  // Off unless hub.json in the program folder says so. A failure here (certificate, port taken) must not stop the app from opening.
+  try { network = await startNetworkListener({ settings: readHubSwitch(app.getPath('userData')), secrets }); } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
 }
 
 function currentCompanyFile(): string | undefined {
@@ -255,7 +260,7 @@ if (!app.requestSingleInstanceLock()) {
     const f = currentCompanyFile();
     if (f) writeShell({ lastCompany: f });
   });
-  app.on('will-quit', () => { try { server?.close(); workspace?.close(); } catch { /* closing */ } });
+  app.on('will-quit', () => { try { server?.close(); void network?.close(); workspace?.close(); } catch { /* closing */ } });
   // A page that has crashed or hung must not leave the books half open.
   // After an error nobody expected, the state of the books in memory is unknown: make a backup, say so, and start again clean.
   let crashing = false;

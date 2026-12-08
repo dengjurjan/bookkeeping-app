@@ -8,6 +8,7 @@ import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
 import { createCheckpointStore } from './checkpoints.ts';
+import { acquireLock, lockHolder, type HeldLock, type LockOptions } from './lock.ts';
 import { createSecretStore, type SecretStore } from './secrets.ts';
 import { ApiError, createService, type Service } from './service.ts';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
-type Current = { file: string; path: string; folder: string; db: Db; service: Service; key?: string };
+type Current = { file: string; path: string; folder: string; db: Db; service: Service; key?: string; lock: HeldLock };
 
 function validate<T>(schema: ZodType<T>, input: unknown): T {
   const r = schema.safeParse(input);
@@ -33,7 +34,7 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 const MAX_FILE_PASSWORD_TRIES = 5;
 const FILE_LOCK_SECONDS = [60, 300, 900];
 
-export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean; /** where this computer keeps its AI keys; the desktop passes one under the operating system's protection */ secrets?: SecretStore; /** where the list of companies kept outside the main folder is written; the desktop passes one in the program's own data */ registryPath?: string }) {
+export function createWorkspace(opts: { dataDir: string; deviceId?: string; clock?: () => Date; requireApprovedPaths?: boolean; /** how the company-file lock decides who holds a file; tests stand in for a second computer */ lock?: LockOptions; /** where this computer keeps its AI keys; the desktop passes one under the operating system's protection */ secrets?: SecretStore; /** where the list of companies kept outside the main folder is written; the desktop passes one in the program's own data */ registryPath?: string }) {
   const dataDir = opts.dataDir;
   const registryPath = opts.registryPath ?? join(dataDir, 'companies.json');
   const secrets = opts.secrets ?? createSecretStore(join(dataDir, 'private'));
@@ -149,12 +150,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     });
   }
 
-  function makeCurrent(file: string, db: Db, key: string | undefined, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
+  function makeCurrent(file: string, db: Db, key: string | undefined, lock: HeldLock, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
     const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;
-    cur = { file, path: filePath(file), folder: folderOf(file), db, service, key };
+    cur = { file, path: filePath(file), folder: folderOf(file), db, service, key, lock };
     try { previous?.db.close(); } catch { /* ignore */ }
+    previous?.lock.release();
     return info();
   }
 
@@ -181,11 +183,14 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const encrypted = isEncryptedFile(path);
     if (encrypted && !password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
     if (encrypted) refuseWhileLocked(file, 'file');
+    // One engine per company file: the lock is taken before the file is opened, and given back if opening fails.
+    const lock = acquireLock(path, opts.lock);
     try {
       const db = openDb(path, encrypted ? { key: password } : {});
       tries.delete(file);
-      return makeCurrent(file, db, encrypted ? password : undefined);
+      try { return makeCurrent(file, db, encrypted ? password : undefined, lock); } catch (e) { try { db.close(); } catch { /* ignore */ } throw e; }
     } catch (e) {
+      lock.release();
       if (e instanceof WrongPasswordError) {
         recordWrongPassword(file);
         throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.');
@@ -213,13 +218,16 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const unregister = () => { if (folder === dataDir) return; const r = readRegistry(); delete r[file]; writeRegistry(r); };
     // With a password the file is encrypted before the first byte is written, never created readable and locked afterwards.
     let db: Db;
-    try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { unregister(); dropFolder(); throw e; }
+    let lock: HeldLock;
+    try { lock = acquireLock(path, opts.lock); } catch (e) { unregister(); dropFolder(); throw e; }
+    try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { lock.release(); unregister(); dropFolder(); throw e; }
     try {
-      const out = makeCurrent(file, db, c.password || undefined, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
+      const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
       if (approved) approvedFolders.delete(c.folder as string);
       return { ...out, encrypted: !!c.password };
     } catch (e) {
       try { db.close(); } catch { /* ignore */ }
+      lock.release();
       for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* ignore */ } }
       unregister();
       dropFolder();
@@ -334,6 +342,9 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       createCheckpointStore(dataDir, r.file).clear();
       return { file: r.file, name: r.file, backup: null };
     }
+    // Never delete a file another engine has open (here or on another computer).
+    const holder = lockHolder(path, opts.lock);
+    if (holder) throw new ApiError(409, 'file_in_use', `This company file is open ${holder.machine ? `on ${holder.machine}` : 'elsewhere'} right now, so it cannot be deleted. Close it there first.`);
     const expected = (!isEncryptedFile(path) ? peekCompanyName(path) : null) ?? r.file;
     if (r.confirm !== expected)
       throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${expected} exactly to confirm` }]);
@@ -377,6 +388,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
 
   function close() {
     try { cur?.db.close(); } catch { /* ignore */ }
+    cur?.lock.release();
     cur = null;
   }
 
