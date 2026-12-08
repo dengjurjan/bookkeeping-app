@@ -1,7 +1,6 @@
 // Deleting a company file: only a file that is not open, only after its name is typed, a safety copy by default, and never a backup.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +8,7 @@ import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const world = () => {
@@ -58,7 +58,7 @@ test('over HTTP: needs the right to manage files, and the delete is written to t
   t.after(() => { server.close(); done(); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown) => {
-    const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, json: (await r.json()) as any };
   };
   assert.equal((await call('POST', '/api/company/delete', { file: a, confirm: 'nope' })).status, 422);

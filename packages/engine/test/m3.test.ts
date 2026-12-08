@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { request } from 'node:http';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { EncryptedFileError, MIGRATIONS, WrongPasswordError, changeKey, isEncryptedFile, openDb } from '../src/db.ts';
@@ -13,6 +11,7 @@ import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, request, fetch } from './secure.ts';
 
 const PW = 'correct horse battery';
 const PW2 = 'another long passphrase';
@@ -478,7 +477,7 @@ async function startServer(t: { after: (f: () => void) => void }, dir: string, p
   t.after(() => { server.close(); ws.close(); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, {
       method,
       headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -546,7 +545,7 @@ test('HTTP: other websites and odd requests are refused', async (t) => {
   assert.equal((await raw({ 'content-type': 'application/json' }, 'POST', '/api/accounts', JSON.stringify({ pad: 'x'.repeat(1_100_000) }))).status, 413);
   assert.equal((await call('GET', '/api/nothing-here')).status, 404);
   assert.equal((await call('GET', '/api/session')).status, 200);
-  assert.equal((await raw({ origin: `http://127.0.0.1:${port}`, host: `127.0.0.1:${port}` })).status, 200); // the app's own pages are fine
+  assert.equal((await raw({ origin: `https://127.0.0.1:${port}`, host: `127.0.0.1:${port}` })).status, 200); // the app's own pages are fine
   assert.equal((await raw({ origin: 'null' })).status, 403);                              // sandboxed pages send a null origin
 });
 

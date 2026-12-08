@@ -2,7 +2,6 @@
 // own (raw SQL, as if the engine were bypassed), the permissions, the HTTP routes and the health check.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +15,7 @@ import { avatarProblem, initialsOf, shownName } from '../src/profile.ts';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const PW = 'a long enough passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
@@ -288,7 +288,7 @@ test('over HTTP: sign in, set and fetch a picture, change a name; others are ref
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, o: { body?: unknown; token?: string } = {}) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, {
       method, headers: { ...(o.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(o.token ? { authorization: `Bearer ${o.token}` } : {}) },
       body: o.body === undefined ? undefined : JSON.stringify(o.body),
     });

@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +15,7 @@ import { createApp } from '../src/server.ts';
 import { parseCsv, toCsv } from '../src/dataio.ts';
 import { secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 const healthy = (svc: Service) => {
@@ -511,7 +511,7 @@ test('HTTP: a large upload gets through, downloads are safe, CSV and the full ex
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const raw = (method: string, path: string, body?: unknown) =>
-    fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+    fetch(`https://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
   const call = async (method: string, path: string, body?: unknown) => { const r = await raw(method, path, body); return { status: r.status, json: (await r.json()) as any }; };
   const cust = (await call('POST', '/api/customers', { name: 'Http Customer', termsDays: 30 })).json;
   const big = Buffer.concat([PDF, Buffer.alloc(3_000_000, 7)]);

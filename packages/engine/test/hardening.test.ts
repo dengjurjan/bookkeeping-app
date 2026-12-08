@@ -4,14 +4,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'node:http';
-import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { sameOrigin } from '../src/origin.ts';
 import { createApp, limitRequests } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { checkBuild } from '../../desktop/release-guard.mjs';
 import { removeDir } from './remove-dir.ts';
+import { createServer, request, fetch } from './secure.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (p: string) => readFileSync(join(here, p), 'utf8');
@@ -46,11 +45,11 @@ test('V14: a request from the same host but another scheme or port is refused', 
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
-  const get = (origin?: string) => fetch(`http://127.0.0.1:${port}/api/session`, { headers: origin ? { origin } : {} }).then((r) => r.status);
+  const get = (origin?: string) => fetch(`https://127.0.0.1:${port}/api/session`, { headers: origin ? { origin } : {} }).then((r) => r.status);
   assert.equal(await get(), 200);
-  assert.equal(await get(`http://127.0.0.1:${port}`), 200);
-  assert.equal(await get(`https://127.0.0.1:${port}`), 403, 'https is not the http origin');
-  assert.equal(await get(`http://127.0.0.1:${port + 1}`), 403);
+  assert.equal(await get(`https://127.0.0.1:${port}`), 200);
+  assert.equal(await get(`http://127.0.0.1:${port}`), 403, 'http is not the https origin');
+  assert.equal(await get(`https://127.0.0.1:${port + 1}`), 403);
   assert.equal(await get('http://evil.test'), 403);
   assert.equal(await get('null'), 403);
 
@@ -75,8 +74,8 @@ test('V05: the engine puts time limits on how a request arrives', () => {
   assert.ok(s.headersTimeout > 0 && s.headersTimeout <= 30_000);
   assert.ok(s.requestTimeout > 0 && s.requestTimeout <= 300_000);
   assert.ok(s.keepAliveTimeout > 0 && s.keepAliveTimeout <= 10_000);
-  assert.match(read('../src/server.ts'), /limitRequests\(createServer\(createApp\(workspace/, 'the standalone engine uses them');
-  assert.match(read('../../desktop/src/main.ts'), /limitRequests\(createServer\(createApp\(/, 'and so does the desktop app');
+  assert.match(read('../src/server.ts'), /limitRequests\(createSecureServer\(creds, createApp\(workspace/, 'the standalone engine uses them, and speaks TLS');
+  assert.match(read('../../desktop/src/main.ts'), /limitRequests\(createSecureServer\(creds, createApp\(/, 'and so does the desktop app');
 });
 
 test('V07: the standalone engine keeps no request log unless asked', () => {
@@ -220,7 +219,7 @@ test('V01: with the secret set, a request without it is refused even though auto
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
-  const status = (path: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, { headers }).then((r) => r.status);
+  const status = (path: string, headers: Record<string, string> = {}) => fetch(`https://127.0.0.1:${port}${path}`, { headers }).then((r) => r.status);
   for (const p of ['/api/session', '/api/accounts', '/api/company', '/api/company/files']) {
     assert.equal(await status(p), 403, `${p} without the secret`);
     assert.equal(await status(p, { 'x-books-secret': 'b'.repeat(64) }), 403, `${p} with a wrong secret`);

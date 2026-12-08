@@ -2,7 +2,6 @@
 // books made untrue, through the engine and then straight through the database, and require every attempt to be refused.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +14,7 @@ import { detectDelimiter, orderAndCheck, parseDate, parseMoney, readTable, type 
 import { parseAmount, type BankMapping } from '../../shared/src/index.ts';
 import { secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const PW = 'a long enough passphrase';
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
@@ -525,7 +525,7 @@ test('the routes: preview, import, list, decide, original file, remove; errors c
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const raw = (method: string, path: string, body?: unknown) =>
-    fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+    fetch(`https://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
   const call = async (method: string, path: string, body?: unknown) => { const r = await raw(method, path, body); return { status: r.status, json: (await r.json()) as any }; };
   const accounts = (await call('GET', '/api/accounts')).json as any[];
   const bank = accounts.find((a) => a.code === '1000').id;

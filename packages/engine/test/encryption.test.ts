@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { scryptSync, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -12,6 +11,7 @@ import { createApp } from '../src/server.ts';
 import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const NAME = 'Zebra Mango Ledger Co';
 const PW = 'the file passphrase 123';
@@ -101,7 +101,7 @@ test('the developer log never holds a password, a token or a file password', asy
   t.after(() => { server.close(); ws.close(); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return res.json().catch(() => null) as Promise<any>;
   };
   const oid = (await call('GET', '/api/users'))[0].id;

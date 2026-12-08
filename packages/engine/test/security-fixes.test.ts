@@ -2,13 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, fetch } from './secure.ts';
 
 const PW = 'a long enough passphrase';
 
@@ -21,7 +21,7 @@ async function start(t: { after: (f: () => void) => void }, o: { secret?: string
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, x: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, {
       method, headers: { ...(x.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(x.token ? { authorization: `Bearer ${x.token}` } : {}), ...(o.secret ? { 'x-books-secret': o.secret } : {}), ...x.headers },
       body: x.body === undefined ? undefined : JSON.stringify(x.body),
     });
@@ -51,7 +51,7 @@ test('S1: without the shell\'s secret nothing is answered, not even with automat
       assert.equal(r.json?.error?.code, 'no_secret');
     }
     // and with no header at all
-    const bare = await fetch(`http://127.0.0.1:${port}${path}`, { method });
+    const bare = await fetch(`https://127.0.0.1:${port}${path}`, { method });
     assert.equal(bare.status, 403, `${method} ${path} without the header`);
   }
 });
@@ -130,7 +130,7 @@ test('S4: a deeply nested body cannot crash the engine, with the developer log o
   for (const devLog of [true, false]) {
     const { call, port } = await start(t, { devLog });
     for (const body of ['['.repeat(400_000) + ']'.repeat(400_000), '{"a":'.repeat(80_000) + '1' + '}'.repeat(80_000)]) {
-      const r = await fetch(`http://127.0.0.1:${port}/api/customers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      const r = await fetch(`https://127.0.0.1:${port}/api/customers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       assert.ok([400, 413, 422].includes(r.status), `devLog ${devLog}: status ${r.status}`);
     }
     assert.equal((await call('GET', '/api/session')).status, 200, 'the engine is still alive');
@@ -384,7 +384,7 @@ test('S16: the built screens may not run or load inline style blocks, only style
   const server = createServer(createApp(ws, { uiDir: ui }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
-  const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  const res = await fetch(`https://127.0.0.1:${(server.address() as AddressInfo).port}/`);
   const csp = res.headers.get('content-security-policy') ?? '';
   assert.match(csp, /style-src 'self'; style-src-attr 'unsafe-inline'/);
   assert.ok(!/style-src 'self' 'unsafe-inline'/.test(csp));

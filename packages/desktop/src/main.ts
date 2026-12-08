@@ -2,13 +2,14 @@
 // computer can reach, and shows them in a locked-down window. The engine, not the shell, owns every rule about the books;
 // the shell only opens windows, picks files and keeps a second copy of the program from running at once.
 import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
-import { createServer, type Server } from 'node:http';
+import type { Server } from 'node:https';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { createApp, limitRequests } from '../../engine/src/server.ts';
+import { createSecureServer, judgeEngineCertificate, makeLoopbackCertificate } from '../../engine/src/tls.ts';
 import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir } from '../../engine/src/data-dir.ts';
@@ -38,6 +39,8 @@ function writeShell(v: { lastCompany?: string; port?: number }) {
 let workspace: Workspace | null = null;
 let server: Server | null = null;
 let origin = '';
+/** SHA-256 of the certificate the engine made at this start; the only one the window accepts from the engine. */
+let engineFingerprint = '';
 let mainWindow: BrowserWindow | null = null;
 let startupProblem: string | null = null;
 /** Made fresh every time the program starts. Only this window's own requests carry it, so no other program on the computer can use the engine. */
@@ -58,7 +61,11 @@ async function startEngine(): Promise<void> {
     }
   }
   const uiDir = join(here, 'ui');
-  server = limitRequests(createServer(createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET })));
+  // Encrypted even though it never leaves this computer: a certificate made now and kept in memory only, which the window trusts by its
+  // fingerprint and nothing else (see lockDownSession).
+  const creds = makeLoopbackCertificate();
+  engineFingerprint = creds.fingerprint;
+  server = limitRequests(createSecureServer(creds, createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET })));
   // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
   // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
   const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
@@ -66,7 +73,7 @@ async function startEngine(): Promise<void> {
   try { await listenOn(wanted && wanted > 1024 ? wanted : 0); } catch { server.removeAllListeners('error'); await listenOn(0); }
   const port = (server.address() as AddressInfo).port;
   if (port !== wanted) writeShell({ port });
-  origin = `http://127.0.0.1:${port}`;
+  origin = `https://127.0.0.1:${port}`;
   if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
 }
 
@@ -78,6 +85,12 @@ function currentCompanyFile(): string | undefined {
 // ------------------------------------------------------------------ window and safety
 function lockDownSession() {
   const ses = session.defaultSession;
+  // The engine's address is trusted only when it presents the certificate made at this start. Any other certificate for it, however valid it
+  // looks, is refused, so another program that has taken the port cannot pose as the engine. Every other address is judged as usual.
+  ses.setCertificateVerifyProc((request, cb) => {
+    const verdict = judgeEngineCertificate(request.hostname, request.certificate.data, engineFingerprint);
+    cb(verdict === 'accept' ? 0 : verdict === 'refuse' ? -2 : -3); // -3: not ours, Chromium's own verdict
+  });
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   ses.setPermissionCheckHandler(() => false);
   // Every request the window makes to the engine carries the secret, added here, below the page, so the page's own scripts never see it.

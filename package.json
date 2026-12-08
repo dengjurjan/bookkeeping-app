@@ -16,10 +16,13 @@
     "desktop:dist": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs mac",
     "desktop:release": "node packages/desktop/build.mjs && BOOKS_RELEASE=1 node packages/desktop/pack.mjs mac",
     "package:source": "node scripts/package-source.mjs",
-    "seed": "node scripts/seed-sample.ts"
+    "seed": "node scripts/seed-sample.ts",
+    "dev:trust": "node scripts/dev-trust.ts",
+    "dev:untrust": "node scripts/dev-trust.ts --remove"
   },
   "dependencies": {
     "better-sqlite3-multiple-ciphers": "^13.2.0",
+    "node-forge": "1.4.4",
     "pdfjs-dist": "6.5.438",
     "pdfkit": "^0.21.0",
     "react": "^19.3.1",
@@ -28,6 +31,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/node-forge": "1.3.14",
     "@types/pdfkit": "^0.17.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

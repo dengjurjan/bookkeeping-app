@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, contentDisposition } from '../src/server.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, request, fetch } from './secure.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER_SRC = readFileSync(join(here, '../src/server.ts'), 'utf8');
@@ -41,7 +41,7 @@ async function start(t: { after: (f: () => void) => void }) {
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, o: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, {
       method, headers: { ...(o.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(o.token ? { authorization: `Bearer ${o.token}` } : {}), ...o.headers },
       body: o.body === undefined ? undefined : JSON.stringify(o.body),
     });
@@ -125,7 +125,7 @@ test('another website cannot make the engine do anything, whatever the address',
   }
   assert.deepEqual(bad, []);
   // a plain HTML form cannot send JSON, so it cannot post at all
-  const form = await fetch(`http://127.0.0.1:${(await start(t)).port}/api/customers`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'name=x' });
+  const form = await fetch(`https://127.0.0.1:${(await start(t)).port}/api/customers`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'name=x' });
   assert.equal(form.status, 415);
 });
 

@@ -103,13 +103,18 @@ It is created in the project's `data/` folder. Open it from **Administration →
 
 Node.js can live in the project folder (`.tools/node`), so nothing has to be installed system-wide.
 
+Everything the engine says is encrypted (TLS), in development too, so the page and the engine need a development certificate. Make and trust it once (it asks you to confirm, adds only that one certificate for your user, and covers `localhost` only):
+
 ```bash
 source ./env.sh          # puts the project-local Node on your PATH (skip if you installed Node yourself)
-npm run engine           # engine API on http://127.0.0.1:4000
-npm run ui               # UI on http://localhost:5173 (second terminal)
+npm run dev:trust        # once: makes .dev-certs/ and trusts it. Undo with: npm run dev:untrust
+npm run engine           # engine API on https://127.0.0.1:4000
+npm run ui               # UI on https://localhost:5173 (second terminal)
 npm test                 # unit, trigger and random-sequence tests
 npm run typecheck
 ```
+
+On Linux there is no single way to trust a certificate: the script tells you which file to add to your browser's trusted certificates. The packaged app needs none of this: it makes its own certificate in memory every time it starts, and its window trusts only that one.
 
 To run a second, separate engine (for example to experiment): `node packages/engine/src/server.ts --port 4001 --dir /some/other/folder`.
 

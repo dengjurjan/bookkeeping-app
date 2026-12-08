@@ -2,7 +2,6 @@
 // and bring a backup in from anywhere on the computer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +11,7 @@ import { FileTooNewError, MIGRATIONS, openDb } from '../src/db.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer, request, fetch } from './secure.ts';
 
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.constructor?.name ?? e.message; } };
 const tmp = (t: { after: (f: () => void) => void }, prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); t.after(() => removeDir(d)); return d; };
@@ -148,10 +148,10 @@ test('HTTP: importing a backup needs the owner and logs what happened', async (t
   const stick = join(dir, 'stick.books');
   const b = ws.backupNow();
   copyFileSync(join(dir, 'data', 'backups', b.file), stick);
-  const call = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const call = (path: string, body: unknown) => fetch(`https://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const ok = await call('/api/company/backups/import', { path: stick });
   assert.equal(ok.status, 200);
   assert.equal((await call('/api/company/backups/import', { path: join(dir, 'secret.txt') })).status, 422);
-  const audit = await (await fetch(`http://127.0.0.1:${port}/api/audit`)).json() as any[];
+  const audit = await (await fetch(`https://127.0.0.1:${port}/api/audit`)).json() as any[];
   assert.ok(audit.some((r) => r.action === 'backup_import'));
 });

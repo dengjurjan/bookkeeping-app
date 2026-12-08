@@ -15,6 +15,7 @@ import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
+import { createServer as createSecureTestServer, fetch } from './secure.ts';
 /** The stand-in helper is a shell script, which Windows cannot run. */
 const noShell = process.platform === 'win32' ? 'the stand-in helper is a shell script' : false;
 
@@ -42,7 +43,7 @@ async function fakeApi(handle: (req: Seen, n: number) => Reply) {
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; // the stand-in for another company's server, not the engine
   process.env.BOOKS_ANTHROPIC_URL = url; process.env.BOOKS_OPENAI_URL = url;
   return { seen, url, close: () => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections(); }) };
 }
@@ -466,12 +467,12 @@ test('the key is nowhere in the company file, a backup, an export or the develop
   ws.create({ name: 'Zebra Mango Ledger Co' });
   const svc = ws.service!;
   const app = createApp(ws, { devLog: true });
-  const server = createServer(app);
+  const server = createSecureTestServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); });
   const port = (server.address() as AddressInfo).port;
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json().catch(() => null) as any };
   };
   svc.as('user-owner', () => secureOwner(svc));
@@ -487,7 +488,7 @@ test('the key is nowhere in the company file, a backup, an export or the develop
   const outsideSecrets = everything(dir).filter((f) => !f.file.startsWith(join(dir, 'private') + sep)); // the key's own store is the one place it may be (join, not a slash: Windows paths use backslashes)
   assert.ok(outsideSecrets.length >= 2, 'the company file and its backup were looked at');
   for (const f of outsideSecrets) assert.ok(!f.bytes.includes(Buffer.from(KEY_A)), `${f.file} must not hold the key`);
-  const exp = await fetch(`http://127.0.0.1:${port}/api/export/full`, { headers: { authorization: `Bearer ${login.token}` } });
+  const exp = await fetch(`https://127.0.0.1:${port}/api/export/full`, { headers: { authorization: `Bearer ${login.token}` } });
   assert.ok(!Buffer.from(await exp.arrayBuffer()).includes(Buffer.from(KEY_A)), 'a full export does not hold the key');
   const log = JSON.stringify((await call('GET', '/api/dev/log', undefined, login.token)).json);
   assert.ok(log.length > 200 && !log.includes(KEY_A), 'the developer log does not show the key');

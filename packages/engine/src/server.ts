@@ -1,6 +1,8 @@
-// HTTP API. Binds to 127.0.0.1 only. The same contract will be served from the cloud later.
+// HTTPS API. Binds to 127.0.0.1 only, and speaks TLS only: a request that did not arrive over TLS is refused (see checkOrigin). The same
+// contract will be served from the cloud later.
 //
 // Safety rules enforced here, before any route runs:
+//  - Only requests that arrived over TLS are served, whatever created the server. There is no setting that turns this off.
 //  - Only requests addressed to localhost are served (stops DNS-rebinding tricks).
 //  - A request that carries an Origin must be same-origin (stops other web pages from using the app).
 //  - A request body must be JSON with a JSON content type (a web page cannot send that cross-origin without permission).
@@ -9,7 +11,7 @@
 //    window makes). Any other program on the computer, which cannot know it, is refused before anything else happens, even if automatic
 //    sign-in is on.
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -21,6 +23,8 @@ import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
 import type { VoidKind } from './sales.ts';
 import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
+import { createSecureServer, isSecure } from './tls.ts';
+import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
 const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
@@ -93,11 +97,13 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
   }
 
   function checkOrigin(req: IncomingMessage) {
+    // Nothing is ever answered in the clear, including on this computer's own address.
+    if (!isSecure(req)) throw new ApiError(403, 'insecure_channel', 'This engine only answers over a secure (TLS) connection');
     const host = req.headers.host ?? '';
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
     const origin = req.headers.origin;
-    // The whole origin must match, scheme included: this engine speaks plain http on the loopback address, so https://localhost:4000 is another site.
-    if (origin && !sameOrigin(origin, `http://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
+    // The whole origin must match, scheme included: this engine speaks https only, so http://localhost:4000 is another site.
+    if (origin && !sameOrigin(origin, `https://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
   }
 
   /** The shell's secret, when there is one: constant-time, and a request without it never reaches any route. */
@@ -562,7 +568,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // The developer log keeps (redacted) request and response bodies in memory, so it is off unless asked for: BOOKS_DEV_LOG=1 (the `engine` script sets it).
   // Every request needs the secret (see secret.ts); the development proxy reads it from .engine-secret-<port> at the project root.
   const secret = engineSecret(resolve(here, `../../../.engine-secret-${port}`)); // one file per port: several engines can run side by side
-  limitRequests(createServer(createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret }))).listen(port, '127.0.0.1', () => {
-    console.log(`Engine listening on http://127.0.0.1:${port}  (company folder: ${dataDir})`);
+  // Encrypted like everything else: it uses the development certificate (see dev-cert.ts), which the development page trusts too.
+  const creds = loadDevCredentials(resolve(here, '../../..'));
+  if (!creds) { console.error(DEV_CERT_HELP); process.exit(1); }
+  limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret }))).listen(port, '127.0.0.1', () => {
+    console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
 }
