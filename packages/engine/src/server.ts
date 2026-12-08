@@ -25,7 +25,8 @@ import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
-import { readHubSwitch, startNetworkListener } from './network.ts';
+import { readHubSwitch, startNetworkListener, hostsOfThisComputer } from './network.ts';
+import { HUB_PROTOCOL, createHub, type Hub } from './hub.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
 const DEFAULT_BODY = 1_000_000;
@@ -70,7 +71,19 @@ export function limitRequests<T extends { headersTimeout: number; requestTimeout
   return server;
 }
 
-export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?: string; secret?: string } = {}) {
+export function createApp(workspace: Workspace, opts: {
+  devLog?: boolean; uiDir?: string; secret?: string;
+  /** The devices and join codes of this computer. Needed for the network side; on the loopback side it enables the owner's device screens. */
+  hub?: Hub;
+  /** Which listener this handler serves. 'network' is the local-network side: device credential required, never an automatic user, the Host must name this computer. */
+  channel?: 'loopback' | 'network';
+  /** The names and addresses this computer answers to on the network (network channel only). */
+  allowedHosts?: () => string[];
+} = {}) {
+  const network = opts.channel === 'network';
+  if (network && !opts.hub) throw new Error('The network side needs the list of devices');
+  let refusedAt = 0;
+  let refusedSince = 0;
   const uiRoot = opts.uiDir ? resolve(opts.uiDir) : null;
   const log: LogEntry[] = [];
   let seq = 0;
@@ -102,6 +115,14 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     // Nothing is ever answered in the clear, including on this computer's own address.
     if (!isSecure(req)) throw new ApiError(403, 'insecure_channel', 'This engine only answers over a secure (TLS) connection');
     const host = req.headers.host ?? '';
+    if (network) {
+      // The network side answers to this computer's own name and addresses, never to localhost (the window uses the other listener).
+      const bare = host.toLowerCase().replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1');
+      if (!(opts.allowedHosts ?? hostsOfThisComputer)().includes(bare)) throw new ApiError(403, 'bad_host', 'This server does not answer to that name.');
+      const o = req.headers.origin;
+      if (o && !sameOrigin(o, `https://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
+      return;
+    }
     if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
     const origin = req.headers.origin;
     // The whole origin must match, scheme included: this engine speaks https only, so http://localhost:4000 is another site.
@@ -110,6 +131,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
 
   /** The shell's secret, when there is one: constant-time, and a request without it never reaches any route. */
   function secretOk(req: IncomingMessage): boolean {
+    if (network) return true; // the per-launch secret belongs to the window; the network side uses device credentials instead
     if (!opts.secret) return true;
     const given = req.headers['x-books-secret'];
     if (typeof given !== 'string') return false;
@@ -131,7 +153,59 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
       if (!user) throw new ApiError(401, 'session_expired', 'Your session has ended. Sign in again.');
       return { user, token };
     }
-    return { user: service.autoSignInUser(), token: null };
+    return { user: network ? null : service.autoSignInUser(), token: null }; // never an automatic user from the network
+  }
+
+  /** The owner's side of connected computers. Only on the loopback listener (the server's own window), and only for a user who manages users. */
+  function devicesRoute(service: Service, method: string, path: string, userId: string): unknown {
+    service.requirePerm('users.manage');
+    const hub = opts.hub;
+    if (!hub) throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
+    let m: RegExpMatchArray | null;
+    if (method === 'GET' && path === '/api/devices') return { running: hub.enabled, fingerprint: hub.fingerprint, devices: hub.list(), pendingCode: hub.pendingCode() };
+    if (method === 'POST' && path === '/api/devices/join-code') {
+      if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
+      const c = hub.issueJoinCode();
+      service.logSecurityEvent('join_code_made', { expiresAt: c.expiresAt }, userId);
+      return { ...c, fingerprint: hub.fingerprint };
+    }
+    if (method === 'DELETE' && path === '/api/devices/join-code') { hub.cancelJoinCode(); service.logSecurityEvent('join_code_cancelled', {}, userId); return { cancelled: true }; }
+    if (method === 'DELETE' && (m = path.match(/^\/api\/devices\/([\w-]{1,64})$/))) {
+      const gone = hub.remove(m[1]);
+      if (!gone) throw new ApiError(404, 'not_found', 'That computer is not in the list.');
+      service.logSecurityEvent('device_removed', { id: gone.id, name: gone.name }, userId);
+      return { removed: gone };
+    }
+    throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
+  }
+
+  /** A line in the audit trail about the network side, when a company is open. A failure to write it never changes the answer. */
+  function auditSecurity(action: string, detail: unknown) {
+    try { workspace.service?.logSecurityEvent(action, detail); } catch { /* the refusal is what matters */ }
+  }
+
+  /**
+   * Who may do what on the network side, decided before anything is read or run. Returns 'join' for the one request that needs no credential.
+   * Everything about the files on this computer's disk, the devices themselves and the automatic user stays at the server.
+   */
+  function gateNetwork(req: IncomingMessage, method: string, path: string): 'join' | 'device' | 'ping' {
+    if (!path.startsWith('/api/')) throw new ApiError(404, 'not_found', 'Not found');
+    if (req.headers['x-books-protocol'] !== String(HUB_PROTOCOL)) throw new ApiError(426, 'update_required', 'This server and this program are different versions. Update the program on the computer that is out of date.');
+    if (method === 'POST' && path === '/api/hub/join') return 'join';
+    const device = opts.hub!.verify(req.headers['x-books-device']);
+    if (!device) {
+      // Recorded at most once a minute, with a count, so a stranger on the network cannot fill the audit trail.
+      refusedSince += 1;
+      const t = Date.now();
+      if (t - refusedAt > 60_000) { refusedAt = t; auditSecurity('device_refused', { requests: refusedSince }); refusedSince = 0; }
+      throw new ApiError(401, 'device_required', 'This computer has not joined this server, or was removed from it.');
+    }
+    opts.hub!.touch(device.id);
+    if (method === 'GET' && path === '/api/hub/ping') return 'ping';
+    const serverOnly = path.startsWith('/api/hub/') || path.startsWith('/api/devices') || path === '/api/session/auto-sign-in' || path.startsWith('/api/dev/')
+      || (path.startsWith('/api/company/'));
+    if (serverOnly) throw new ApiError(403, 'server_only', 'That can only be done at the server.');
+    return 'device';
   }
 
   function route(service: Service, method: string, path: string, query: URLSearchParams, body: unknown, token: string | null, userId: string): unknown {
@@ -139,6 +213,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     if (method === 'POST' && path === '/api/session/logout') return token ? service.logout(token) : { signedOut: true };
     if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
+    if (path === '/api/devices' || path.startsWith('/api/devices/')) return devicesRoute(service, method, path, userId);
     if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
     if (method === 'POST' && path === '/api/sessions/sign-out-others') return service.signOutOthers(token);
     if (method === 'POST' && (m = path.match(/^\/api\/users\/([\w-]{1,64})\/sign-out$/))) return service.endSessionsOf(m[1]);
@@ -485,8 +560,20 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
     let actingUserId: string | null = null;
     try {
       checkOrigin(req);
+      const gate = network ? gateNetwork(req, method, url.pathname) : null;
       reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
+      if (gate === 'join') {
+        const r = opts.hub!.join((reqBody && typeof reqBody === 'object' ? reqBody : {}) as { code?: unknown; name?: unknown });
+        if (r.ok) {
+          auditSecurity('device_joined', { id: r.device.id, name: r.device.name });
+          payload = { deviceId: r.device.id, credential: r.credential, name: r.device.name };
+        } else if (r.reason === 'locked') throw new ApiError(429, 'locked', `Too many wrong codes. Try again in ${r.retryAfterSeconds} seconds.`);
+        else if (r.reason === 'bad_request') throw new ApiError(422, 'validation_failed', 'Enter the code and a name for this computer.');
+        else if (r.reason === 'too_many_devices') throw new ApiError(409, 'too_many_devices', 'This server already has the most computers it allows. Remove one first.');
+        else { auditSecurity('device_join_failed', { reason: r.reason }); throw new ApiError(403, 'bad_join_code', 'That code is not valid. Ask the owner for a new one.'); }
+      } else if (gate === 'ping') payload = { protocol: HUB_PROTOCOL, ok: true };
+      else {
       const pub = companyRoute(req, method, path, reqBody);
       if (pub !== undefined) payload = pub;
       else {
@@ -510,6 +597,7 @@ export function createApp(workspace: Workspace, opts: { devLog?: boolean; uiDir?
             binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };
           } else payload = out instanceof Promise ? await out : out;
         }
+      }
       }
     } catch (e) {
       if (e instanceof ApiError) {
@@ -567,6 +655,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`${first} is encrypted. Open it from the app with its password.`);
     else throw e;
   }
+  const hub = createHub({ dir: resolve(dataDir, 'private') }); // this computer's connected devices (see hub.ts)
   const port = Number(arg('--port') ?? process.env.PORT ?? 4000);
   // The developer log keeps (redacted) request and response bodies in memory, so it is off unless asked for: BOOKS_DEV_LOG=1 (the `engine` script sets it).
   // Every request needs the secret (see secret.ts); the development proxy reads it from .engine-secret-<port> at the project root.
@@ -574,11 +663,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // Encrypted like everything else: it uses the development certificate (see dev-cert.ts), which the development page trusts too.
   const creds = loadDevCredentials(resolve(here, '../../..'));
   if (!creds) { console.error(DEV_CERT_HELP); process.exit(1); }
-  limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret }))).listen(port, '127.0.0.1', () => {
+  limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
   // The second listener: off unless <company folder>/private/hub.json turns it on (see network.ts).
-  startNetworkListener({ settings: readHubSwitch(resolve(dataDir, 'private')), secrets: workspace.secrets })
+  startNetworkListener({ settings: readHubSwitch(resolve(dataDir, 'private')), secrets: workspace.secrets,
+    handler: createApp(workspace, { hub, channel: 'network' }), prepare: () => workspace.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint),
+  })
     .then((n) => { if (n) console.log(`Network listener on port ${n.port} (certificate ${n.fingerprint.slice(0, 16)}…)`); })
     .catch((e) => console.error(`The network listener could not start: ${e?.message ?? e}`));
 }

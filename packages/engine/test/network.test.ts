@@ -141,5 +141,5 @@ test('the loopback listener and the app start the network side only through the 
   for (const [name, text] of [['server.ts', server], ['desktop main.ts', desktop]])
     assert.ok(!/listen\([^)]*'0\.0\.0\.0'|listen\([^)]*'::'/.test(text), `${name} never binds beyond loopback itself`);
   assert.match(server, /listen\(port, '127\.0\.0\.1'/);
-  assert.match(readFileSync(join(src, 'network.ts'), 'utf8'), /createSecureServer\(creds, createNetworkHandler/, 'the network listener is made with the TLS-only helper');
+  assert.match(readFileSync(join(src, 'network.ts'), 'utf8'), /createSecureServer\(creds, o\.handler \?\? createNetworkHandler/, 'the network listener is made with the TLS-only helper');
 });

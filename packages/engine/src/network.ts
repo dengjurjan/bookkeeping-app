@@ -1,17 +1,19 @@
-// The second listener (stage 1 of the hub-and-spoke plan, docs/HUB-AND-SPOKE-PLAN.md).
+// The second listener (stages 1 and 2 of the hub-and-spoke plan, docs/HUB-AND-SPOKE-PLAN.md).
 //
 // The first listener, on 127.0.0.1, is the app's own window talking to its own engine; it is untouched by anything here. This one answers on
-// the local network, only while the switch is on, and the switch is OFF unless a file in the program folder says otherwise. There is no screen
-// for it yet and no way to turn it on from the engine's API: that is deliberate, because nothing behind it can authenticate a computer until
-// devices and sign-in rules exist (stage 2). Until then it is built TLS-only and DENY-BY-DEFAULT: every request that reaches a route is
-// refused with "not ready", and nothing of the company file is reachable through it.
+// the local network, only while the switch is on, and the switch is OFF unless a file in the program folder says otherwise (there is still no
+// screen for it). When it is on, the caller passes the app's network handler (createApp with channel 'network', see server.ts): a computer must
+// hold a device credential from hub.ts, nobody is signed in automatically, and anything about this computer's files stays at the server.
+// Without a handler every request is refused, which is what stage 1 shipped and what the tests of the listener itself use.
 //
-// Rules that are already final:
+// Rules that are final:
 //   - TLS 1.2 or later, always. A plain HTTP connection is dropped without a reply and there is no redirect.
 //   - The certificate is the server's own, made once and kept in the secret store (under the operating system's protection on the desktop),
 //     valid 5 years. It is never remade by itself: an expired one stops the listener until the owner makes a new one.
-//   - The Host header must name this computer (its name or one of its addresses), never localhost: the hub's own window uses the other listener.
-//   - Its own limits, tighter than the loopback listener's (no uploads exist yet).
+//   - The Host header must name this computer (its name or one of its addresses), never localhost: the server's own window uses the other listener.
+//   - Hub mode (see workspace.setHubMode) is switched on before anything listens: it refuses while any user has no password, and turns
+//     automatic sign-in off.
+//   - Its own limits, tighter than the loopback listener's.
 import { X509Certificate } from 'node:crypto';
 import { networkInterfaces, hostname } from 'node:os';
 import { readFileSync } from 'node:fs';
@@ -95,11 +97,20 @@ export type NetworkListener = { server: Server; port: number; fingerprint: strin
  * Starts the network listener, or returns null: when the switch is off nothing is read, made or opened (no certificate, no socket).
  * It also refuses to start with an expired certificate. `bind` is the address to listen on; the default is every network interface.
  */
-export async function startNetworkListener(o: { settings: HubSwitch; secrets: SecretStore; bind?: string; hosts?: string[]; allowedHosts?: () => string[]; now?: () => number }): Promise<NetworkListener | null> {
+export async function startNetworkListener(o: {
+  settings: HubSwitch; secrets: SecretStore; bind?: string; hosts?: string[]; allowedHosts?: () => string[]; now?: () => number;
+  /** What answers requests. Without one, every request is refused (the stage 1 behavior). */
+  handler?: RequestListener;
+  /** Runs first, after the switch is found on and before anything is made or opened; throwing stops the listener. Hub mode is turned on here. */
+  prepare?: () => void;
+  /** Called once the listener is up and again (with null) when it closes. */
+  onState?: (running: { fingerprint: string } | null) => void;
+}): Promise<NetworkListener | null> {
   if (!o.settings.enabled) return null;
+  o.prepare?.();
   const creds = loadOrMakeNetworkCredentials(o.secrets, o.hosts);
   if (creds.expires.getTime() <= (o.now ?? Date.now)()) throw new Error('The server certificate has expired. Make a new one at the server (every client will have to join again).');
-  const server = createSecureServer(creds, createNetworkHandler(o.allowedHosts));
+  const server = createSecureServer(creds, o.handler ?? createNetworkHandler(o.allowedHosts));
   // Tighter than the loopback listener: no uploads exist on this side yet, and only a handful of people use it at once.
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
@@ -109,8 +120,9 @@ export async function startNetworkListener(o: { settings: HubSwitch; secrets: Se
   // A connection that does not speak TLS (plain HTTP, a port scanner) is closed with no reply.
   server.on('tlsClientError', (_e, socket) => { socket.destroy(); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.settings.port, o.bind ?? '0.0.0.0', () => { server.off('error', reject); resolve(); }); });
+  o.onState?.({ fingerprint: creds.fingerprint });
   return {
     server, port: (server.address() as AddressInfo).port, fingerprint: creds.fingerprint, expires: creds.expires,
-    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
+    close: () => new Promise<void>((resolve) => { o.onState?.(null); server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

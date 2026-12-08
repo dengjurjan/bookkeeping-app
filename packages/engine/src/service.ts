@@ -118,7 +118,7 @@ let dummyHash: string | null = null; // used so a missing user takes as long to 
 
 export function createService(
   db: Db,
-  opts: { deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore; secrets?: SecretStore; /** Whether Apple's on-device model can be chosen on this computer. Tests on other systems pass () => true. */ appleSupported?: () => boolean } = {},
+  opts: { /** True while this computer serves other computers (hub mode): nobody is ever signed in automatically then. */ hubMode?: () => boolean; deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore; secrets?: SecretStore; /** Whether Apple's on-device model can be chosen on this computer. Tests on other systems pass () => true. */ appleSupported?: () => boolean } = {},
 ) {
   const deviceId = opts.deviceId ?? 'device-local';
   const now = () => (opts.clock ? opts.clock() : new Date()).toISOString();
@@ -862,6 +862,7 @@ export function createService(
 
   /** The user who is signed in automatically, if the company allows it. */
   function autoSignInUser(): PublicUser | null {
+    if (opts.hubMode?.()) return null; // in hub mode nobody is signed in automatically, at the server's own window either
     const id = autoId();
     const u = id ? userById(id) : undefined;
     return u && u.active === 1 ? publicUser(u) : null;
@@ -983,6 +984,24 @@ export function createService(
     log('users', userId, 'denied', { method, path: path.slice(0, 200) }, userId);
   }
 
+  /**
+   * Called when hub mode is about to be on for this company (and whenever a company is opened in hub mode). Refuses while any active user has
+   * no password of their own, then switches automatic sign-in off. Nothing changes if it refuses.
+   */
+  function prepareForHub() {
+    const missing = Number((db.prepare('SELECT COUNT(*) AS n FROM users WHERE active = 1 AND password_hash IS NULL').get() as Row).n);
+    if (missing > 0) throw new ApiError(409, 'hub_needs_passwords', `Every user needs a password before this computer can serve other computers. ${missing} ${missing === 1 ? 'user has' : 'users have'} none yet.`);
+    if (autoId()) tx(() => {
+      db.prepare('UPDATE company_settings SET auto_sign_in_user_id = NULL, updated_at = ? WHERE id = 1').run(now());
+      log('company_settings', '1', 'auto_sign_in', { userId: null, reason: 'hub mode' }, 'system');
+    });
+  }
+
+  /** Records a security event about a device (joined, refused, removed). Called by the engine, never reachable from a route by itself. */
+  function logSecurityEvent(action: string, detail: unknown, asUser = 'system') {
+    log('devices', '1', action, detail, asUser);
+  }
+
   /** Who is signed in, what they may do, and how the company signs people in. */
   function sessionFor(user: PublicUser | null) {
     return {
@@ -1070,6 +1089,7 @@ export function createService(
   /** Automatic sign-in for the desktop app. Turn it off to require a login. */
   function setAutoSignIn(userId: string | null) {
     requirePerm('users.manage');
+    if (userId !== null && opts.hubMode?.()) throw new ApiError(409, 'hub_mode', 'Automatic sign-in cannot be turned on while this computer serves other computers.');
     if (userId !== null) {
       const u = userById(userId);
       if (!u || u.active !== 1) throw new ApiError(422, 'validation_failed', 'Choose an active user', [{ path: 'userId', message: 'Choose an active user' }]);
@@ -1671,7 +1691,7 @@ export function createService(
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

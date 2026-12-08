@@ -15,6 +15,7 @@ import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
 import { readHubSwitch, startNetworkListener, type NetworkListener } from '../../engine/src/network.ts';
+import { createHub } from '../../engine/src/hub.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
@@ -70,7 +71,8 @@ async function startEngine(): Promise<void> {
   // fingerprint and nothing else (see lockDownSession).
   const creds = makeLoopbackCertificate();
   engineFingerprint = creds.fingerprint;
-  server = limitRequests(createSecureServer(creds, createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET })));
+  const hub = createHub({ dir: app.getPath('userData') }); // this computer's connected devices; the network side is below
+  server = limitRequests(createSecureServer(creds, createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub })));
   // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
   // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
   const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
@@ -81,7 +83,12 @@ async function startEngine(): Promise<void> {
   origin = `https://127.0.0.1:${port}`;
   if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
   // Off unless hub.json in the program folder says so. A failure here (certificate, port taken) must not stop the app from opening.
-  try { network = await startNetworkListener({ settings: readHubSwitch(app.getPath('userData')), secrets }); } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
+  const ws = workspace!;
+  try {
+    network = await startNetworkListener({ settings: readHubSwitch(app.getPath('userData')), secrets,
+      handler: createApp(ws, { hub, channel: 'network' }), prepare: () => ws.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint),
+    });
+  } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
 }
 
 function currentCompanyFile(): string | undefined {

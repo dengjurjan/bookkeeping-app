@@ -205,7 +205,7 @@ test('V01: the standalone engine makes a fresh secret each start, in a file only
 test('V01: the standalone engine requires the secret, and the development proxy supplies it', () => {
   const server = readFileSync(join(here, '../src/server.ts'), 'utf8');
   assert.match(server, /const secret = engineSecret\(/);
-  assert.match(server, /createApp\(workspace, \{ devLog: process\.env\.BOOKS_DEV_LOG === '1', secret \}\)/);
+  assert.match(server, /createApp\(workspace, \{ devLog: process\.env\.BOOKS_DEV_LOG === '1', secret, hub \}\)/);
   const vite = readFileSync(join(here, '../../ui/vite.config.ts'), 'utf8');
   assert.match(vite, /setHeader\('x-books-secret'/);
   assert.ok(readFileSync(join(here, '../../../.gitignore'), 'utf8').split(/\r?\n/).includes('.engine-secret*'), 'the secret files are never committed');

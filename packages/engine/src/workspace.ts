@@ -41,6 +41,8 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const backupDir = join(dataDir, 'backups');
   mkdirSync(backupDir, { recursive: true });
   let cur: Current | null = null;
+  /** True while this computer serves other computers: every company opened must be fit for it (see service.prepareForHub). */
+  let hub = false;
   const nowMs = () => (opts.clock ? opts.clock() : new Date()).getTime();
   /** Wrong file passwords, per file: after a few the file refuses every try for a while, longer each time. The count lives only as long as the program. */
   const tries = new Map<string, { fails: number; until: number; rounds: number }>();
@@ -151,7 +153,8 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, lock: HeldLock, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
+    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
+    if (hub) service.prepareForHub();
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;
     cur = { file, path: filePath(file), folder: folderOf(file), db, service, key, lock };
@@ -396,6 +399,9 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     get service(): Service | null { return cur?.service ?? null; },
     approveImportPath(path: string) { approvedPaths.add(path); },
     approveFolder(path: string) { approvedFolders.add(path); },
+    /** Turns hub mode on or off. Turning it on refuses (and changes nothing) when the open company is not fit for it. */
+    setHubMode(on: boolean) { if (on && cur) cur.service.prepareForHub(); hub = on; },
+    get hubMode() { return hub; },
     dataDir, secrets, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
   };
 }
