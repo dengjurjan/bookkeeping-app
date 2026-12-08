@@ -25,9 +25,11 @@ import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
-import { readHubSwitch, startNetworkListener, hostsOfThisComputer } from './network.ts';
+import { createHubControl, startNetworkListener, hostsOfThisComputer } from './network.ts';
+import { announce } from './discovery.ts';
 import { hostname } from 'node:os';
 import { HUB_PROTOCOL, createHub, type Hub } from './hub.ts';
+import type { HubControl } from './network.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
 export const DEFAULT_BODY = 1_000_000;
@@ -125,6 +127,8 @@ export function createApp(workspace: Workspace, opts: {
   devLog?: boolean; uiDir?: string; secret?: string;
   /** The devices and join codes of this computer. Needed for the network side; on the loopback side it enables the owner's device screens. */
   hub?: Hub;
+  /** Turns the network listener on and off (loopback side only; the owner's screen). Without it the switch is the file hub.json alone. */
+  hubControl?: HubControl;
   /** Which listener this handler serves. 'network' is the local-network side: device credential required, never an automatic user, the Host must name this computer. */
   channel?: 'loopback' | 'network';
   /** The names and addresses this computer answers to on the network (network channel only). */
@@ -199,12 +203,27 @@ export function createApp(workspace: Workspace, opts: {
   }
 
   /** The owner's side of connected computers. Only on the loopback listener (the server's own window), and only for a user who manages users. */
-  function devicesRoute(service: Service, method: string, path: string, userId: string): unknown {
+  function devicesRoute(service: Service, method: string, path: string, userId: string, body: unknown = {}): unknown {
     service.requirePerm('users.manage');
     const hub = opts.hub;
     if (!hub) throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
     let m: RegExpMatchArray | null;
     if (method === 'GET' && path === '/api/devices') return { running: hub.enabled, fingerprint: hub.fingerprint, certificate: hub.certificateInfo(), devices: hub.list(), pendingCode: hub.pendingCode() };
+    if (method === 'PUT' && path === '/api/hub/enabled') {
+      const control = opts.hubControl;
+      if (!control) throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
+      const want = (body as { enabled?: unknown } | null)?.enabled;
+      if (want !== true && want !== false) throw new ApiError(400, 'invalid', 'Say whether the server is on or off.');
+      return (async () => {
+        if (want === control.running()) return { running: want, signedOut: 0 };
+        try { if (want) await control.enable(); else await control.disable(); }
+        catch (e: any) { throw new ApiError(409, 'hub_failed', e?.message ?? 'The server could not be changed.'); }
+        service.logSecurityEvent(want ? 'server_on' : 'server_off', {}, userId);
+        // Everyone signs in again after the change, the owner too: nobody stays signed in across a change of who can reach the books.
+        const { ended } = service.endAllSessions(userId);
+        return { running: want, signedOut: ended };
+      })();
+    }
     if (method === 'POST' && path === '/api/devices/join-code') {
       if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
       const c = hub.issueJoinCode();
@@ -214,6 +233,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/hub/certificate/renew') {
       if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
       const r = hub.renewCertificate();
+      opts.hubControl?.certificateChanged();
       service.logSecurityEvent('certificate_renewed', { fingerprint: r.fingerprint, expires: r.expires, devicesRemoved: r.devicesRemoved }, userId);
       return r;
     }
@@ -261,7 +281,7 @@ export function createApp(workspace: Workspace, opts: {
     const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     if (method === 'POST' && path === '/api/session/logout') return token ? service.logout(token) : { signedOut: true };
     if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
-    if (path === '/api/devices' || path.startsWith('/api/devices/') || path.startsWith('/api/hub/')) return devicesRoute(service, method, path, userId);
+    if (path === '/api/devices' || path.startsWith('/api/devices/') || path.startsWith('/api/hub/')) return devicesRoute(service, method, path, userId, body);
     if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
     if (method === 'POST' && path === '/api/sessions/sign-out-others') return service.signOutOthers(token);
     if (method === 'POST' && (m = path.match(/^\/api\/users\/([\w-]{1,64})\/sign-out$/))) return service.endSessionsOf(m[1]);
@@ -688,13 +708,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // Encrypted like everything else: it uses the development certificate (see dev-cert.ts), which the development page trusts too.
   const creds = loadDevCredentials(resolve(here, '../../..'));
   if (!creds) { console.error(DEV_CERT_HELP); process.exit(1); }
-  limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub }))).listen(port, '127.0.0.1', () => {
+  const privateDir = resolve(dataDir, 'private');
+  const hubControl = createHubControl({
+    dir: privateDir,
+    start: (settings) => startNetworkListener({ settings, secrets: workspace.secrets,
+      handler: createApp(workspace, { hub, channel: 'network' }), prepare: () => workspace.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
+    }),
+    announce: (l) => announce({ port: l.port, fingerprint: l.fingerprint }),
+    afterDisable: () => workspace.setHubMode(false),
+  });
+  limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub, hubControl }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
-  // The second listener: off unless <company folder>/private/hub.json turns it on (see network.ts).
-  startNetworkListener({ settings: readHubSwitch(resolve(dataDir, 'private')), secrets: workspace.secrets,
-    handler: createApp(workspace, { hub, channel: 'network' }), prepare: () => workspace.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
-  })
-    .then((n) => { if (n) console.log(`Network listener on port ${n.port} (certificate ${n.fingerprint.slice(0, 16)}…)`); })
+  // The second listener: off unless the owner turned it on (<company folder>/private/hub.json remembers it; see network.ts).
+  hubControl.startFromFile()
+    .then(() => { if (hubControl.running()) console.log('Network listener is on'); })
     .catch((e) => console.error(`The network listener could not start: ${e?.message ?? e}`));
 }

@@ -136,8 +136,12 @@ test('the loopback listener and the app start the network side only through the 
   const src = resolve(fileURLToPath(new URL('../src', import.meta.url)));
   const server = readFileSync(join(src, 'server.ts'), 'utf8');
   const desktop = readFileSync(join(src, '../../desktop/src/main.ts'), 'utf8');
-  assert.match(server, /startNetworkListener\(\{ settings: readHubSwitch\(/);
-  assert.match(desktop, /startNetworkListener\(\{ settings: readHubSwitch\(/);
+  const netSrc = readFileSync(join(src, 'network.ts'), 'utf8');
+  for (const text of [server, desktop]) {
+    assert.match(text, /createHubControl\(\{/);
+    assert.match(text, /hubControl\.startFromFile\(\)/);
+  }
+  assert.match(netSrc, /startFromFile: \(\) => serial\(\(\) => up\(readHubSwitch\(o\.dir\)\)\)/, 'at launch the listener starts only from what the switch file says');
   for (const [name, text] of [['server.ts', server], ['desktop main.ts', desktop]])
     assert.ok(!/listen\([^)]*'0\.0\.0\.0'|listen\([^)]*'::'/.test(text), `${name} never binds beyond loopback itself`);
   assert.match(server, /listen\(port, '127\.0\.0\.1'/);

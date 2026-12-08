@@ -8,11 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
-import { createHub, HUB_PROTOCOL } from '../src/hub.ts';
+import { createHub, HUB_PROTOCOL, makeJoinRequest } from '../src/hub.ts';
 import { createServer, fetch } from './secure.ts';
 import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase 1';
+const FP = 'ab12cd34'; // the fingerprint the hub in these tests says it has; join proofs are tied to it
+const req = (code: string, name: string) => makeJoinRequest(code, FP, name);
 const code = (fn: () => unknown) => { try { fn(); return 'no error'; } catch (e: any) { return e.code ?? e.message; } };
 
 async function world(opts: { hubOn?: boolean } = {}) {
@@ -36,7 +38,7 @@ async function world(opts: { hubOn?: boolean } = {}) {
   const joinDevice = async (name = 'Bea laptop') => {
     const owner = await ownerToken();
     const c = await (await L('POST', '/api/devices/join-code', undefined, owner)).json() as any;
-    const r = await N('POST', '/api/hub/join', { body: { code: c.code, name } });
+    const r = await N('POST', '/api/hub/join', { body: req(c.code, name) });
     return { status: r.status, body: await r.json() as any, owner, c };
   };
   return { dir, ws, svc, hub, L, N, ownerToken, joinDevice, done: () => { loop.close(); net.close(); ws.close(); removeDir(dir); } };
@@ -91,7 +93,7 @@ test('without a credential nothing is answered but the join; the wrong protocol 
   for (const device of ['', 'x', 'a'.repeat(43), '../../etc/passwd']) assert.equal((await w.N('GET', '/api/session', { device })).status, 401);
   assert.equal((await w.N('GET', '/api/session', { proto: null })).status, 426);
   assert.equal((await w.N('GET', '/api/session', { proto: '999' })).status, 426);
-  assert.equal((await w.N('POST', '/api/hub/join', { proto: '0', body: { code: 'AAAAA-AAAAA', name: 'x' } })).status, 426);
+  assert.equal((await w.N('POST', '/api/hub/join', { proto: '0', body: req('AAAAA-AAAAA', 'x') })).status, 426);
   assert.equal((await w.N('GET', '/index.html')).status, 404, 'no screens are served on the network side');
   w.done();
 });
@@ -133,15 +135,15 @@ test('joining: a code works once, a wrong one is refused the same way as an expi
   const w = await world();
   const owner = await w.ownerToken();
   const c = await (await w.L('POST', '/api/devices/join-code', undefined, owner)).json() as any;
-  const ok = await w.N('POST', '/api/hub/join', { body: { code: c.code, name: 'One' } });
+  const ok = await w.N('POST', '/api/hub/join', { body: req(c.code, 'One') });
   assert.equal(ok.status, 200);
-  const again = await w.N('POST', '/api/hub/join', { body: { code: c.code, name: 'Two' } });
+  const again = await w.N('POST', '/api/hub/join', { body: req(c.code, 'Two') });
   assert.equal(again.status, 403);
   assert.equal(((await again.json()) as any).error.code, 'bad_join_code');
-  assert.equal((await w.N('POST', '/api/hub/join', { body: { code: c.code } })).status, 422);
+  assert.equal((await w.N('POST', '/api/hub/join', { body: { proof: req(c.code, 'x').proof } })).status, 422);
   assert.equal((await w.N('POST', '/api/hub/join')).status, 422);
   let last = 0;
-  for (let i = 0; i < 6; i++) last = (await w.N('POST', '/api/hub/join', { body: { code: 'BBBBB-BBBBB', name: 'x' } })).status;
+  for (let i = 0; i < 6; i++) last = (await w.N('POST', '/api/hub/join', { body: req('BBBBB-BBBBB', 'x') })).status;
   assert.equal(last, 429, 'guessing is locked out');
   const audit = (w.svc.as('user-owner', () => w.svc.listAudit({ limit: 100 })) as { action: string }[]).map((a) => a.action);
   assert.ok(audit.includes('device_join_failed'));

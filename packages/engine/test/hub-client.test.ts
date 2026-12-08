@@ -104,6 +104,30 @@ test('a different server is refused before anything is sent: the code, the crede
   await w.done();
 });
 
+test('even a server the client was tricked into trusting (its fingerprint came from auto-find) never sees the code, and cannot use what it saw', async () => {
+  const w = await hubWorld();
+  const owner = (await w.ownerCall('POST', '/api/session/login', undefined, { username: 'owner', password: PW })).json.token;
+  const { code } = (await w.ownerCall('POST', '/api/devices/join-code', owner)).json;
+  // an impostor announces itself, and the client pins what it announced: the impostor's own certificate
+  const fake = await impostor(mine, { reply: 'HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\ncontent-type: application/json\r\n\r\n{}' });
+  const toFake = createHubClient({ host: '127.0.0.1', port: fake.port, fingerprint: mine.fingerprint });
+  assert.equal((await toFake.join(code, 'Bea laptop')).status, 403);
+  await settle();
+  const seen = fake.got();
+  assert.ok(seen.includes('/api/hub/join'), 'it did receive a join request');
+  assert.ok(!seen.toUpperCase().includes(code.replace('-', '')) && !seen.toUpperCase().includes(code), 'but not the code');
+  // what it saw, sent on to the real server, is refused: the proof is tied to the impostor\'s certificate
+  const body = JSON.parse(seen.slice(seen.indexOf('{')));
+  const real = createHubClient({ host: '127.0.0.1', port: w.port, fingerprint: w.net.fingerprint });
+  const relayed = await real.request('POST', '/api/hub/join', { body });
+  assert.equal(relayed.status, 403);
+  assert.equal(w.hub.list().length, 0, 'no computer was added');
+  // the code is still good for the person who has it
+  assert.equal((await createHubClient({ host: '127.0.0.1', port: w.port, fingerprint: w.net.fingerprint }).join(code, 'Bea laptop')).status, 200);
+  fake.close(); toFake.close(); real.close();
+  await w.done();
+});
+
 test('a server that answers in plain HTTP is refused, and nothing is sent to it', async () => {
   const seen: string[] = [];
   const plain: PlainServer = createPlainServer((req, res) => { seen.push(JSON.stringify(req.headers)); res.end('{}'); });

@@ -16,7 +16,7 @@
 //   - Its own limits, tighter than the loopback listener's.
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { networkInterfaces, hostname } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import type { Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -140,5 +140,78 @@ export async function startNetworkListener(o: {
   return {
     server, port: (server.address() as AddressInfo).port, get fingerprint() { return current.fingerprint; }, get expires() { return current.expires; },
     close: () => new Promise<void>((resolve) => { o.onState?.(null); server.close(() => resolve()); server.closeAllConnections(); }),
+  };
+}
+
+/** Writes the switch (a whole new file beside it, then renamed over it, so a crash never leaves half of one). */
+export function writeHubSwitch(dir: string, s: HubSwitch): void {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, HUB_SWITCH_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ enabled: s.enabled === true, port: s.port }, null, 2) + '\n');
+  renameSync(tmp, file);
+}
+
+export type HubControl = {
+  /** True while the network listener is up. */
+  running(): boolean;
+  /** Starts the listener from the switch file (at launch). Failure is thrown and leaves the file as it was. */
+  startFromFile(): Promise<void>;
+  /** Turns the server on: the switch file says so, the listener starts and (if wanted) the announcement begins. Throws, leaving it off, if it cannot. */
+  enable(): Promise<void>;
+  /** Turns the server off: the announcement stops, the listener closes, the switch file says off. */
+  disable(): Promise<void>;
+  /** The certificate was renewed: the announcement carries the new fingerprint. */
+  certificateChanged(): void;
+  /** The app is closing: everything stops, the switch file is left as it is. */
+  close(): Promise<void>;
+};
+
+/**
+ * The server's on/off, at runtime. The owner's screen turns it on and off (a PUT to /api/hub/enabled); the file hub.json in `dir` remembers the
+ * choice for the next launch. `start` builds the listener (startNetworkListener with the app's own handler); `announce` lets nearby computers find it.
+ */
+export function createHubControl(o: {
+  dir: string;
+  start: (s: HubSwitch) => Promise<NetworkListener | null>;
+  announce?: (l: NetworkListener) => { stop(): Promise<void> | void };
+  afterEnable?: () => void;
+  afterDisable?: () => void;
+}): HubControl {
+  let listener: NetworkListener | null = null;
+  let announcing: { stop(): Promise<void> | void } | null = null;
+  let busy: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => { const r = busy.then(fn, fn); busy = r.catch(() => undefined); return r; };
+  const stopAnnouncing = async () => { const a = announcing; announcing = null; try { await a?.stop(); } catch { /* nothing more to do */ } };
+  const startAnnouncing = () => { if (!listener || !o.announce) return; try { announcing = o.announce(listener); } catch { announcing = null; } };
+  async function up(s: HubSwitch) {
+    if (listener) return;
+    const l = await o.start(s);
+    if (!l) return;
+    listener = l;
+    startAnnouncing();
+  }
+  return {
+    running: () => !!listener,
+    startFromFile: () => serial(() => up(readHubSwitch(o.dir))),
+    enable: () => serial(async () => {
+      if (listener) return;
+      const before = readHubSwitch(o.dir);
+      await up({ enabled: true, port: before.port });
+      const l = listener as NetworkListener | null;
+      if (!l) throw new Error('The server could not start.');
+      try { writeHubSwitch(o.dir, { enabled: true, port: before.port }); } catch (e) { await stopAnnouncing(); listener = null; await l.close(); throw e; }
+      o.afterEnable?.();
+    }),
+    disable: () => serial(async () => {
+      const port = readHubSwitch(o.dir).port;
+      await stopAnnouncing();
+      const l = listener; listener = null;
+      if (l) await l.close();
+      writeHubSwitch(o.dir, { enabled: false, port });
+      o.afterDisable?.();
+    }),
+    certificateChanged() { void serial(async () => { await stopAnnouncing(); startAnnouncing(); }); },
+    close: () => serial(async () => { await stopAnnouncing(); const l = listener; listener = null; if (l) await l.close(); }),
   };
 }

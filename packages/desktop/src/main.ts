@@ -15,7 +15,8 @@ import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
-import { readHubSwitch, startNetworkListener, type NetworkListener } from '../../engine/src/network.ts';
+import { createHubControl, startNetworkListener } from '../../engine/src/network.ts';
+import { announce } from '../../engine/src/discovery.ts';
 import { createHub } from '../../engine/src/hub.ts';
 import { createShellApp, type AppMode, type SpokeLink } from '../../engine/src/spoke.ts';
 
@@ -77,8 +78,8 @@ function saveLink(link: SpokeLink | null) {
 
 let workspace: Workspace | null = null;
 let server: Server | null = null;
-/** The second listener (see network.ts): null unless the switch file in the program folder turns it on. */
-let network: NetworkListener | null = null;
+/** Closes the second listener and its announcement (see network.ts); set once the engine is running. */
+let closeNetwork: (() => Promise<void>) | null = null;
 let origin = '';
 /** What answers the window's requests now: the first-run choice or the spoke proxy, then (standalone) the engine. Swapped when the person chooses. */
 let handler: RequestListener = (_req, res) => { res.writeHead(503); res.end(); };
@@ -133,13 +134,21 @@ async function startEngine(uiDir: string): Promise<void> {
     }
   }
   const hub = createHub({ dir: app.getPath('userData') }); // this computer's connected devices; the network side is below
-  handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub });
-  // Off unless hub.json in the program folder says so. A failure here (certificate, port taken) must not stop the app from opening.
+  // Off unless the owner turned it on (the file hub.json in the program folder remembers it). A failure here (certificate, port taken) must not
+  // stop the app from opening.
   const ws = workspace!;
-  try {
-    network = await startNetworkListener({ settings: readHubSwitch(app.getPath('userData')), secrets,
+  const hubControl = createHubControl({
+    dir: app.getPath('userData'),
+    start: (settings) => startNetworkListener({ settings, secrets,
       handler: createApp(ws, { hub, channel: 'network' }), prepare: () => ws.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
-    });
+    }),
+    announce: (l) => announce({ port: l.port, fingerprint: l.fingerprint }),
+    afterDisable: () => ws.setHubMode(false),
+  });
+  closeNetwork = () => hubControl.close();
+  handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub, hubControl });
+  try {
+    await hubControl.startFromFile();
   } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
 }
 
@@ -320,7 +329,7 @@ if (!app.requestSingleInstanceLock()) {
     const f = currentCompanyFile();
     if (f) writeShell({ lastCompany: f });
   });
-  app.on('will-quit', () => { try { server?.close(); void network?.close(); workspace?.close(); } catch { /* closing */ } });
+  app.on('will-quit', () => { try { server?.close(); void closeNetwork?.(); workspace?.close(); } catch { /* closing */ } });
   // A page that has crashed or hung must not leave the books half open.
   // After an error nobody expected, the state of the books in memory is unknown: make a backup, say so, and start again clean.
   let crashing = false;

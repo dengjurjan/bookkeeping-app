@@ -979,6 +979,13 @@ export function createService(
     log('users', userId, 'sessions_ended', { ended: Number(n), by: actor() });
     return { ended: Number(n) };
   }
+  /** Every sign-in of everyone ends, the signed-in owner's included. Used when the server is turned on or off, so nobody stays signed in across the change. */
+  function endAllSessions(by = 'system') {
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as Row).n;
+    db.prepare('DELETE FROM sessions').run();
+    log('users', by, 'sessions_ended_all', { ended: Number(n) }, by);
+    return { ended: Number(n) };
+  }
   /** A refused request is recorded (who, what), so a person probing for what they may do leaves a trace. */
   function logDenied(userId: string, method: string, path: string) {
     log('users', userId, 'denied', { method, path: path.slice(0, 200) }, userId);
@@ -1691,7 +1698,7 @@ export function createService(
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

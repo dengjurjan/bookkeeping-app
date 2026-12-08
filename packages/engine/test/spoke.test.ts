@@ -11,6 +11,7 @@ import { createApp } from '../src/server.ts';
 import { createHub } from '../src/hub.ts';
 import { createSecretStore } from '../src/secrets.ts';
 import { startNetworkListener, type NetworkListener } from '../src/network.ts';
+import type { Discovered } from '../src/discovery.ts';
 import { createShellApp, parseAddress, type SpokeLink, type AppMode } from '../src/spoke.ts';
 import { createServer, fetch } from './secure.ts';
 import { removeDir } from './remove-dir.ts';
@@ -48,9 +49,11 @@ async function world() {
   let link = null as SpokeLink | null;
   let mode = null as AppMode;
   let standaloneChosen = 0;
+  const searches = { count: 0, result: [] as Discovered[], fail: false };
   const shell = createServer(createShellApp({
     secret: SECRET, getMode: () => mode, getLink: () => link, saveLink: (l) => { link = l; mode = l ? 'spoke' : null; },
     chooseStandalone: async () => { standaloneChosen += 1; mode = null; }, deviceName: () => 'Test client',
+    discover: async () => { searches.count += 1; if (searches.fail) throw new Error('no network'); return searches.result; },
   }));
   await new Promise<void>((r) => shell.listen(0, '127.0.0.1', r));
   const shellPort = (shell.address() as AddressInfo).port;
@@ -66,7 +69,7 @@ async function world() {
     return S('POST', '/api/app/spoke/connect', { body: { address: `127.0.0.1:${hubPort}`, code: c.code, fingerprint: c.fingerprint, ...over } });
   };
   return {
-    dir, ws, svc, hub, O, ownerToken, S, connect, newCode, hubPort,
+    dir, ws, svc, hub, O, ownerToken, S, connect, newCode, hubPort, searches,
     get link(): SpokeLink | null { return link; }, get mode(): AppMode { return mode; }, get standaloneChosen() { return standaloneChosen; },
     stopHub: () => net.close(), startHub: async () => { net = await startNet(); },
     get fingerprint() { return net.fingerprint; },
@@ -212,5 +215,39 @@ test('forgetting the server removes the link and the credential; the choice come
   assert.equal(w.link, null);
   assert.deepEqual((await w.S('GET', '/api/app/mode')).json, { mode: null });
   assert.equal((await w.S('GET', '/api/accounts')).json.error.code, 'no_mode');
+  await w.done();
+});
+
+test('servers found on the network are listed for the window; a find is only a convenience, so the code and the fingerprint still decide', async () => {
+  const w = await world();
+  const found = { name: 'Front desk', address: '127.0.0.1', port: w.hubPort, fingerprint: w.fingerprint };
+  w.searches.result = [found];
+  assert.equal((await w.S('GET', '/api/app/spoke/discover', { secret: null })).status, 403, 'only the window may ask');
+  const first = await w.S('GET', '/api/app/spoke/discover');
+  assert.deepEqual(first.json, { servers: [found] });
+  await w.S('GET', '/api/app/spoke/discover');
+  assert.equal(w.searches.count, 1, 'asking again at once reuses the answer');
+  await new Promise((r) => setTimeout(r, 1100));
+  await w.S('GET', '/api/app/spoke/discover?fresh=1');
+  assert.equal(w.searches.count, 2, 'unless the person asks to look again');
+  // picking the found server: its address and fingerprint go with the code the person types
+  const c = await w.newCode();
+  const joined = await w.S('POST', '/api/app/spoke/connect', { body: { address: `${found.address}:${found.port}`, fingerprint: found.fingerprint, code: c.code } });
+  assert.equal(joined.status, 200);
+  assert.equal(w.link?.fingerprint, w.fingerprint);
+  // once connected there is nothing to look for
+  assert.equal((await w.S('GET', '/api/app/spoke/discover')).status, 409);
+  await w.done();
+});
+
+test('a failed search is an empty list, not an error, and many askers share one search', async () => {
+  const w = await world();
+  w.searches.fail = true;
+  const r = await w.S('GET', '/api/app/spoke/discover?fresh=1');
+  assert.deepEqual([r.status, r.json], [200, { servers: [] }]);
+  w.searches.fail = false;
+  await new Promise((x) => setTimeout(x, 1100));
+  await Promise.all([1, 2, 3, 4, 5].map(() => w.S('GET', '/api/app/spoke/discover?fresh=1')));
+  assert.equal(w.searches.count, 2, 'five at once were searched once');
   await w.done();
 });

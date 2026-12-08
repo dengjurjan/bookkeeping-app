@@ -6,7 +6,7 @@
 //
 // The credential only says "this computer may talk to the server". Who is acting is still decided by the user's own sign-in.
 // Both the device list and the pending code live in the program folder / memory, never in a company file: they belong to this computer.
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 
@@ -30,6 +30,26 @@ export function cleanDeviceName(input: unknown): string | null {
   if (typeof input !== 'string') return null;
   const s = input.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').replace(/\s+/g, ' ').trim();
   return s.length >= 1 && s.length <= 60 ? s : null;
+}
+
+/** A join code as typed: capitals, no dash or spaces. */
+export const normalizeJoinCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, '');
+
+/**
+ * What a computer sends to join: not the code, a proof that it knows the code, tied to the certificate it is talking to.
+ * The key is made from the code and the server's certificate fingerprint (slowly, so a stolen proof cannot be tried against every code), and
+ * signs a fresh random value and the name. A program that only pretends to be the server, with a certificate of its own, receives a proof
+ * for ITS certificate: it never learns the code, and the real server rejects the proof. This is why the code is safe to use even when the
+ * server's address and fingerprint came from auto-find on the network, where anyone can announce anything.
+ */
+export function pairingProof(code: string, certificateFingerprint: string, nonce: string, name: string): string {
+  const key = scryptSync(normalizeJoinCode(code), `books-pairing-v1|${certificateFingerprint.toLowerCase()}`, 32, { N: 16384, r: 8, p: 1 });
+  return createHmac('sha256', key).update(`${nonce}|${name}`).digest('hex');
+}
+/** The body of a join request: the proof, the fresh value it covers, and the name. The code itself is never in it. */
+export function makeJoinRequest(code: string, certificateFingerprint: string, name: string): { proof: string; nonce: string; name: string } {
+  const nonce = randomBytes(16).toString('hex');
+  return { proof: pairingProof(code, certificateFingerprint, nonce, name), nonce, name };
 }
 
 export type JoinResult =
@@ -98,7 +118,7 @@ export function createHub(opts: HubOptions) {
   }
 
   // ---- join codes: one pending code at a time, in memory only, one use, ten minutes ----
-  let pending: { hash: Buffer; expires: number; wrong: number } | null = null;
+  let pending: { raw: string; expires: number; wrong: number } | null = null;
   let fails = 0;
   let lockedUntil = 0;
   let rounds = 0;
@@ -109,22 +129,23 @@ export function createHub(opts: HubOptions) {
     const bytes = randomBytes(10);
     let raw = '';
     for (const b of bytes) raw += ALPHABET[b % ALPHABET.length];
-    pending = { hash: sha(raw), expires: now() + JOIN_CODE_MINUTES * 60_000, wrong: 0 };
+    pending = { raw, expires: now() + JOIN_CODE_MINUTES * 60_000, wrong: 0 };
     return { code: `${raw.slice(0, 5)}-${raw.slice(5)}`, expiresAt: new Date(pending.expires).toISOString() };
   }
   const pendingCode = (): { expiresAt: string } | null => (pending && pending.expires > now() ? { expiresAt: new Date(pending.expires).toISOString() } : null);
   function cancelJoinCode() { pending = null; }
 
   /**
-   * A computer presents a code and a name. A wrong code counts against the code (five wrong tries burn it) and against the server as a whole
+   * A computer presents a proof of the code and a name. A wrong code counts against the code (five wrong tries burn it) and against the server as a whole
    * (five wrong tries in a row lock all joining, for longer each time), so the code cannot be guessed. While locked nothing is compared.
    */
-  function join(input: { code?: unknown; name?: unknown }): JoinResult {
+  function join(input: { proof?: unknown; nonce?: unknown; name?: unknown }): JoinResult {
     const t = now();
     if (t < lockedUntil) return { ok: false, reason: 'locked', retryAfterSeconds: Math.ceil((lockedUntil - t) / 1000) };
     const name = cleanDeviceName(input.name);
-    const code = typeof input.code === 'string' ? input.code.toUpperCase().replace(/[\s-]/g, '') : '';
-    if (!name || !/^[A-Z0-9]{10}$/.test(code)) return { ok: false, reason: 'bad_request' };
+    const proof = typeof input.proof === 'string' ? input.proof.toLowerCase() : '';
+    const nonce = typeof input.nonce === 'string' ? input.nonce.toLowerCase() : '';
+    if (!name || !/^[0-9a-f]{64}$/.test(proof) || !/^[0-9a-f]{32}$/.test(nonce)) return { ok: false, reason: 'bad_request' };
     const miss = (reason: 'wrong_code' | 'no_code' | 'expired'): JoinResult => {
       fails += 1;
       if (pending && reason === 'wrong_code') { pending.wrong += 1; if (pending.wrong >= MAX_WRONG_PER_CODE) pending = null; }
@@ -133,7 +154,8 @@ export function createHub(opts: HubOptions) {
     };
     if (!pending) return miss('no_code');
     if (pending.expires <= t) { pending = null; return miss('expired'); }
-    if (!same(sha(code), pending.hash)) return miss('wrong_code');
+    // The proof is checked against THIS server's own certificate: one made for a different certificate does not match.
+    if (!fingerprint || !same(Buffer.from(proof, 'hex'), Buffer.from(pairingProof(pending.raw, fingerprint, nonce, name), 'hex'))) return miss('wrong_code');
     if (read().length >= MAX_DEVICES) return { ok: false, reason: 'too_many_devices' };
     pending = null; // one use
     fails = 0; rounds = 0;

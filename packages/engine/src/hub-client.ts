@@ -10,7 +10,7 @@
 import { Agent, request as httpsRequest } from 'node:https';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { X509Certificate, timingSafeEqual } from 'node:crypto';
-import { HUB_PROTOCOL } from './hub.ts';
+import { HUB_PROTOCOL, makeJoinRequest } from './hub.ts';
 
 export type HubConnectErrorCode = 'not_tls' | 'tls_version' | 'certificate_changed' | 'certificate_expired' | 'certificate_not_yet_valid' | 'unreachable' | 'timeout' | 'too_large';
 
@@ -127,8 +127,11 @@ export function createHubClient(target: HubTarget, opts: HubClientOptions = {}) 
 
   return {
     request,
-    /** Joins with the code from the server. The code is sent only to the server whose certificate matches the pin. */
-    join: (code: string, name: string) => request('POST', '/api/hub/join', { body: { code, name } }),
+    /**
+     * Joins with the code from the server. The code itself is never sent: only a proof of it that is tied to the pinned certificate (see
+     * pairingProof), and only to a server that has shown that certificate.
+     */
+    join: (code: string, name: string) => request('POST', '/api/hub/join', { body: makeJoinRequest(code, normalizeFingerprint(target.fingerprint)!, name) }),
     /** Whether the server is there and this computer is still allowed on it. */
     ping: () => request('GET', '/api/hub/ping'),
     close: () => agent.destroy(),

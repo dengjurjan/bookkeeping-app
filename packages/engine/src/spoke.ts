@@ -4,6 +4,7 @@
 //
 // What this local server does itself (everything under /api/app/):
 //   - says which mode the program is in (nothing chosen yet, or spoke), so the screens can show the first-run choice;
+//   - lists the servers found on the local network (a convenience: the person still types the code, and the fingerprint decides who is trusted);
 //   - connects: joins the server with the code, and keeps the link (address, pinned fingerprint, device credential);
 //   - reports whether the server is there, was reset, no longer knows this computer, or needs a newer version;
 //   - forgets the link, which brings back the first-run choice.
@@ -14,6 +15,7 @@ import { ApiError } from './errors.ts';
 import { BIG_BODY, BIG_BODY_ROUTES, DEFAULT_BODY, carriesSecret, checkLoopbackRequest, serveUi } from './server.ts';
 import { createHubClient, HubConnectError, normalizeFingerprint, type HubClient } from './hub-client.ts';
 import { DEFAULT_HUB_PORT } from './network.ts';
+import { browse, type Discovered } from './discovery.ts';
 
 export type SpokeLink = { host: string; port: number; fingerprint: string; credential: string; deviceId: string; hubName: string | null };
 export type AppMode = 'standalone' | 'spoke' | null;
@@ -53,6 +55,8 @@ export type ShellOptions = {
   chooseStandalone(): Promise<void>;
   /** The name shown to the server's owner for this computer. */
   deviceName?: () => string;
+  /** Looks for servers on the local network (discovery.ts). Replaceable for tests. What it finds is only a convenience: see discovery.ts. */
+  discover?: () => Promise<Discovered[]>;
   now?: () => number;
 };
 
@@ -120,6 +124,16 @@ export function createShellApp(opts: ShellOptions): RequestListener {
     }
     seen = { at: t, status: s };
     return s;
+  }
+
+  // One search at a time, and the last answer is reused for a few seconds, so a screen that asks again and again cannot keep the network busy.
+  let searching: Promise<Discovered[]> | null = null;
+  let found: { at: number; servers: Discovered[] } | null = null;
+  async function discover(fresh: boolean): Promise<Discovered[]> {
+    const t = (opts.now ?? Date.now)();
+    if (found && t - found.at < (fresh ? 1000 : 3000)) return found.servers; // even "look again" waits a second between searches
+    searching ??= (opts.discover ?? (() => browse()))().catch(() => [] as Discovered[]).then((servers) => { found = { at: (opts.now ?? Date.now)(), servers }; return servers; }).finally(() => { searching = null; });
+    return searching;
   }
 
   async function connect(body: unknown): Promise<SpokeStatus> {
@@ -200,6 +214,11 @@ export function createShellApp(opts: ShellOptions): RequestListener {
         return;
       }
       if (method === 'GET' && path === '/api/app/spoke/status') { json(res, 200, await status(url.searchParams.get('fresh') === '1')); return; }
+      if (method === 'GET' && path === '/api/app/spoke/discover') {
+        if (opts.getLink()) throw new ApiError(409, 'already_connected', 'This computer is already connected to a server.');
+        json(res, 200, { servers: await discover(url.searchParams.get('fresh') === '1') });
+        return;
+      }
       if (method === 'POST' && path === '/api/app/spoke/connect') {
         if (opts.getLink()) throw new ApiError(409, 'already_connected', 'This computer is already connected to a server. Forget it first.');
         json(res, 200, await connect(JSON.parse((await readAll(req, DEFAULT_BODY)).toString('utf8') || '{}')));

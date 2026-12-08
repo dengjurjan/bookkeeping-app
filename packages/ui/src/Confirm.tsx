@@ -22,9 +22,10 @@ function Box({ message, label, danger, done }: { message: string; label: string;
   );
 }
 
-export function confirmBox(message: string): Promise<boolean> {
-  const label = /^(Delete|Remove|Reverse|Close|Post)\b/.exec(message)?.[1] ?? 'Confirm';
-  const danger = label === 'Delete' || label === 'Remove';
+export function confirmBox(message: string, opts: { label?: string; danger?: boolean } = {}): Promise<boolean> {
+  const first = /^(Delete|Remove|Reverse|Close|Post)\b/.exec(message)?.[1];
+  const label = opts.label ?? first ?? 'Confirm';
+  const danger = opts.danger ?? (first === 'Delete' || first === 'Remove');
   return new Promise((resolve) => {
     const host = document.createElement('div');
     document.body.appendChild(host);

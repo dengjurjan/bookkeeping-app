@@ -51,6 +51,9 @@ export function ChooseMode({ onChosen }: { onChosen: (mode: 'standalone' | 'conn
 // ---------------------------------------------------------------- connecting
 
 /** The form that joins a server. The three things come from the server's own screen: its address, a one-time code, and its fingerprint. */
+type Found = { name: string; address: string; port: number; fingerprint: string };
+const shortFingerprint = (fp: string) => (fp.match(/.{1,4}/g) ?? []).slice(0, 4).join(' ');
+
 export function ConnectScreen({ onConnected, onBack, notice }: { onConnected: () => void; onBack?: () => void; notice?: string }) {
   const [address, setAddress] = useState('');
   const [code, setCode] = useState('');
@@ -59,6 +62,21 @@ export function ConnectScreen({ onConnected, onBack, notice }: { onConnected: ()
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Servers announce themselves on the local network. What they announce is only a convenience: the code the owner shows decides whether the
+  // join works, and the fingerprint is pinned before anything is sent.
+  const [found, setFound] = useState<Found[] | null>(null);
+  const [picked, setPicked] = useState<Found | null>(null);
+  const [manual, setManual] = useState(false);
+  const look = useCallback(async (fresh: boolean) => {
+    setFound(null);
+    try { setFound((await api<{ servers: Found[] }>('GET', `/api/app/spoke/discover${fresh ? '?fresh=1' : ''}`)).servers); } catch { setFound([]); }
+  }, []);
+  useEffect(() => { void look(false); }, [look]);
+  const pick = (f: Found | null) => {
+    setPicked(f); setIssues([]); setError(null);
+    if (f) { setAddress(`${f.address}:${f.port}`); setFingerprint(f.fingerprint); setManual(false); } else { setAddress(''); setFingerprint(''); }
+  };
+  const showFields = manual || (!picked && found !== null && found.length === 0);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setError(null); setIssues([]);
@@ -73,17 +91,47 @@ export function ConnectScreen({ onConnected, onBack, notice }: { onConnected: ()
   return (
     <main style={{ minHeight: '100vh', boxSizing: 'border-box', padding: '0 14px', margin: '0 auto', maxWidth: 460, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
       <h1>Connect to a server</h1>
-      <p className="sub">At the server computer, the owner opens the list of connected computers and makes a code. Type here what it shows.</p>
+      <p className="sub">At the server computer, the owner opens “Connected computers” and makes a code. Choose the server here and type what it shows.</p>
       {notice && <div className="banner warn" role="alert">{notice}</div>}
       <Notify kind="err" message={error} />
       <form className="card" onSubmit={submit} noValidate>
-        <label className="f" htmlFor="hub-address">Server address</label>
-        <Field issues={issues} path="address"><input id="hub-address" autoFocus placeholder="192.168.1.20 or its name" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 12 }} value={address} onChange={(e) => setAddress(e.target.value)} /></Field>
+        {!manual && (
+          <div style={{ marginBottom: 12 }}>
+            <div className="f" id="found-label">Servers on this network</div>
+            {found === null && <p className="muted" style={{ margin: '4px 0' }} role="status">Looking…</p>}
+            {found !== null && found.length === 0 && <p className="muted" style={{ margin: '4px 0' }}>No server was found. It may be off, on another network, or it may not announce itself. You can type its address instead.</p>}
+            {found !== null && found.length > 0 && (
+              <div role="radiogroup" aria-labelledby="found-label" style={{ display: 'grid', gap: 6, margin: '6px 0' }}>
+                {found.map((f) => {
+                  const on = picked?.address === f.address && picked.port === f.port && picked.fingerprint === f.fingerprint;
+                  return (
+                    <button key={`${f.address}:${f.port}:${f.fingerprint}`} type="button" role="radio" aria-checked={on} className={'btn' + (on ? ' primary' : '')} style={{ textAlign: 'left', display: 'block', width: '100%' }} onClick={() => pick(on ? null : f)}>
+                      <b>{f.name}</b><br /><span style={{ fontSize: 12, fontFamily: 'var(--mono, monospace)', opacity: 0.85 }}>{f.address} · {shortFingerprint(f.fingerprint)}…</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 12, fontSize: 13 }}>
+              <button type="button" className="linkbtn" onClick={() => void look(true)} disabled={found === null}>Look again</button>
+              <button type="button" className="linkbtn" onClick={() => { pick(null); setManual(true); }}>Type the address instead</button>
+            </div>
+            {picked && <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>Check that the fingerprint at the server starts with {shortFingerprint(picked.fingerprint)}. A name on a network can be copied by anyone; the code and the fingerprint cannot.</p>}
+            {picked && issues.filter((i) => i.path === 'address' || i.path === 'fingerprint').map((i) => <p key={i.path} className="muted" style={{ color: 'var(--bad)', margin: '6px 0 0' }} role="alert">{i.message}</p>)}
+          </div>
+        )}
+        {showFields && (
+          <>
+            <label className="f" htmlFor="hub-address">Server address</label>
+            <Field issues={issues} path="address"><input id="hub-address" autoFocus placeholder="192.168.1.20 or its name" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 12 }} value={address} onChange={(e) => setAddress(e.target.value)} /></Field>
+            <label className="f" htmlFor="hub-fp">Server fingerprint</label>
+            <Field issues={issues} path="fingerprint"><input id="hub-fp" placeholder="Shown beside the code" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 6, fontFamily: 'var(--mono, monospace)' }} value={fingerprint} onChange={(e) => setFingerprint(e.target.value)} /></Field>
+            <p className="muted" style={{ marginTop: 0, fontSize: 12 }}>The fingerprint makes sure you are talking to your own server and nobody else. Nothing is sent until this program has checked it.</p>
+            {manual && <p style={{ margin: '0 0 12px', fontSize: 13 }}><button type="button" className="linkbtn" onClick={() => { setManual(false); pick(null); void look(false); }}>Choose from the servers found instead</button></p>}
+          </>
+        )}
         <label className="f" htmlFor="hub-code">Code</label>
-        <Field issues={issues} path="code"><input id="hub-code" placeholder="XXXXX-XXXXX" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 12, textTransform: 'uppercase' }} value={code} onChange={(e) => setCode(e.target.value)} /></Field>
-        <label className="f" htmlFor="hub-fp">Server fingerprint</label>
-        <Field issues={issues} path="fingerprint"><input id="hub-fp" placeholder="Shown beside the code" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 6, fontFamily: 'var(--mono, monospace)' }} value={fingerprint} onChange={(e) => setFingerprint(e.target.value)} /></Field>
-        <p className="muted" style={{ marginTop: 0, fontSize: 12 }}>The fingerprint makes sure you are talking to your own server and nobody else. Nothing is sent until this program has checked it.</p>
+        <Field issues={issues} path="code"><input id="hub-code" autoFocus={!showFields} placeholder="XXXXX-XXXXX" autoComplete="off" spellCheck={false} style={{ width: '100%', marginBottom: 12, textTransform: 'uppercase' }} value={code} onChange={(e) => setCode(e.target.value)} /></Field>
         <label className="f" htmlFor="hub-name">Name of this computer <span className="muted">(optional)</span></label>
         <input id="hub-name" placeholder="Shown in the server's list" autoComplete="off" style={{ width: '100%', marginBottom: 14 }} value={name} onChange={(e) => setName(e.target.value)} />
         <div style={{ display: 'flex', gap: 8 }}>
