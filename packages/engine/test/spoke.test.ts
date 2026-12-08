@@ -67,7 +67,7 @@ async function world() {
   };
   return {
     dir, ws, svc, hub, O, ownerToken, S, connect, newCode, hubPort,
-    get link() { return link; }, get mode() { return mode; }, get standaloneChosen() { return standaloneChosen; },
+    get link(): SpokeLink | null { return link; }, get mode(): AppMode { return mode; }, get standaloneChosen() { return standaloneChosen; },
     stopHub: () => net.close(), startHub: async () => { net = await startNet(); },
     get fingerprint() { return net.fingerprint; },
     done: async () => { shell.close(); ownerApp.close(); await net.close(); ws.close(); removeDir(dir); },
