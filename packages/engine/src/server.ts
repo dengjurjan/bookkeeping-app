@@ -123,6 +123,13 @@ export function carriesSecret(req: IncomingMessage, secret: string | undefined):
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const presence = new WeakMap<Workspace, Map<string, { name: string; at: number }>>();
+function presenceOf(workspace: Workspace) {
+  let m = presence.get(workspace);
+  if (!m) presence.set(workspace, (m = new Map()));
+  return m;
+}
+
 export function createApp(workspace: Workspace, opts: {
   devLog?: boolean; uiDir?: string; secret?: string;
   /** The devices and join codes of this computer. Needed for the network side; on the loopback side it enables the owner's device screens. */
@@ -136,6 +143,10 @@ export function createApp(workspace: Workspace, opts: {
 } = {}) {
   const network = opts.channel === 'network';
   if (network && !opts.hub) throw new Error('The network side needs the list of devices');
+  // Who has the app open right now: the last time each signed-in person's screen asked for anything. Kept in memory only; it is never saved.
+  // The loopback listener and the network listener are separate apps over one workspace, so the list belongs to the workspace.
+  const present = presenceOf(workspace);
+  const PRESENT_SECONDS = 90;
   let refusedAt = 0;
   let refusedSince = 0;
   const uiRoot = opts.uiDir ? resolve(opts.uiDir) : null;
@@ -276,10 +287,60 @@ export function createApp(workspace: Workspace, opts: {
     return 'device';
   }
 
+  /** The records a person edits on a screen that may be out of date. Each goes out with `rev` and an edit that comes back with `baseRev` is checked. */
+  const REVISIONED: [RegExp, string][] = [
+    [/^\/api\/customers\/([\w-]{1,64})$/, 'customers'], [/^\/api\/vendors\/([\w-]{1,64})$/, 'vendors'], [/^\/api\/invoices\/([\w-]{1,64})$/, 'invoices'],
+    [/^\/api\/credit-memos\/([\w-]{1,64})$/, 'credit_memos'], [/^\/api\/bills\/([\w-]{1,64})$/, 'bills'], [/^\/api\/vendor-credits\/([\w-]{1,64})$/, 'vendor_credits'],
+    [/^\/api\/entries\/([\w-]{1,64})$/, 'journal_entries'], [/^\/api\/settings$/, 'company_settings'],
+  ];
+  const ago = (iso: string | null) => {
+    const min = iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 60_000) : 0;
+    return min < 1 ? 'just now' : min < 60 ? `${min} minute${min === 1 ? '' : 's'} ago` : min < 1440 ? `${Math.floor(min / 60)} hour${min < 120 ? '' : 's'} ago` : new Date(iso!).toLocaleDateString();
+  };
+  /**
+   * Two people editing the same record: the one who saves second is told, and nothing of theirs is written over the first person's work. A record
+   * read or saved through these routes carries `rev`; an edit that sends `baseRev` is refused when the record was written after that.
+   * The check and the write happen in one go (this runs without waiting), so nobody can slip in between them.
+   */
+  function withRevision(service: Service, method: string, path: string, body: unknown, run: (b: unknown) => unknown, userId: string): unknown {
+    // The journal list: its rows are opened for editing straight from the list, so each carries its revision.
+    if (method === 'GET' && path === '/api/entries') {
+      const rows = run(body);
+      if (!Array.isArray(rows)) return rows;
+      const revs = service.revisionsOf('journal_entries');
+      return rows.map((r) => (r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string' ? { ...r, rev: revs.get((r as { id: string }).id) ?? 0 } : r));
+    }
+    const hit = method === 'GET' || method === 'PUT' ? REVISIONED.find(([re]) => re.test(path)) : undefined;
+    if (!hit) return run(body);
+    const id = path.match(hit[0])![1] ?? '1'; // the settings are one record, number 1
+    let inner = body;
+    // A screen that sends back what it read (settings do) carries `rev` along; it is never part of the record.
+    if (method === 'PUT' && body && typeof body === 'object' && !Array.isArray(body) && 'rev' in body) { const { rev: _rev, ...rest } = body as Record<string, unknown>; inner = body = rest; }
+    if (method === 'PUT' && body && typeof body === 'object' && !Array.isArray(body) && 'baseRev' in body) {
+      const { baseRev, ...rest } = body as Record<string, unknown>;
+      if (typeof baseRev !== 'number' || !Number.isInteger(baseRev) || baseRev < 0) throw new ApiError(400, 'invalid', 'baseRev must be a whole number.');
+      const cur = service.recordRevision(hit[1], id);
+      if (cur.rev > baseRev) {
+        const who = cur.by && cur.by !== userId ? cur.by : 'You, from another window,';
+        throw new ApiError(409, 'changed_elsewhere', `${who} changed this ${ago(cur.at)}. Nothing you typed was saved, so their change is safe.`);
+      }
+      inner = rest;
+    }
+    const out = run(inner);
+    if (out && typeof out === 'object' && !Array.isArray(out) && !(out instanceof Promise) && !('binary' in out) && !('renderPdf' in out)) return { ...(out as object), rev: service.recordRevision(hit[1], id).rev };
+    return out;
+  }
+
   function route(service: Service, method: string, path: string, query: URLSearchParams, body: unknown, token: string | null, userId: string): unknown {
     let m: RegExpMatchArray | null;
     const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    if (method === 'POST' && path === '/api/session/logout') return token ? service.logout(token) : { signedOut: true };
+    if (method === 'GET' && path === '/api/changes') return service.changeVersion();
+    if (method === 'GET' && path === '/api/presence') {
+      const cutoff = Date.now() - PRESENT_SECONDS * 1000;
+      for (const [k, v] of present) if (v.at < cutoff) present.delete(k);
+      return { others: [...present].filter(([k]) => k !== userId).map(([, v]) => v.name).sort() };
+    }
+    if (method === 'POST' && path === '/api/session/logout') { present.delete(userId); return token ? service.logout(token) : { signedOut: true }; }
     if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
     if (path === '/api/devices' || path.startsWith('/api/devices/') || path.startsWith('/api/hub/')) return devicesRoute(service, method, path, userId, body);
     if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
@@ -635,7 +696,8 @@ export function createApp(workspace: Workspace, opts: {
           const { user, token } = whoIs(service, req);
           if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
           actingUserId = user.id;
-          const out = service.as(user.id, () => route(service, method, path, url.searchParams, reqBody, token, user.id));
+          present.set(user.id, { name: user.name, at: Date.now() });
+          const out = service.as(user.id, () => withRevision(service, method, path, reqBody, (b) => route(service, method, path, url.searchParams, b, token, user.id), user.id));
           if (out && typeof out === 'object' && 'binary' in (out as object)) binary = out as Binary;
           else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;

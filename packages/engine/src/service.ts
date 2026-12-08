@@ -979,6 +979,23 @@ export function createService(
     log('users', userId, 'sessions_ended', { ended: Number(n), by: actor() });
     return { ended: Number(n) };
   }
+  /**
+   * The newest entry in the audit trail for one record: its number goes out with the record (`rev`) and comes back with an edit, so an edit made
+   * on a screen that is out of date is refused instead of silently replacing what someone else saved a moment ago. 0 when nothing is recorded.
+   */
+  function recordRevision(table: string, id: string): { rev: number; at: string | null; by: string | null } {
+    const r = db.prepare('SELECT c.id, c.at, COALESCE(u.name, c.user_id) AS who FROM change_log c LEFT JOIN users u ON u.id = c.user_id WHERE c.table_name = ? AND c.record_id = ? ORDER BY c.id DESC LIMIT 1').get(table, id) as Row | undefined;
+    return r ? { rev: Number(r.id), at: r.at as string, by: r.who as string } : { rev: 0, at: null, by: null };
+  }
+  /** The revision of every record of one kind, for a list whose rows are opened for editing (see recordRevision). */
+  function revisionsOf(table: string): Map<string, number> {
+    return new Map((db.prepare('SELECT record_id, MAX(id) AS rev FROM change_log WHERE table_name = ? GROUP BY record_id').all(table) as Row[]).map((r) => [r.record_id as string, Number(r.rev)]));
+  }
+  /** Where the audit trail stands now and who wrote its last line. Screens poll this to learn that someone else changed something. */
+  function changeVersion(): { version: number; at: string | null; by: { id: string; name: string } | null } {
+    const r = db.prepare('SELECT c.id, c.at, c.user_id, COALESCE(u.name, c.user_id) AS who FROM change_log c LEFT JOIN users u ON u.id = c.user_id ORDER BY c.id DESC LIMIT 1').get() as Row | undefined;
+    return r ? { version: Number(r.id), at: r.at as string, by: { id: r.user_id as string, name: r.who as string } } : { version: 0, at: null, by: null };
+  }
   /** Every sign-in of everyone ends, the signed-in owner's included. Used when the server is turned on or off, so nobody stays signed in across the change. */
   function endAllSessions(by = 'system') {
     const n = (db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as Row).n;
@@ -1698,7 +1715,7 @@ export function createService(
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

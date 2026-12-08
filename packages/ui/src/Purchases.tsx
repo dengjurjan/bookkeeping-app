@@ -1,5 +1,6 @@
 // Purchase screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { ConflictNotice, isConflict } from './Live.tsx';
 import { confirmBox } from './Confirm';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -78,12 +79,22 @@ function VendorView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab: s
   const saved = useRef('');
   const [status, setStatus] = useState('');
   const bodyOf = (f: typeof form) => ({ ...f, termsDays: Number(f.termsDays) });
+  // What the screen holds is replaced by what the engine holds only while nobody is typing here: someone else's change never wipes out the
+  // words being typed. If this person saves over it, the engine notices (the revision below) and says so.
+  const rev = useRef(0);
+  const loadedFor = useRef<string | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
+  const [taken, setTaken] = useState(0); // counts "Load their version" presses, so the screen is replaced even when nothing new arrived
   useEffect(() => {
     if (!v) return;
+    const clean = JSON.stringify(bodyOf(form)) === saved.current;
+    if (loadedFor.current === v.id && !clean) return;
     const f = { name: v.name, email: v.email, phone: v.phone, address: v.address, taxId: v.taxId, termsDays: String(v.termsDays), notes: v.notes };
+    loadedFor.current = v.id;
     saved.current = JSON.stringify(bodyOf(f));
-    setForm(f);
-  }, [v?.id, v?.name, v?.email, v?.phone, v?.address, v?.taxId, v?.termsDays, v?.notes]);
+    rev.current = v.rev ?? 0;
+    setForm(f); setConflict(null);
+  }, [taken, v?.id, v?.rev, v?.name, v?.email, v?.phone, v?.address, v?.taxId, v?.termsDays, v?.notes]);
   useEffect(() => {
     if (!v || !can || !form.name.trim()) return;
     const body = bodyOf(form), json = JSON.stringify(body);
@@ -91,7 +102,7 @@ function VendorView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab: s
     setStatus('');
     const t = setTimeout(async () => {
       setStatus('Saving…'); setError(null); setIssues([]);
-      try { await api('PUT', `/api/vendors/${id}`, body); saved.current = json; setStatus(''); toast('Vendor saved.'); onChanged(); } catch (e) { setStatus(''); fail(e, setError, setIssues); }
+      try { const r = await api<{ rev: number }>('PUT', `/api/vendors/${id}`, { ...body, baseRev: rev.current }); saved.current = json; rev.current = r.rev; setConflict(null); setStatus(''); toast('Vendor saved.'); onChanged(); } catch (e) { setStatus(''); if (isConflict(e)) setConflict(e.message); else fail(e, setError, setIssues); }
     }, 700);
     return () => clearTimeout(t);
   }, [form]);
@@ -106,6 +117,7 @@ function VendorView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab: s
   return (
     <>
       <Err msg={error ?? detail.error} issues={issues} />
+      {conflict && <ConflictNotice message={conflict} onLoad={() => { loadedFor.current = null; setTaken((n) => n + 1); detail.reload(); }} />}
       <SlideoutActions>
         {v && <button className="btn danger" disabled={!can || v.hasDocuments} title={v.hasDocuments ? 'A vendor with bills, payments or credits cannot be deleted. Archive it instead.' : ''} onClick={async () => { if (await confirmBox(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
         {v && !v.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/vendors/${id}/archive`))}>Archive</button>}
@@ -242,15 +254,19 @@ const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: string; prefillVendor?: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void }) {
   const isNew = p.id === 'new';
   const doc = useGet<AnyDoc>(isNew ? null : `/api/${BASE[p.kind]}/${p.id}`);
+  // "Load their version": the draft is read again and the editor starts over from it, dropping what was typed on the old copy.
+  const [loaded, setLoaded] = useState<{ doc: AnyDoc; gen: number } | null>(null);
+  const take = async () => { const d = await api<AnyDoc>('GET', `/api/${BASE[p.kind]}/${p.id}`); setLoaded({ doc: d, gen: (loaded?.gen ?? 0) + 1 }); };
   if (!isNew && doc.error) return <><div className="row"><button className="btn" onClick={p.onBack}>Back</button></div><Err msg={doc.error} /></>;
   if (!isNew && !doc.data) return <span className="muted">Loading…</span>;
-  if (isNew || doc.data!.status === 'draft') return <DocEditor {...p} doc={isNew ? undefined : doc.data!} />;
+  if (isNew || doc.data!.status === 'draft') return <DocEditor key={loaded?.gen ?? 0} {...p} doc={isNew ? undefined : (loaded?.doc ?? doc.data!)} onLoadTheirs={take} />;
   return <DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} />;
 }
 
 type EditLine = { description: string; quantity: string; unitPrice: string; accountId: string };
 
-function DocEditor({ tab, kind, doc, prefillVendor, fmt, accounts, settings, onBack, onOpen }: {
+function DocEditor({ tab, kind, doc, prefillVendor, fmt, accounts, settings, onBack, onOpen, onLoadTheirs }: {
+  onLoadTheirs?: () => void;
   tab: string; kind: Kind; doc?: AnyDoc; prefillVendor?: string; fmt: Fmt; accounts: Account[]; settings: Settings; onBack: () => void; onOpen: (id: string) => void;
 }) {
   const base = BASE[kind];
@@ -310,13 +326,17 @@ function DocEditor({ tab, kind, doc, prefillVendor, fmt, accounts, settings, onB
   });
   const postBlock = !vendorId ? 'Choose a vendor' : !preview ? 'Checking…' : !preview.valid ? 'Complete the form first' : preview.total === '0' ? 'The total must be more than zero' : null;
   const canSave = !!vendorId && !!preview?.valid;
+  // The revision this copy of the draft was read at, from the first moment it was shown (not from a later quiet refresh): a save made over
+  // somebody else's change is refused instead of replacing it.
+  const rev = useRef(doc?.rev ?? 0);
+  const [conflict, setConflict] = useState<string | null>(null);
   const save = async (andPost: boolean) => {
-    setBusy(true); setError(null); setIssues([]);
+    setBusy(true); setError(null); setIssues([]); setConflict(null);
     try {
-      const saved = doc ? await api<{ id: string }>('PUT', `/api/${base}/${doc.id}`, body) : await api<{ id: string }>('POST', `/api/${base}`, body);
+      const saved = doc ? await api<{ id: string; rev: number }>('PUT', `/api/${base}/${doc.id}`, { ...body, baseRev: rev.current }) : await api<{ id: string }>('POST', `/api/${base}`, body);
       if (andPost) await api('POST', `/api/${base}/${saved.id}/post`);
       onOpen(saved.id);
-    } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); }
+    } catch (e) { if (isConflict(e)) setConflict(e.message); else fail(e, setError, setIssues); } finally { setBusy(false); }
   };
   const del = async () => { if (doc && await confirmBox('Delete this draft?')) { try { await api('DELETE', `/api/${base}/${doc.id}`); onBack(); } catch (e) { fail(e, setError, setIssues); } } };
   const merged = [...issues, ...(preview?.issues ?? [])];
@@ -327,6 +347,7 @@ function DocEditor({ tab, kind, doc, prefillVendor, fmt, accounts, settings, onB
       <div hidden={tab === 'files'}>
       <p className="sub">Ctrl or Cmd + Enter saves and posts. Every figure below is calculated by the engine. Enter the amounts exactly as the vendor charged them, tax included.</p>
       <Err msg={error} issues={issues} />
+      {conflict && <ConflictNotice message={conflict} onLoad={() => onLoadTheirs?.()} />}
       <div className="card"><div className="grid2">
         <Field label="Vendor" error={issueAt(merged, 'vendorId')}>
           <Combobox ariaLabel="Vendor" width="100%" placeholder="Choose a vendor…" value={vendorId} disabled={!can} onChange={(v) => { setVendorId(v); setRelated(''); }}

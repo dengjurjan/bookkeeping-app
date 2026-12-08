@@ -82,6 +82,8 @@ export type CompanyFile = { file: string; sizeBytes: number; modified: string; e
 export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean };
 
 export type Settings = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   name: string; currency: string; fiscalYearStartMonth: number; amountDecimals: number; unitDecimals: number;
   taxRounding: 'line' | 'document'; dateFormat: string; numberFormat: 'us' | 'eu' | 'plain';
   productName: string; accentColor: string; appleIntelligence: boolean; aiRemote: 'none' | 'anthropic' | 'openai'; aiModel: string; aiMaxLines: number; retainedEarningsAccountId: string;
@@ -95,6 +97,8 @@ export type Settings = {
 export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; isControl: boolean };
 export type Line = { id: string; lineNo: number; accountId: string; accountCode: string; accountName: string; debit: string; credit: string; memo: string };
 export type Entry = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; number: number | null; date: string; memo: string; status: 'draft' | 'posted'; reversalOf: string | null; reversedBy: number | null;
   source: string; totalDebit: string; totalCredit: string; lines: Line[]; postedAt: string | null;
 };
@@ -134,6 +138,8 @@ export type ReversalCheck = { ok: true } | { ok: false; code: string; message: s
 
 // ---------------------------------------------------------------- sales
 export type Customer = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; name: string; email: string; phone: string; address: string; taxId: string; termsDays: number; notes: string; archived: boolean; createdAt: string;
   owes: string; creditMemoCredit: string; unappliedPayments: string; hasDocuments: boolean;
 };
@@ -149,12 +155,16 @@ export type Application = {
 export type WriteOff = { id: string; number: number; label: string; date: string; amount: string; reason: string; status: string };
 export type RefundRow = { id: string; number: number; label: string; date: string; amount: string; method: string; reference: string; status: string };
 export type Invoice = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; kind: 'invoice'; number: number | null; label: string; customerId: string; customerName: string; date: string; issueDate: string; dueDate: string;
   reference: string; memo: string; status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string;
   balance: string; daysOverdue: number; entryId: string | null; voidEntryId: string | null; voidReason: string | null;
   lines?: DocLine[]; applications?: Application[]; writeOffs?: WriteOff[];
 };
 export type CreditMemo = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; kind: 'credit_memo'; number: number | null; label: string; customerId: string; customerName: string; date: string; reference: string; memo: string;
   status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; refunded: string; remainder: string;
   relatedInvoiceId: string | null; entryId: string | null; voidReason: string | null;
@@ -197,6 +207,8 @@ export async function openFile(path: string) {
 
 // ---------------------------------------------------------------- purchases
 export type Vendor = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; name: string; email: string; phone: string; address: string; taxId: string; termsDays: number; notes: string; archived: boolean; createdAt: string;
   owed: string; vendorCreditCredit: string; prepayments: string; hasDocuments: boolean;
 };
@@ -206,11 +218,15 @@ export type PurchaseApplication = {
 };
 export type VendorRefundRow = RefundRow;
 export type Bill = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; kind: 'bill'; number: number | null; label: string; vendorId: string; vendorName: string; date: string; billDate: string; dueDate: string; vendorRef: string; memo: string;
   status: string; displayStatus: string; total: string; applied: string; balance: string; daysOverdue: number; amountDecimals: number; voidReason: string | null;
   lines?: PurchaseLine[]; applications?: PurchaseApplication[];
 };
 export type VendorCredit = {
+  /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
+  rev?: number;
   id: string; kind: 'vendor_credit'; number: number | null; label: string; vendorId: string; vendorName: string; date: string; vendorRef: string; memo: string;
   status: string; displayStatus: string; total: string; applied: string; refunded: string; remainder: string; relatedBillId: string | null; amountDecimals: number; voidReason: string | null;
   lines?: PurchaseLine[]; applications?: PurchaseApplication[]; refunds?: VendorRefundRow[];

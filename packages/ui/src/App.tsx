@@ -35,6 +35,7 @@ import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx'
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
+import { ConflictNotice, LiveProvider, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
 type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
@@ -124,10 +125,10 @@ export function App() {
   return (
     <>
       <LinkBanner status={away} />
-      <Main key={epoch} session={boot.session} spoke={spoke}
+      <LiveProvider><Main key={epoch} session={boot.session} spoke={spoke}
         onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
         onSignedOut={() => { setToken(null); void start(); }}
-        onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} />
+        onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} /></LiveProvider>
       {reauth && (
         <div role="dialog" aria-modal="true" aria-label="Sign in again" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(255,255,255,0.97)', overflow: 'auto' }}>
           <Login companyName={boot.session.companyName} onDone={() => { setReauth(false); toast('You were signed out while the server was away. Anything that was not saved was not kept.', 'warn'); }} onContinueAuto={() => {}} />
@@ -197,6 +198,9 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+  // Someone else changed something: the account list and settings every screen uses are read again with everything else.
+  const liveTick = useLiveTick();
+  useEffect(() => { if (liveTick) void reload(); }, [liveTick, reload]);
   // Nothing runs by itself, so say when recurring items are waiting. Checked now, when the window is used again, and after Recurring changes.
   const checkDue = useCallback(() => { api<{ due: number }[]>('GET', '/api/recurring').then((t) => setRecurringDue(t.reduce((a, x) => a + x.due, 0))).catch(() => {}); }, []);
   useEffect(() => { checkDue(); window.addEventListener('focus', checkDue); return () => window.removeEventListener('focus', checkDue); }, [checkDue]);
@@ -481,15 +485,20 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
     setBusy(true); setError(null); setIssues([]);
     try { await action(); return true; }
     catch (e) {
-      if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error');
+      if (isConflict(e)) setConflict(e.message);
+      else if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error');
       return false;
     } finally { setBusy(false); }
   }
 
+  // The revision this draft had when it was opened here: a save made over someone else's change is refused rather than replacing it.
+  const rev = useRef(entry?.rev ?? 0);
+  const [conflict, setConflict] = useState<string | null>(null);
   const save = async (andPost: boolean) => {
+    setConflict(null);
     const ok = await run(async () => {
       const saved = entry
-        ? await api<Entry>('PUT', `/api/entries/${entry.id}`, body)
+        ? await api<Entry>('PUT', `/api/entries/${entry.id}`, { ...body, baseRev: rev.current })
         : await api<Entry>('POST', '/api/entries', body);
       if (andPost) await api<Entry>('POST', `/api/entries/${saved.id}/post`);
     });
@@ -559,6 +568,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
       <div hidden={!!tab && tab !== 'details'}>
       {(!posted) && <p className="sub">{!canWrite ? 'You can look at this entry but your role cannot change it.' : 'Ctrl or Cmd + Enter saves and posts. Totals below are calculated by the engine.'}</p>}
       <Notify kind="err" message={error} />
+      {conflict && <ConflictNotice message={conflict} label="Close and see their version" onLoad={onClose} />}
       {!locked && preview?.periodClosed && <div className="banner warn">This date is in a closed period. You can save a draft, but it cannot be posted until the period is reopened or the date is changed.</div>}
       <div className="card">
         <div className="grid2">
@@ -1111,6 +1121,16 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [failed, setFailed] = useState<Issue[]>([]); // the complaints of the latest failed save, for its message
+  // The revision of the settings this screen last read or saved. A change saved by someone else in the meantime makes the next save here refuse,
+  // instead of sending back the old values of every other setting and undoing their work.
+  const rev = useRef(settings.rev ?? 0);
+  const [conflict, setConflict] = useState<string | null>(null);
+  const loadTheirs = async () => {
+    try {
+      const f = await api<Settings>('GET', '/api/settings');
+      rev.current = f.rev ?? 0; setSaved(f); setForm(f); setTerms(String(f.defaultTermsDays)); setConflict(null); onSaved(f);
+    } catch { /* the next save reports it */ }
+  };
   // The lock flags change whenever a document is posted, so read them fresh instead of trusting what loaded at start-up.
   useEffect(() => {
     api<Settings>('GET', '/api/settings').then((f) => {
@@ -1125,13 +1145,14 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
     if (!canEdit || JSON.stringify(value) === JSON.stringify(saved[key])) return;
     setError(null); setFailed([]); setIssues((cur) => cur.filter((i) => i.path !== key)); // another field's complaint stays until that field is edited
     try {
-      const r = await api<{ settings: Settings; warnings: string[] }>('PUT', '/api/settings', { ...saved, [key]: value });
+      const r = await api<{ settings: Settings; warnings: string[]; rev: number }>('PUT', '/api/settings', { ...saved, [key]: value, baseRev: rev.current }); rev.current = r.rev; setConflict(null);
       onSaved(r.settings); setSaved(r.settings);
       setForm((cur) => ({ ...cur, [key]: r.settings[key], salesAccountsLocked: r.settings.salesAccountsLocked, payablesAccountsLocked: r.settings.payablesAccountsLocked }));
       if (key === 'defaultTermsDays') setTerms(String(r.settings.defaultTermsDays));
       for (const w of r.warnings) toast(w, 'warn');
       toast(`${title} saved.`);
     } catch (e) {
+      if (isConflict(e)) { setConflict(e.message); setForm(saved); return; }
       if (e instanceof ApiFailure) { setError(`${title} was not saved. ${e.message}`); setFailed(e.issues); setIssues((cur) => [...cur.filter((i) => !e.issues.some((n) => n.path === i.path)), ...e.issues]); }
       else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
     }
@@ -1141,6 +1162,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
     try {
       const f = await api<Settings>('GET', '/api/settings');
       const ai = { appleIntelligence: f.appleIntelligence, aiRemote: f.aiRemote, aiModel: f.aiModel, aiMaxLines: f.aiMaxLines };
+      rev.current = f.rev ?? rev.current; // what was read now is what this screen holds (each setting saves as soon as it is left)
       setSaved((cur) => ({ ...cur, ...ai })); setForm((cur) => ({ ...cur, ...ai })); onSaved(f);
     } catch { /* the next save reports it */ }
   };
@@ -1149,13 +1171,14 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
     if (!canEdit) return false;
     setError(null); setFailed([]);
     try {
-      const r = await api<{ settings: Settings; warnings: string[] }>('PUT', '/api/settings', { ...saved, ...changes });
+      const r = await api<{ settings: Settings; warnings: string[]; rev: number }>('PUT', '/api/settings', { ...saved, ...changes, baseRev: rev.current }); rev.current = r.rev; setConflict(null);
       onSaved(r.settings); setSaved(r.settings);
       setForm((cur) => ({ ...cur, ...Object.fromEntries(Object.keys(changes).map((k) => [k, r.settings[k as keyof Settings]])), salesAccountsLocked: r.settings.salesAccountsLocked, payablesAccountsLocked: r.settings.payablesAccountsLocked }));
       for (const w of r.warnings) toast(w, 'warn');
       toast(`${title} saved.`);
       return true;
     } catch (e) {
+      if (isConflict(e)) { setConflict(e.message); setForm(saved); return false; }
       if (e instanceof ApiFailure) { setError(`${title} was not saved. ${e.message}`); setFailed(e.issues); }
       else setError(`${title} was not saved. ${e instanceof Error ? e.message : 'Unexpected error'}`);
       return false;
@@ -1188,6 +1211,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
       <h1 className="sronly">Settings</h1>
       <p className="sub">{canEdit ? 'Each setting saves by itself when you leave it. The engine checks every change against the others.' : 'Only an owner can change settings.'}</p>
       <Notify kind="err" message={error} issues={failed} />
+      {conflict && <ConflictNotice message={conflict} onLoad={() => { void loadTheirs(); }} />}
 
       <div className="tabs" role="tablist" aria-label="Settings" style={{ marginBottom: 12 }}>
         {SETTINGS_TABS.map(([id, label]) => (
@@ -1361,8 +1385,8 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
                 <td className="num">
                   {p.status === 'open'
                     ? <button className="btn" disabled={!p.ended || !m || p.drafts > 0}
-                      title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={() => act(() => api('POST', `/api/periods/${p.key}/close`))}>Close</button>
-                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={() => setReopening(p.key)}>Reopen…</button>}
+                      title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={async () => { if (await confirmWithOthers(`Closing ${p.key} stops everyone from posting into it.`, { label: 'Close period' })) void act(() => api('POST', `/api/periods/${p.key}/close`)); }}>Close</button>
+                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening ${p.key} lets anyone post into it again.`, { label: 'Reopen' })) setReopening(p.key); }}>Reopen…</button>}
                 </td>
               </tr>
             ))}
@@ -1403,7 +1427,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
                 <td className="num">{fmt(y.netIncome)}</td>
                 <td className="num">
                   {y.closed
-                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={() => setReopening(y)}>Reopen…</button>
+                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening fiscal year ${y.label} unlocks the year for everyone.`, { label: 'Reopen' })) setReopening(y); }}>Reopen…</button>
                     : <button className="btn" onClick={() => setOpen(open === y.startYear ? null : y.startYear)}>{open === y.startYear ? 'Hide' : 'Year-end close…'}</button>}
                 </td>
               </tr>
@@ -1415,7 +1439,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
                     <table><thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
                       <tbody>{y.lines.map((l) => <tr key={l.accountId}><td>{l.code} · {l.name}</td><td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td></tr>)}</tbody></table>
                   )}
-                  <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={async () => { if (await confirmBox(`Close fiscal year ${y.label}? This posts the closing entry and locks the year.`)) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
+                  <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={async () => { if (await confirmBox(`${hereNote(await othersHere())}Close fiscal year ${y.label}? This posts the closing entry and locks the year.`, { label: 'Close year', danger: false })) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
                 </td></tr>
               )}
             </Fragment>

@@ -1,3 +1,4 @@
+import { confirmWithOthers } from './Live.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
@@ -157,7 +158,10 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
 
   const open = async (f: CompanyFile, password?: string) => {
     setError(null);
-    try { await api('POST', '/api/company/open', { file: f.file, password }); setPw(''); onOpened(); }
+    try {
+      if (!password && !(await confirmWithOthers(`Opening ${f.name ?? f.file} signs everyone out of the company that is open now.`, { label: 'Open' }))) return;
+      await api('POST', '/api/company/open', { file: f.file, password }); setPw(''); onOpened();
+    }
     catch (e) {
       if (e instanceof ApiFailure && e.code === 'password_required') { setUnlocking(f.file); }
       else fail(e, setError);
@@ -292,6 +296,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
                     <button className="btn primary" onClick={async () => {
                       setError(null);
                       try {
+                        if (!(await confirmWithOthers('Restoring opens the restored company and signs everyone out of the one that is open now.', { label: 'Restore' }))) return;
                         const r = await api<{ healthy: boolean; failedChecks: string[] }>('POST', '/api/company/restore', { backup: restoring, name: restore.name, password: restore.password || undefined });
                         if (!r.healthy) window.alert(`The backup was restored, but "Check my books" found problems:\n${r.failedChecks.join('\n')}`);
                         onSwitched();
@@ -326,6 +331,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
         onClose={() => setVerifying(false)}
         onConfirm={async () => {
           setVerifying(false);
+          if (!(await confirmWithOthers('Changing the password of the file takes a moment, and other people\'s screens may not respond while it does.', { label: 'Change password' }))) return;
           if (await run(() => api('POST', '/api/company/password', { newPassword: enc.next, currentPassword: enc.current || undefined }), live.encrypted ? 'Password changed.' : 'The file is now encrypted.')) setEnc({ current: '', next: '', confirm: '' });
         }} />}
     </>

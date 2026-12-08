@@ -1,3 +1,4 @@
+import { confirmWithOthers } from './Live.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, ApiFailure, type CompanyFile } from './api.ts';
@@ -35,7 +36,10 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
 
   const choose = async (f: CompanyFile, password?: string) => {
     setError(null); setBusy(true);
-    try { await api('POST', '/api/company/open', { file: f.file, password }); setOpen(false); onOpened(); }
+    try {
+      if (!password && !(await confirmWithOthers(`Switching to ${f.name ?? f.file} signs everyone out of this company.`, { label: 'Switch' }))) { setBusy(false); return; }
+      await api('POST', '/api/company/open', { file: f.file, password }); setOpen(false); onOpened();
+    }
     catch (e) {
       if (e instanceof ApiFailure && e.code === 'password_required') { setAsking(f.file); setPw(''); }
       else if (e instanceof ApiFailure && e.code === 'wrong_password') { setError(e.message); setPw(''); }
