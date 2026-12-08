@@ -89,6 +89,7 @@ const REASONS: Record<string, { state: 'unavailable' | 'certificate_changed'; me
   timeout: { state: 'unavailable', message: 'The server did not answer in time.' },
   unreachable: { state: 'unavailable', message: 'The server is not available right now. Check that it is running and on the same network.' },
   too_large: { state: 'unavailable', message: 'The server sent more than this program accepts.' },
+  server_unproven: { state: 'unavailable', message: 'This server did not prove that it knows the code, so it is not the server that showed it. Nothing was kept. Check the address and the fingerprint at the server itself.' },
 };
 
 /** The local server for a computer that holds no books. See the top of this file. */

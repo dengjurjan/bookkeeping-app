@@ -27,8 +27,12 @@ export type LockOptions = {
   staleAfterMs?: number;
   /** Refresh the heartbeat on a timer. On by default; tests that drive the clock turn it off. */
   heartbeat?: boolean;
+  /** How often the heartbeat runs; tests shorten it. */
+  heartbeatMs?: number;
+  /** Called once if the lock is found taken over or gone while it is held (a computer that slept, a shared drive that dropped away): the holder must stop writing. */
+  onLost?: () => void;
 };
-export type HeldLock = { readonly path: string; readonly token: string; release(): void };
+export type HeldLock = { readonly path: string; readonly token: string; /** True once the lock was found taken over or gone */ readonly lost: boolean; release(): void };
 
 export const lockPathOf = (companyPath: string) => `${companyPath}.lock`;
 
@@ -71,6 +75,8 @@ export function acquireLock(companyPath: string, o: LockOptions = {}): HeldLock 
   const machine = o.machine ?? hostname();
   const token = randomBytes(16).toString('hex');
   const mine: LockHolder = { machine, pid: o.pid ?? process.pid, since: new Date((o.now ?? Date.now)()).toISOString(), token };
+  const gate = `${lockPath}.takeover`;
+  const busy = () => new ApiError(409, 'file_in_use', 'This company file is being opened by another program. Try again.');
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       writeFileSync(lockPath, JSON.stringify(mine), { flag: 'wx', mode: 0o600 });
@@ -79,14 +85,29 @@ export function acquireLock(companyPath: string, o: LockOptions = {}): HeldLock 
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       const other = lockHolder(companyPath, o);
       if (other) throw new ApiError(409, 'file_in_use', describe(other, machine));
-      // A dead lock: remove it and try again. If two engines do this at once, only one "create" succeeds and the other finds a live lock.
-      try { unlinkSync(lockPath); } catch { /* someone else removed it first */ }
-      if (attempt === 2) throw new ApiError(409, 'file_in_use', 'This company file is being opened by another program. Try again.');
+      // A dead lock. Taking it over is done by one program at a time (a second small file made with "create, fail if it exists" is the turn),
+      // and the lock is judged again inside the turn: without it two programs that both found the lock dead could each remove the other's
+      // new lock and both believe they hold the file.
+      try { writeFileSync(gate, token, { flag: 'wx', mode: 0o600 }); }
+      catch (g) {
+        if ((g as NodeJS.ErrnoException).code !== 'EEXIST') throw g;
+        try { if ((o.now ?? Date.now)() - statSync(gate).mtimeMs > 30_000) unlinkSync(gate); } catch { /* gone already */ } // a turn left behind by a crash
+        throw busy();
+      }
+      try {
+        const again = lockHolder(companyPath, o);
+        if (again) throw new ApiError(409, 'file_in_use', describe(again, machine));
+        try { unlinkSync(lockPath); } catch { /* already gone */ }
+        try { writeFileSync(lockPath, JSON.stringify(mine), { flag: 'wx', mode: 0o600 }); break; } catch (e2) { if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') throw e2; throw busy(); }
+      } finally { try { unlinkSync(gate); } catch { /* ignore */ } }
     }
+    if (attempt === 2) throw busy();
   }
   let timer: NodeJS.Timeout | undefined;
+  let lost = false;
   const lock: HeldLock = {
     path: lockPath, token,
+    get lost() { return lost; },
     release() {
       if (timer) clearInterval(timer);
       held.delete(lock);
@@ -97,8 +118,18 @@ export function acquireLock(companyPath: string, o: LockOptions = {}): HeldLock 
   held.add(lock);
   if (o.heartbeat !== false) {
     timer = setInterval(() => {
-      try { if (readHolder(lockPath)?.token === token) { const t = new Date(); utimesSync(lockPath, t, t); } } catch { /* the drive may be away for a moment */ }
-    }, LOCK_HEARTBEAT_MS);
+      try {
+        const now = readHolder(lockPath);
+        if (now?.token === token) { const t = new Date(); utimesSync(lockPath, t, t); return; }
+        // Not ours any more: the file is gone, or another engine holds it (this computer was asleep or cut off for longer than the lock lives).
+        // Two engines must never write to one company file, so this one lets go: it stops, and does not touch the other's lock.
+        if (existsSync(lockPath) || now === null) {
+          if (!existsSync(lockPath)) { try { writeFileSync(lockPath, JSON.stringify(mine), { flag: 'wx', mode: 0o600 }); const t = new Date(); utimesSync(lockPath, t, t); return; } catch { /* someone made one in the meantime */ } } // gone: take it back if nobody did
+          lost = true; if (timer) clearInterval(timer);
+          try { o.onLost?.(); } catch { /* ignore */ }
+        }
+      } catch { /* the drive may be away for a moment */ }
+    }, o.heartbeatMs ?? LOCK_HEARTBEAT_MS);
     timer.unref();
   }
   return lock;

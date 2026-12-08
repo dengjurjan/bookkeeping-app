@@ -68,6 +68,10 @@ export function loadOrMakeNetworkCredentials(secrets: SecretStore, hosts: string
     } catch { /* damaged: refuse below rather than silently replace what clients have pinned */ }
     throw new Error('The server certificate is damaged. Make a new one at the server (every client will have to join again).');
   }
+  // Kept but not readable (the keychain is locked or unavailable, or it belongs to another account): that is not "no certificate".
+  // Making a new one here would silently break every computer that has joined, so the server does not start.
+  if (secrets.has(CERT_ENTRY) && secrets.has(KEY_ENTRY))
+    throw new Error('The server certificate is kept on this computer but cannot be opened now (the keychain may be locked or unavailable). It was not replaced. Unlock the keychain and try again.');
   return makeAndKeepNetworkCredentials(secrets, hosts);
 }
 
@@ -97,6 +101,9 @@ export function createNetworkHandler(allowedHosts: () => string[] = hostsOfThisC
   };
 }
 
+export const HANDSHAKE_MS = 5_000;
+export const MAX_CONNECTIONS_PER_ADDRESS = 16;
+
 export type NetworkListener = { server: Server; port: number; fingerprint: string; expires: Date; close(): Promise<void> };
 
 /**
@@ -116,13 +123,23 @@ export async function startNetworkListener(o: {
   o.prepare?.();
   const creds = loadOrMakeNetworkCredentials(o.secrets, o.hosts);
   if (creds.expires.getTime() <= (o.now ?? Date.now)()) throw new Error('The server certificate has expired. Make a new one at the server (every client will have to join again).');
-  const server = createSecureServer(creds, o.handler ?? createNetworkHandler(o.allowedHosts));
+  // A connection that has not finished the TLS handshake in 5 seconds is dropped (the default is two minutes, long enough for 64 idle sockets to shut everyone out).
+  const server = createSecureServer(creds, o.handler ?? createNetworkHandler(o.allowedHosts), { handshakeTimeoutMs: HANDSHAKE_MS });
   // Tighter than the loopback listener: no uploads exist on this side yet, and only a handful of people use it at once.
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
   server.keepAliveTimeout = 5_000;
   server.maxConnections = 64;
   server.maxHeadersCount = 50;
+  // No single address may hold more than a quarter of the connections, so one computer (or a stranger) cannot fill the listener for everyone.
+  const open = new Map<string, number>();
+  server.on('connection', (socket) => {
+    const who = socket.remoteAddress ?? 'unknown';
+    const n = (open.get(who) ?? 0) + 1;
+    if (n > MAX_CONNECTIONS_PER_ADDRESS) { socket.destroy(); return; }
+    open.set(who, n);
+    socket.once('close', () => { const m = (open.get(who) ?? 1) - 1; if (m <= 0) open.delete(who); else open.set(who, m); });
+  });
   // A connection that does not speak TLS (plain HTTP, a port scanner) is closed with no reply.
   server.on('tlsClientError', (_e, socket) => { socket.destroy(); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.settings.port, o.bind ?? '0.0.0.0', () => { server.off('error', reject); resolve(); }); });

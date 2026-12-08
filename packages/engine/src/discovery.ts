@@ -3,8 +3,9 @@
 //
 // What is announced: the server's name, its port, and the fingerprint of its certificate. Never the company's name, never anything secret.
 // What a client does with it: shows it, and, once the person chooses one and types the code, joins. Everything announced is UNTRUSTED (anyone
-// on the network can announce anything); what keeps a client safe is the pairing proof (see hub.ts pairingProof), which is tied to the
-// certificate and never reveals the code, and the pin it keeps afterwards. So the worst a false announcement can do is appear in the list.
+// on the network can announce anything); what keeps a client safe is the pairing proof in both directions (see hub.ts pairingProof and
+// serverProof): the client's proof never reveals the code, and the server must prove back that it knows it before the client keeps anything.
+// So the worst a false announcement can do is appear in the list, and be refused when the person tries to join it.
 import mdns from 'multicast-dns';
 import { hostname, networkInterfaces } from 'node:os';
 

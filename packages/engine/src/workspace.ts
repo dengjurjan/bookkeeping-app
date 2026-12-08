@@ -187,7 +187,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (encrypted && !password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
     if (encrypted) refuseWhileLocked(file, 'file');
     // One engine per company file: the lock is taken before the file is opened, and given back if opening fails.
-    const lock = acquireLock(path, opts.lock);
+    const lock = takeLock(path);
     try {
       const db = openDb(path, encrypted ? { key: password } : {});
       tries.delete(file);
@@ -222,7 +222,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     // With a password the file is encrypted before the first byte is written, never created readable and locked afterwards.
     let db: Db;
     let lock: HeldLock;
-    try { lock = acquireLock(path, opts.lock); } catch (e) { unregister(); dropFolder(); throw e; }
+    try { lock = takeLock(path); } catch (e) { unregister(); dropFolder(); throw e; }
     try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { lock.release(); unregister(); dropFolder(); throw e; }
     try {
       const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
@@ -387,6 +387,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     changeKey(cur.db, null);
     cur.key = undefined;
     return { encrypted: false };
+  }
+
+  /** Takes the lock on a company file. If it is later found taken over (see lock.ts), this company is closed at once rather than written to. */
+  function takeLock(path: string): HeldLock {
+    const mine: { lock?: HeldLock } = {};
+    mine.lock = acquireLock(path, { ...opts.lock, onLost: () => { opts.lock?.onLost?.(); if (cur && cur.lock === mine.lock) close(); } });
+    return mine.lock;
   }
 
   function close() {

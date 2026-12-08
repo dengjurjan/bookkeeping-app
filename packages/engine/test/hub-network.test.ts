@@ -114,7 +114,10 @@ test('what stays at the server: files, devices, the automatic user and the devel
     assert.equal(r.status, 403, `${m} ${p} even for the owner`);
     assert.equal(((await r.json()) as any).error.code, 'server_only');
   }
-  assert.equal((await w.N('GET', '/api/company', { device, token })).status, 200, 'which company is open may be read');
+  const info = await w.N('GET', '/api/company', { device, token });
+  assert.equal(info.status, 200, 'which company is open may be read');
+  const shown = await info.json() as Record<string, unknown>;
+  assert.deepEqual(Object.keys(shown).sort(), ['encrypted', 'name', 'open'], 'but never where it is kept on the server\'s disk');
   w.done();
 });
 
@@ -142,12 +145,14 @@ test('joining: a code works once, a wrong one is refused the same way as an expi
   assert.equal(((await again.json()) as any).error.code, 'bad_join_code');
   assert.equal((await w.N('POST', '/api/hub/join', { body: { proof: req(c.code, 'x').proof } })).status, 422);
   assert.equal((await w.N('POST', '/api/hub/join')).status, 422);
+  await w.L('POST', '/api/devices/join-code', undefined, owner); // a code is waiting: now wrong tries are guesses
   let last = 0;
   for (let i = 0; i < 6; i++) last = (await w.N('POST', '/api/hub/join', { body: req('BBBBB-BBBBB', 'x') })).status;
   assert.equal(last, 429, 'guessing is locked out');
   const audit = (w.svc.as('user-owner', () => w.svc.listAudit({ limit: 100 })) as { action: string }[]).map((a) => a.action);
   assert.ok(audit.includes('device_join_failed'));
   assert.equal(audit.filter((a) => a === 'device_join_failed').length <= 6, true, 'the locked answers do not fill the trail');
+  assert.equal(audit.filter((a) => a === 'device_join_refused').length, 1, 'refused because of the limit or a badly formed request: recorded, but once a minute');
   w.done();
 });
 

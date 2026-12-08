@@ -892,13 +892,32 @@ export function createService(
   const lockedError = (secs: number) => new ApiError(429, 'locked', `Too many wrong passwords. Try again in ${Math.max(1, Math.ceil(secs))} seconds.`);
   const lockLength = (key: string) => Math.min(LOCK_SECONDS * 2 ** (lockRounds.get(key) ?? 0), 900);
 
-  function login(input: unknown) {
+  // Wrong passwords that arrive over the network are counted on their own, per joined computer, so nobody on the network can lock the
+  // owner out at the server's own window or use up the window's share: the person's stored lock is only ever moved by tries made at the
+  // computer that holds the books. A computer is limited per name (five wrong tries, then a longer wait each time) and in all (30 a minute);
+  // all computers together are limited per name (25 in a quarter of an hour), which locks that name on the network only.
+  const netNames = new Map<string, { fails: number; until: number; rounds: number }>(); // `${device}|${name}`
+  const netDevices = new Map<string, number[]>();
+  const netUsers = new Map<string, number[]>();
+  const NET_USER_FAILS = 25;
+  let unknownLoggedAt = 0;
+  const recent = (m: Map<string, number[]>, k: string, t: number, ms: number) => { const l = (m.get(k) ?? []).filter((x) => t - x < ms); m.set(k, l); if (m.size > 1000) m.delete(m.keys().next().value as string); return l; };
+
+  function login(input: unknown, via: { device: string } | null = null) {
     const { username, password } = validate(loginInput, input);
     const u = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as Row | undefined;
     const bad = () => new ApiError(401, 'bad_credentials', 'Wrong username or password');
     const t = nowMs();
     recentFails = recentFails.filter((x) => t - x < 60_000);
-    if (recentFails.length >= GLOBAL_FAILS_PER_MINUTE) throw lockedError((recentFails[0] + 60_000 - t) / 1000);
+    const nameKey = via ? `${via.device}|${username}` : '';
+    if (via) {
+      const mine = recent(netDevices, via.device, t, 60_000);
+      if (mine.length >= GLOBAL_FAILS_PER_MINUTE) throw lockedError((mine[0] + 60_000 - t) / 1000);
+      const n = netNames.get(nameKey);
+      if (n && n.until > t) throw lockedError((n.until - t) / 1000);
+      const all = recent(netUsers, username, t, 15 * 60_000);
+      if (all.length >= NET_USER_FAILS) throw lockedError((all[0] + 15 * 60_000 - t) / 1000);
+    } else if (recentFails.length >= GLOBAL_FAILS_PER_MINUTE) throw lockedError((recentFails[0] + 60_000 - t) / 1000);
     const real = !!u && !!u.password_hash && u.active === 1;
     const key = real ? u!.id : `name:${username}`;
     // is this name locked?
@@ -909,6 +928,18 @@ export function createService(
       if (g && g.until > t) throw lockedError((g.until - t) / 1000);
     }
     const fail = () => {
+      if (via) {
+        recent(netDevices, via.device, t, 60_000).push(t);
+        recent(netUsers, username, t, 15 * 60_000).push(t);
+        const n = netNames.get(nameKey) ?? { fails: 0, until: 0, rounds: 0 };
+        n.fails += 1;
+        if (n.fails >= MAX_FAILED_LOGINS) { n.until = t + Math.min(LOCK_SECONDS * 2 ** n.rounds, 900) * 1000; n.rounds += 1; n.fails = 0; }
+        netNames.set(nameKey, n);
+        if (netNames.size > 1000) netNames.delete(netNames.keys().next().value as string);
+        if (real) log('users', u!.id, 'login_failed', { via: 'network', device: via.device }, u!.id); // written, but the person's own lock is not touched
+        else if (t - unknownLoggedAt > 60_000) { unknownLoggedAt = t; logSecurityEvent('login_failed_unknown_name', { via: 'network', device: via.device }); } // never the name: it may be a password typed in the wrong box
+        return bad();
+      }
       recentFails.push(t);
       if (real) {
         const failed = Number(u!.failed_logins) + 1;
@@ -922,6 +953,7 @@ export function createService(
           log('users', u!.id, 'login_failed', { failures: failed }, u!.id);
         }
       } else {
+        if (t - unknownLoggedAt > 60_000) { unknownLoggedAt = t; logSecurityEvent('login_failed_unknown_name', { via: 'window' }); }
         const g = ghosts.get(key) ?? { fails: 0, until: 0 };
         g.fails += 1;
         if (g.fails >= MAX_FAILED_LOGINS) { g.until = t + lockLength(key) * 1000; g.fails = 0; lockRounds.set(key, (lockRounds.get(key) ?? 0) + 1); }
@@ -936,6 +968,7 @@ export function createService(
     }
     if (!verifyPassword(password, u!.password_hash)) throw fail();
     lockRounds.delete(key);
+    if (via) netNames.delete(nameKey);
     if (needsRehash(u!.password_hash)) db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), u!.id);
     const token = randomBytes(32).toString('hex');
     tx(() => {

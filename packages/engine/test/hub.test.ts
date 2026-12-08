@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEVICES_FILE, JOIN_CODE_MINUTES, MAX_DEVICES, cleanDeviceName, createHub, makeJoinRequest, pairingProof } from '../src/hub.ts';
+import { DEVICES_FILE, JOIN_CODE_MINUTES, MAX_DEVICES, cleanDeviceName, checkServerProof, createHub, makeJoinRequest, pairingProof, serverProof } from '../src/hub.ts';
 import { removeDir } from './remove-dir.ts';
 
 const FP = 'ab'.repeat(32);
@@ -195,5 +195,44 @@ test('stopping the server forgets the pending code', () => {
   hub.setRunning(false);
   assert.equal(hub.pendingCode(), null);
   assert.equal(hub.fingerprint, '');
+  done();
+});
+
+test('the server proves it knows the code too, for this join only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'books-hub-'));
+  const hub = createHub({ dir }); hub.setRunning(true, FP);
+  const code = hub.issueJoinCode().code;
+  const req = makeJoinRequest(code, FP, 'Laptop');
+  const r = hub.join(req) as any;
+  assert.equal(r.ok, true);
+  assert.equal(checkServerProof(code, FP, req, r.credential, r.serverProof), true);
+  assert.equal(checkServerProof(code, FP, req, r.credential + 'x', r.serverProof), false, 'bound to the credential handed out');
+  assert.equal(checkServerProof(code, FP, { ...req, name: 'Other' }, r.credential, r.serverProof), false, 'bound to the name');
+  assert.equal(checkServerProof(code, FP, { ...req, nonce: 'f'.repeat(32) }, r.credential, r.serverProof), false, 'bound to this request');
+  assert.equal(checkServerProof('ZZZZZ-ZZZZZ', FP, req, r.credential, r.serverProof), false, 'needs the code');
+  assert.equal(checkServerProof(code, 'cd'.repeat(32), req, r.credential, r.serverProof), false, 'bound to the certificate');
+  assert.notEqual(r.serverProof, req.proof, 'never the same value as the computer\'s own proof');
+  assert.notEqual(serverProof(code, FP, req.nonce, req.name, 'c'), pairingProof(code, FP, req.nonce, req.name));
+  for (const bad of [undefined, null, 5, '', 'zz'.repeat(32), r.serverProof.slice(2)]) assert.equal(checkServerProof(code, FP, req, r.credential, bad), false);
+});
+
+test('joining is limited per place the request comes from: junk is not a guess, and one computer cannot lock the others out', () => {
+  const { hub, wait, done } = world();
+  // requests with no code pending, from one address, are not guesses and never lock anyone
+  for (let i = 0; i < 10; i++) assert.equal((joinWith(hub, 'AAAAA-AAAAA', 'x') as { reason: string }).reason, 'no_code');
+  const { code } = hub.issueJoinCode();
+  assert.equal(joined(hub.join(makeJoinRequest(code, FP, 'Laptop'), '10.0.0.2')).device.name, 'Laptop', 'a legitimate computer joins right after the junk');
+  // five wrong codes from one address lock that address only
+  hub.issueJoinCode();
+  for (let i = 0; i < 5; i++) hub.join(makeJoinRequest('AAAAA-AAAAA', FP, 'x'), '10.0.0.9');
+  const blocked = hub.join(makeJoinRequest('AAAAA-AAAAA', FP, 'x'), '10.0.0.9');
+  assert.deepEqual([blocked.ok, blocked.ok ? '' : blocked.reason], [false, 'locked']);
+  const next = hub.issueJoinCode().code;
+  assert.equal(joined(hub.join(makeJoinRequest(next, FP, 'Other'), '10.0.0.3')).device.name, 'Other', 'another address is not affected');
+  // a flood from one address is slowed down, whatever it asks, and is let in again after a minute
+  for (let i = 0; i < 20; i++) hub.join({}, '10.0.0.77');
+  assert.equal((hub.join({}, '10.0.0.77') as { reason: string }).reason, 'locked');
+  wait(61);
+  assert.equal((hub.join({}, '10.0.0.77') as { reason: string }).reason, 'bad_request');
   done();
 });

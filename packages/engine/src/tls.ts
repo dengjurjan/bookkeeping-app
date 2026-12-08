@@ -83,8 +83,8 @@ export function isSecure(req: IncomingMessage): boolean {
 }
 
 /** An HTTPS server: TLS 1.2 or later, nothing older. The only way this program makes a server for the engine. */
-export function createSecureServer(creds: Pick<Credentials, 'key' | 'cert'>, handler: RequestListener): Server {
-  return createServer({ key: creds.key, cert: creds.cert, minVersion: 'TLSv1.2' }, handler);
+export function createSecureServer(creds: Pick<Credentials, 'key' | 'cert'>, handler: RequestListener, opts: { handshakeTimeoutMs?: number } = {}): Server {
+  return createServer({ key: creds.key, cert: creds.cert, minVersion: 'TLSv1.2', ...(opts.handshakeTimeoutMs ? { handshakeTimeout: opts.handshakeTimeoutMs } : {}) }, handler);
 }
 
 /**

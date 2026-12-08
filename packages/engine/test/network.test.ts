@@ -9,9 +9,9 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSecretStore } from '../src/secrets.ts';
+import { createSecretStore, type Protect } from '../src/secrets.ts';
 import { pinnedAgent } from '../src/tls.ts';
-import { DEFAULT_HUB_PORT, HUB_SWITCH_FILE, loadOrMakeNetworkCredentials, readHubSwitch, startNetworkListener, type HubSwitch } from '../src/network.ts';
+import { DEFAULT_HUB_PORT, HANDSHAKE_MS, HUB_SWITCH_FILE, MAX_CONNECTIONS_PER_ADDRESS, loadOrMakeNetworkCredentials, readHubSwitch, startNetworkListener, type HubSwitch } from '../src/network.ts';
 import { removeDir } from './remove-dir.ts';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'books-net-'));
@@ -146,4 +146,39 @@ test('the loopback listener and the app start the network side only through the 
     assert.ok(!/listen\([^)]*'0\.0\.0\.0'|listen\([^)]*'::'/.test(text), `${name} never binds beyond loopback itself`);
   assert.match(server, /listen\(port, '127\.0\.0\.1'/);
   assert.match(readFileSync(join(src, 'network.ts'), 'utf8'), /createSecureServer\(creds, o\.handler \?\? createNetworkHandler/, 'the network listener is made with the TLS-only helper');
+});
+
+test('idle connections cannot fill the listener: one address is capped, and a handshake that never finishes is dropped', async () => {
+  const dir = temp();
+  const secrets = createSecretStore(dir);
+  const n = (await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS }))!;
+  const socks = await Promise.all(Array.from({ length: MAX_CONNECTIONS_PER_ADDRESS + 6 }, () => new Promise<{ closed: boolean; s: ReturnType<typeof connect> }>((res) => {
+    const s = connect(n.port, '127.0.0.1'); const o = { closed: false, s }; s.on('close', () => { o.closed = true; }); s.on('error', () => {}); s.on('connect', () => res(o)); s.on('error', () => res(o));
+  })));
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(socks.filter((x) => x.closed).length >= 6, true, 'the connections beyond the cap are dropped at once');
+  // the ones that are held and say nothing are dropped when the handshake time is up
+  await new Promise((r) => setTimeout(r, HANDSHAKE_MS + 1000));
+  assert.equal(socks.every((x) => x.closed), true, 'a handshake that never finishes does not hold a place');
+  // and a real client is served afterwards
+  const agent = pinnedAgent(secrets.get('network.cert')!);
+  const r = await get(n.port, agent, { host: `127.0.0.1:${n.port}` }, '/');
+  assert.ok(r.status > 0);
+  agent.destroy();
+  await n.close();
+  removeDir(dir);
+});
+
+test('a certificate the keychain cannot open is never replaced by a new one: clients pinned the old one', () => {
+  const dir = temp();
+  let open = true;
+  const protect: Protect = { available: () => open, encrypt: (p) => Buffer.from(p).reverse(), decrypt: (c) => Buffer.from(c).reverse().toString() };
+  const secrets = createSecretStore(dir, protect);
+  const first = loadOrMakeNetworkCredentials(secrets, HOSTS);
+  open = false; // the keychain is locked or unavailable now
+  assert.equal(secrets.get('network.cert'), null);
+  assert.throws(() => loadOrMakeNetworkCredentials(secrets, HOSTS), /cannot be opened/);
+  open = true;
+  assert.equal(loadOrMakeNetworkCredentials(secrets, HOSTS).fingerprint, first.fingerprint, 'unlocked again: the same certificate, and nothing was lost');
+  removeDir(dir);
 });

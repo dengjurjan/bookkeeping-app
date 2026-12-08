@@ -14,7 +14,7 @@ import { startNetworkListener, type NetworkListener } from '../src/network.ts';
 import type { Discovered } from '../src/discovery.ts';
 import { createShellApp, parseAddress, type SpokeLink, type AppMode } from '../src/spoke.ts';
 import { liveOf } from '../src/live.ts';
-import { createServer, fetch, request } from './secure.ts';
+import { createServer, fetch, request, testFingerprint } from './secure.ts';
 import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase 1';
@@ -291,5 +291,31 @@ test('the live channel of the server reaches this window through the link, and s
   await waitFor(s2.chunks, 'event: hello');
   w.stopHub();
   await Promise.race([s2.ended, new Promise((_, r) => setTimeout(() => r(new Error('the stream stayed open after the server stopped')), 5000))]);
+  await w.done();
+});
+
+test('a program that only pretends to be the server, announced on the network, is refused: it cannot prove it knows the code', async () => {
+  const w = await world();
+  const seen: string[] = [];
+  const fake = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ deviceId: 'dev-1', credential: 'a-credential-it-made-up', name: 'x', serverProof: 'ab'.repeat(32) }));
+  });
+  await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
+  const port = (fake.address() as AddressInfo).port;
+  // its fingerprint is the one the person picked from the list of servers found, so the certificate check passes; the proof of the code cannot
+  for (const proof of ['ab'.repeat(32), undefined, 5, 'short']) {
+    seen.length = 0;
+    const r = await w.S('POST', '/api/app/spoke/connect', { body: { address: `127.0.0.1:${port}`, code: 'ABCDE-FGHJK', fingerprint: testFingerprint } });
+    assert.equal(r.status, 502, String(proof));
+    assert.equal(r.json.error.code, 'hub_server_unproven');
+    assert.equal(w.link, null, 'nothing is remembered');
+    assert.deepEqual(seen, ['POST /api/hub/join'], 'and nothing else was ever sent to it');
+  }
+  fake.close();
+  // the real server still works with the same screens
+  assert.equal((await w.connect()).status, 200);
+  assert.ok(w.link);
   await w.done();
 });

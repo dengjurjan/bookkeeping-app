@@ -1,7 +1,7 @@
 // One engine per company file: the lock beside the file, who holds it, and when a lock left behind by a crash is taken over.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
@@ -136,5 +136,69 @@ test('the lock file is not mistaken for a company file', () => {
   ws.create({ name: 'Listed Co' });
   assert.deepEqual(ws.listFiles().map((f) => f.file), ['listed-co.books']);
   ws.close();
+  removeDir(dir);
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test('taking over a dead lock is one program\'s turn at a time: a turn in use is respected, one left by a crash is cleared', () => {
+  const dir = temp();
+  const path = join(dir, 'a.books');
+  const old = acquireLock(path, { machine: 'LAPTOP', pid: 1, heartbeat: false });
+  const t = new Date(Date.now() - 10 * LOCK_STALE_AFTER_MS);
+  utimesSync(lockPathOf(path), t, t); // its holder is gone: nothing has touched it for a long time
+  writeFileSync(`${lockPathOf(path)}.takeover`, 'someone else', { flag: 'wx' }); // another program is taking it over right now
+  assert.equal(code(() => acquireLock(path, { machine: 'DESKTOP', heartbeat: false })), 'file_in_use');
+  assert.ok(existsSync(`${lockPathOf(path)}.takeover`), 'their turn was not taken from them');
+  const stale = new Date(Date.now() - 60_000);
+  utimesSync(`${lockPathOf(path)}.takeover`, stale, stale); // a turn left behind by a crash
+  assert.equal(code(() => acquireLock(path, { machine: 'DESKTOP', heartbeat: false })), 'file_in_use', 'this try still gives way');
+  const mine = acquireLock(path, { machine: 'DESKTOP', heartbeat: false });
+  assert.ok(!existsSync(`${lockPathOf(path)}.takeover`), 'the turn is always handed back');
+  assert.equal(JSON.parse(readFileSync(lockPathOf(path), 'utf8')).machine, 'DESKTOP');
+  old.release(); // must not remove the new holder\'s lock
+  assert.ok(existsSync(lockPathOf(path)));
+  mine.release();
+  removeDir(dir);
+});
+
+test('an engine whose lock was taken over while it slept lets go, and never touches the other\'s lock', async () => {
+  const dir = temp();
+  const path = join(dir, 'b.books');
+  let lostCalls = 0;
+  const lock = acquireLock(path, { machine: 'LAPTOP', heartbeatMs: 25, onLost: () => { lostCalls += 1; } });
+  assert.equal(lock.lost, false);
+  writeFileSync(lockPathOf(path), JSON.stringify({ machine: 'DESKTOP', pid: 5, since: new Date().toISOString(), token: 'other-token' })); // another computer took it
+  await wait(120);
+  assert.equal(lock.lost, true);
+  assert.equal(lostCalls, 1, 'told once');
+  lock.release();
+  assert.equal(JSON.parse(readFileSync(lockPathOf(path), 'utf8')).token, 'other-token', 'their lock is theirs');
+  removeDir(dir);
+});
+
+test('a lock file that vanished is put back when nobody else took it, so a blip on a shared drive is not a loss', async () => {
+  const dir = temp();
+  const path = join(dir, 'c.books');
+  let lostCalls = 0;
+  const lock = acquireLock(path, { machine: 'LAPTOP', heartbeatMs: 25, onLost: () => { lostCalls += 1; } });
+  unlinkSync(lockPathOf(path));
+  await wait(120);
+  assert.equal(lock.lost, false);
+  assert.equal(lostCalls, 0);
+  assert.equal(JSON.parse(readFileSync(lockPathOf(path), 'utf8')).token, lock.token);
+  lock.release();
+  removeDir(dir);
+});
+
+test('a company whose lock was taken over is closed at once: nothing more is written to it', async () => {
+  const dir = temp();
+  const ws = createWorkspace({ dataDir: dir, lock: { heartbeatMs: 25 } });
+  const { file } = ws.create({ name: 'Slept Co' });
+  assert.ok(ws.service);
+  writeFileSync(lockPathOf(join(dir, file as string)), JSON.stringify({ machine: 'DESKTOP', pid: 5, since: new Date().toISOString(), token: 'other-token' }));
+  await wait(150);
+  assert.equal(ws.service, null, 'the company is closed here');
+  assert.equal(JSON.parse(readFileSync(lockPathOf(join(dir, file as string)), 'utf8')).token, 'other-token');
   removeDir(dir);
 });

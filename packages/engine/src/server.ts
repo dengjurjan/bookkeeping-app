@@ -38,7 +38,9 @@ export const DEFAULT_BODY = 1_000_000;
 export const BIG_BODY = 15_000_000;
 /** The routes that take a large body (a file). */
 export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
-const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv/i;
+const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof/i;
+/** Answers that are secret as a whole, whatever their fields are called: the join code. */
+const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
 
 type LogEntry = {
   id: number; at: string; method: string; path: string; status: number; ms: number; request: unknown; response: unknown;
@@ -261,6 +263,7 @@ export function createApp(workspace: Workspace, opts: {
   }
 
   /** A line in the audit trail about the network side, when a company is open. A failure to write it never changes the answer. */
+  let joinRefusedAt = 0;
   function auditSecurity(action: string, detail: unknown) {
     try { workspace.service?.logSecurityEvent(action, detail); } catch { /* the refusal is what matters */ }
   }
@@ -639,7 +642,7 @@ export function createApp(workspace: Workspace, opts: {
     if (service) who = whoIs(service, req).user;
     if (who && service) {
       if (isInfo) {
-        const full = service.as(who.id, () => { try { service.requirePerm('files.manage'); return true; } catch { return false; } });
+        const full = !network && service.as(who.id, () => { try { service.requirePerm('files.manage'); return true; } catch { return false; } });
         const i = workspace.info();
         return full || !i.open ? i : { open: true as const, name: i.name, encrypted: i.encrypted };
       }
@@ -697,12 +700,16 @@ export function createApp(workspace: Workspace, opts: {
       }
       if (!network && method === 'GET' && url.pathname === '/api/app/mode') payload = { mode: 'standalone' };
       else if (gate === 'join') {
-        const r = opts.hub!.join((reqBody && typeof reqBody === 'object' ? reqBody : {}) as { code?: unknown; name?: unknown });
+        const r = opts.hub!.join((reqBody && typeof reqBody === 'object' ? reqBody : {}) as { code?: unknown; name?: unknown }, req.socket.remoteAddress ?? 'unknown');
         if (r.ok) {
           auditSecurity('device_joined', { id: r.device.id, name: r.device.name });
-          payload = { deviceId: r.device.id, credential: r.credential, name: r.device.name };
-        } else if (r.reason === 'locked') throw new ApiError(429, 'locked', `Too many wrong codes. Try again in ${r.retryAfterSeconds} seconds.`);
-        else if (r.reason === 'bad_request') throw new ApiError(422, 'validation_failed', 'Enter the code and a name for this computer.');
+          payload = { deviceId: r.device.id, credential: r.credential, name: r.device.name, serverProof: r.serverProof };
+        } else if (r.reason === 'locked' || r.reason === 'bad_request') {
+          // not guesses, but still someone knocking: recorded at most once a minute, with the reason, so the trail cannot be filled
+          if (Date.now() - joinRefusedAt > 60_000) { joinRefusedAt = Date.now(); auditSecurity('device_join_refused', { reason: r.reason }); }
+          if (r.reason === 'bad_request') throw new ApiError(422, 'validation_failed', 'Enter the code and a name for this computer.');
+          throw new ApiError(429, 'locked', `Too many tries. Try again in ${r.retryAfterSeconds} seconds.`);
+        }
         else if (r.reason === 'too_many_devices') throw new ApiError(409, 'too_many_devices', 'This server already has the most computers it allows. Remove one first.');
         else { auditSecurity('device_join_failed', { reason: r.reason }); throw new ApiError(403, 'bad_join_code', 'That code is not valid. Ask the owner for a new one.'); }
       } else if (gate === 'ping') payload = { protocol: HUB_PROTOCOL, ok: true, name: hostname() };
@@ -716,7 +723,7 @@ export function createApp(workspace: Workspace, opts: {
             payload = { user: null, loginRequired: false, noCompany: true, autoSignInEnabled: false, permissions: [], companyName: '' };
           else throw new ApiError(423, 'no_company', 'No company file is open. Choose or create one.');
         } else if (method === 'POST' && path === '/api/session/login') {
-          payload = service.login(reqBody);
+          payload = service.login(reqBody, network ? { device: opts.hub!.verify(req.headers['x-books-device'])?.id ?? 'unknown' } : null);
         } else if (method === 'GET' && path === '/api/session') {
           payload = service.sessionFor(whoIs(service, req).user);
         } else {
@@ -766,7 +773,7 @@ export function createApp(workspace: Workspace, opts: {
       log.push({
         id: ++seq, at: new Date().toISOString(), method, path: url.pathname + url.search, status,
         ms: Math.round(performance.now() - started), request: redact(reqBody),
-        response: binary ? `[file: ${binary.filename}, ${binary.binary.length} bytes]` : redact(payload),
+        response: binary ? `[file: ${binary.filename}, ${binary.binary.length} bytes]` : SECRET_ANSWERS.test(url.pathname) ? '***' : redact(payload),
       });
       if (log.length > 300) log.splice(0, log.length - 300);
     }

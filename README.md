@@ -44,6 +44,11 @@ It does not claim to make you "GAAP compliant". It enforces the mechanics GAAP r
 
 ![Check my books](docs/screenshots/health.png)
 
+**More than one computer (optional, off by default)**
+- One computer can act as the **server** and hold the books; others **connect** to it, with a one-time code the owner makes. Each person still signs in with their own password and role. Everything between computers is encrypted, and a computer only ever trusts the one server it joined.
+- Changes show up on every open screen within a moment, a small cloud under a record's title says who else has it open or is working in it, and a save that would overwrite someone else's change is refused rather than lost.
+- See [docs/NETWORK.md](docs/NETWORK.md) for setting it up, how it behaves and how it is secured.
+
 **Your files, where you want them**
 - Each company gets its own folder: `~/Bookkeeping/Data/<Company name>` by default (for example `C:\Users\you\Bookkeeping\Data\Acme Ltd` on Windows). Company files kept in the earlier `~/Books/Data` are still found. Choose another folder when you create the company.
 - Switch company from the company name at the top of every screen.
@@ -121,7 +126,7 @@ To run a second, separate engine (for example to experiment): `node packages/eng
 ## How it is built
 
 - `packages/shared`: exact money math (6 decimals, BigInt) and the validation rules both sides use.
-- `packages/engine`: the API and all accounting logic, plus SQLite triggers as a second line of defense.
+- `packages/engine`: the API and all accounting logic, plus SQLite triggers as a second line of defense. It also holds the optional server side (a second, network-facing listener) and the client side (`hub-client.ts`, `spoke.ts`).
 - `packages/ui`: the React screens.
 - `packages/desktop`: the Electron shell and installers.
 
@@ -131,7 +136,7 @@ Rules that hold everywhere:
 - The engine re-validates every input and never trusts the UI.
 - Every rule is enforced in the database and the engine, mirrored by the screen, checked by the health check and covered by tests.
 
-See [PLAN.md](PLAN.md) for the product plan, decisions and build status, and [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the security review.
+See [PLAN.md](PLAN.md) for the product plan, decisions and build status, [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the security review, and [docs/HUB-AND-SPOKE-PLAN.md](docs/HUB-AND-SPOKE-PLAN.md) for how the multi-computer side was designed and built.
 
 ## Keeping secrets out of the code
 

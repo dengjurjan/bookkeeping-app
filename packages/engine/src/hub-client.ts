@@ -11,9 +11,9 @@ import { Agent, request as httpsRequest } from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { X509Certificate, timingSafeEqual } from 'node:crypto';
-import { HUB_PROTOCOL, makeJoinRequest } from './hub.ts';
+import { HUB_PROTOCOL, checkServerProof, makeJoinRequest } from './hub.ts';
 
-export type HubConnectErrorCode = 'not_tls' | 'tls_version' | 'certificate_changed' | 'certificate_expired' | 'certificate_not_yet_valid' | 'unreachable' | 'timeout' | 'too_large';
+export type HubConnectErrorCode = 'not_tls' | 'tls_version' | 'certificate_changed' | 'certificate_expired' | 'certificate_not_yet_valid' | 'unreachable' | 'timeout' | 'too_large' | 'server_unproven';
 
 /** Why a connection to the server was refused. `code` is stable; the message is for people. */
 export class HubConnectError extends Error {
@@ -152,7 +152,17 @@ export function createHubClient(target: HubTarget, opts: HubClientOptions = {}) 
      * Joins with the code from the server. The code itself is never sent: only a proof of it that is tied to the pinned certificate (see
      * pairingProof), and only to a server that has shown that certificate.
      */
-    join: (code: string, name: string) => request('POST', '/api/hub/join', { body: makeJoinRequest(code, normalizeFingerprint(target.fingerprint)!, name) }),
+    join: async (code: string, name: string) => {
+      const fp = normalizeFingerprint(target.fingerprint)!;
+      const body = makeJoinRequest(code, fp, name);
+      const r = await request('POST', '/api/hub/join', { body });
+      // A server that hands out a credential must also prove that it knows the code. One that does not (an impostor announced on the network, with
+      // its own certificate) is refused before anything is kept, so nothing is ever sent to it afterwards.
+      const out = (r.body ?? {}) as { credential?: unknown; serverProof?: unknown };
+      if (r.status === 200 && !(typeof out.credential === 'string' && checkServerProof(code, fp, body, out.credential, out.serverProof)))
+        throw new HubConnectError('server_unproven', 'This server did not prove that it knows the code, so it is not the server that showed it. Nothing was kept.');
+      return r;
+    },
     /** Whether the server is there and this computer is still allowed on it. */
     ping: () => request('GET', '/api/hub/ping'),
     close: () => agent.destroy(),
