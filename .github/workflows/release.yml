@@ -9,7 +9,7 @@
 # When the draft release has been made, prod is merged into main, so main always contains everything that was shipped.
 #
 # Branding comes from repository VARIABLES (Settings > Secrets and variables > Actions > Variables): BOOKS_PRODUCT_NAME,
-# BOOKS_APP_ID, BOOKS_UPDATE_URL. Unset, the build is called "Books". Signing certificates are repository SECRETS and are optional;
+# BOOKS_APP_ID, BOOKS_UPDATE_URL. Unset, the build is called "Bookkeeping". Signing certificates are repository SECRETS and are optional;
 # without them the installers are unsigned and the operating system will warn about them.
 name: Release
 

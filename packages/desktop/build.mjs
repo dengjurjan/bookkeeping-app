@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
 const stage = join(here, 'stage');
 const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const product = process.env.BOOKS_PRODUCT_NAME || 'Books';
+const product = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
 const version = process.env.BOOKS_VERSION || rootPkg.version;
 // On Windows npm is a .cmd file, which cannot be started without a shell. The arguments here are fixed words, never anything typed by a person.
 const run = (cmd, args, cwd = root, env = {}) => {

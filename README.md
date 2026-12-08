@@ -1,4 +1,4 @@
-# Books: accrual bookkeeping for small businesses, on your own computer
+# Bookkeeping: accrual bookkeeping for small businesses, on your own computer
 
 A GAAP-minded, double-entry bookkeeping program for small business owners and bookkeepers. It runs as a desktop app on **macOS and Windows**, needs **no server and no internet**, and keeps each company in **one portable file** you can back up, move or email.
 
@@ -6,7 +6,7 @@ A GAAP-minded, double-entry bookkeeping program for small business owners and bo
 
 ## What it is
 
-Books does the bookkeeping mechanics that good accounting depends on, and enforces them in more than one place so they hold even when something goes wrong:
+Bookkeeping does the bookkeeping mechanics that good accounting depends on, and enforces them in more than one place so they hold even when something goes wrong:
 
 - **Double-entry and accrual basis.** Every transaction is a balanced journal entry. Income and expenses are recorded when they are earned or incurred, not when cash moves.
 - **Posted entries never change.** A mistake is fixed by a reversal, so the history is always complete.
@@ -45,7 +45,7 @@ It does not claim to make you "GAAP compliant". It enforces the mechanics GAAP r
 ![Check my books](docs/screenshots/health.png)
 
 **Your files, where you want them**
-- Each company gets its own folder: `~/Books/Data/<Company name>` by default (for example `C:\Users\you\Books\Data\Acme Ltd` on Windows). Choose another folder when you create the company.
+- Each company gets its own folder: `~/Bookkeeping/Data/<Company name>` by default (for example `C:\Users\you\Bookkeeping\Data\Acme Ltd` on Windows). Company files kept in the earlier `~/Books/Data` are still found. Choose another folder when you create the company.
 - Switch company from the company name at the top of every screen.
 
 ![New company](docs/screenshots/new-company.png)
@@ -66,7 +66,7 @@ Installers for **macOS** (`.dmg`) and **Windows** (`.exe`) are built by the *Rel
 
 These builds are **not signed**, so the operating system will warn you the first time:
 
-- **macOS:** open the `.dmg`, drag the app to *Applications*, then **right-click the app and choose Open** (once). If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Books.app` in Terminal.
+- **macOS:** open the `.dmg`, drag the app to *Applications*, then **right-click the app and choose Open** (once). If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Bookkeeping.app` in Terminal.
 - **Windows:** if SmartScreen appears, choose **More info**, then **Run anyway**.
 
 ### Build it yourself

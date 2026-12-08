@@ -232,7 +232,7 @@ export function createService(
       db.prepare(
         `INSERT INTO company_settings(id, name, currency, fiscal_year_start_month, amount_decimals, unit_decimals,
            tax_rounding, date_format, number_format, product_name, accent_color, auto_sign_in_user_id, updated_at)
-         VALUES (1, ?, ?, ?, 2, 2, 'line', 'YYYY-MM-DD', 'us', 'Books', '#2563eb', ?, ?)`,
+         VALUES (1, ?, ?, ?, 2, 2, 'line', 'YYYY-MM-DD', 'us', 'Bookkeeping', '#2563eb', ?, ?)`,
       ).run(init.name, init.currency, init.fiscalYearStartMonth, SEED_OWNER_ID, now());
       for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
     });

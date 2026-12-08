@@ -41,7 +41,7 @@ function serve(t: { after: (f: () => void) => void }, withUi: boolean) {
   const dir = tmp(t, 'books-static-');
   const ui = join(dir, 'ui');
   mkdirSync(join(ui, 'assets'), { recursive: true });
-  writeFileSync(join(ui, 'index.html'), '<!doctype html><title>Books</title><div id="root"></div>');
+  writeFileSync(join(ui, 'index.html'), '<!doctype html><title>Bookkeeping</title><div id="root"></div>');
   writeFileSync(join(ui, 'assets', 'app-abc123.js'), 'console.log("app")');
   writeFileSync(join(dir, 'secret.txt'), 'TOP SECRET');
   const ws = createWorkspace({ dataDir: join(dir, 'data') });

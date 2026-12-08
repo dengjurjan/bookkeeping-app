@@ -55,7 +55,7 @@ export function makeCertificate(o: CertificateOptions): Credentials {
   cert.validity.notBefore = new Date(now - 10 * 60_000); // a clock that is a little slow must still accept it
   const expires = new Date(now + o.years * 365.25 * 24 * 3600_000);
   cert.validity.notAfter = expires;
-  const subject = [{ name: 'commonName', value: o.commonName }, { name: 'organizationName', value: 'Books' }];
+  const subject = [{ name: 'commonName', value: o.commonName }, { name: 'organizationName', value: 'Bookkeeping' }];
   cert.setSubject(subject);
   cert.setIssuer(subject);
   cert.setExtensions([
@@ -72,7 +72,7 @@ export function makeCertificate(o: CertificateOptions): Credentials {
 
 /** The certificate for the engine on this computer's own loopback address: made fresh at every start and kept in memory only. */
 export function makeLoopbackCertificate(): Credentials {
-  return makeCertificate({ years: 2, commonName: 'Books engine (this computer)', hosts: ['127.0.0.1', 'localhost', '::1'] });
+  return makeCertificate({ years: 2, commonName: 'Bookkeeping engine (this computer)', hosts: ['127.0.0.1', 'localhost', '::1'] });
 }
 
 /** True when the request arrived over TLS. The engine answers nothing else. */

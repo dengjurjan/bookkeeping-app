@@ -12,14 +12,16 @@ import { createApp, limitRequests } from '../../engine/src/server.ts';
 import { createSecureServer, judgeEngineCertificate, makeLoopbackCertificate } from '../../engine/src/tls.ts';
 import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
-import { defaultDataDir } from '../../engine/src/data-dir.ts';
+import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Books';
+const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
 const IS_DEV = !app.isPackaged && process.env.BOOKS_DESKTOP_DEV === '1';
 
 app.setName(PRODUCT);
+// An install made when the program was still called Books keeps its settings, company list and key store where they are (see userDataDir).
+if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', userDataDir({ appData: app.getPath('appData'), product: PRODUCT, exists: existsSync }));
 
 /** The folder company files live in unless a company is saved elsewhere: ~/<product>/Data (see defaultDataDir). */
 function dataDir(): string {

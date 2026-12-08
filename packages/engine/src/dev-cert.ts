@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { fingerprintOf, makeCertificate, type Credentials } from './tls.ts';
 
 export const DEV_CERT_DIR = '.dev-certs';
+export const DEV_CERT_NAME = 'Bookkeeping development (this computer)';
 const KEY = 'dev.key.pem';
 const CERT = 'dev.cert.pem';
 const HOSTS = ['localhost', '127.0.0.1', '::1'];
@@ -32,7 +33,7 @@ export function loadDevCredentials(root: string): Credentials | null {
 /** Makes the development certificate (and replaces an old one). The key is readable by this user only. */
 export function makeDevCredentials(root: string): Credentials {
   const p = devCertPaths(root);
-  const c = makeCertificate({ years: YEARS, commonName: 'Books development (this computer)', hosts: HOSTS });
+  const c = makeCertificate({ years: YEARS, commonName: DEV_CERT_NAME, hosts: HOSTS });
   mkdirSync(p.dir, { recursive: true, mode: 0o700 });
   writeFileSync(p.key, c.key, { mode: 0o600 });
   try { chmodSync(p.key, 0o600); } catch { /* ignore */ }
@@ -42,7 +43,6 @@ export function makeDevCredentials(root: string): Credentials {
 
 export const DEV_CERT_HELP = 'There is no development certificate yet. Make and trust one once with: npm run dev:trust';
 
-export const DEV_CERT_NAME = 'Books development (this computer)';
 type Command = { cmd: string; args: string[] };
 
 /**

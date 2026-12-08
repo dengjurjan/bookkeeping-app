@@ -14,7 +14,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ApiError, type Service } from './service.ts';
@@ -23,6 +23,7 @@ import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
 import type { VoidKind } from './sales.ts';
 import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
+import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
@@ -553,7 +554,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const here = dirname(fileURLToPath(import.meta.url));
   const arg = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
   const dbArg = arg('--db') ?? process.env.BOOKS_DB;
-  const dataDir = resolve(arg('--dir') ?? process.env.BOOKS_DIR ?? (dbArg ? dirname(resolve(dbArg)) : resolve(homedir(), 'Books', 'Data')));
+  const has = (d: string) => { try { return readdirSync(d).some((f) => f.endsWith('.books')); } catch { return false; } };
+  const dataDir = resolve(arg('--dir') ?? process.env.BOOKS_DIR ?? (dbArg ? dirname(resolve(dbArg)) : defaultDataDir({ home: homedir(), documents: resolve(homedir(), 'Documents'), product: 'Bookkeeping', hasCompanyFiles: has })));
   const first = dbArg ? basename(dbArg) : 'company.books';
   const workspace = createWorkspace({ dataDir, deviceId: 'device-local' });
   try {

@@ -10,7 +10,7 @@ import { checkBuild } from './release-guard.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
 const what = process.argv[2] ?? 'dir';
-const product = process.env.BOOKS_PRODUCT_NAME || 'Books';
+const product = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
 const appId = process.env.BOOKS_APP_ID || 'app.books.desktop';
 const args = ['--config', 'electron-builder.yml', `-c.appId=${appId}`, `-c.productName=${product}`];
 if (what === 'dir') args.push('--mac', 'dir', `--${process.arch === 'arm64' ? 'arm64' : 'x64'}`);

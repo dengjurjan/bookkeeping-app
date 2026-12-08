@@ -425,7 +425,13 @@ WHEN (NEW.enabled = 0 OR NEW.send_bank_lines = 0) AND NEW.provider = (SELECT ai_
 BEGIN SELECT RAISE(ABORT, 'the AI service is still in use'); END;
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION];
+// The program used to be called Books and is now called Bookkeeping. A company that still carries the old default product name takes the
+// new one; a product name someone chose themselves is left alone.
+const PRODUCT_NAME_MIGRATION = `
+UPDATE company_settings SET product_name = 'Bookkeeping' WHERE product_name = 'Books';
+`;
+
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.

@@ -276,7 +276,7 @@ Decisions made while building M7:
 Decisions made while building M8:
 
 - **Shell.** Electron (version fixed in the build). The shell starts the engine inside the app on a private port that only this computer can reach, serves the built screens from the same engine, and opens one locked-down window: no Node access in the page, a sandbox, no permissions granted, every request to anywhere but the app cancelled, links never navigate the window away (a web link opens in the user's browser, a generated PDF opens in a plain window), developer tools off. The settings that keep it safe are pinned by a test. The screens get exactly four things from the shell (pick a file, show the folder, app info, and a flag that this is the desktop app), and the shell checks who is asking.
-- **Where the books live.** `Documents/Books` (visible, and covered by the user's own backups), one file per company. The last company open is reopened at launch; an encrypted one asks for its password.
+- **Where the books live.** `~/Bookkeeping/Data/<Company name>` by default (visible, and covered by the user's own backups), one file per company; a computer that already has files in `~/Books/Data` or `Documents/Books` (the program was called Books at first) keeps using them. The last company open is reopened at launch; an encrypted one asks for its password.
 - **One copy only.** A second launch just brings the first window forward, because two copies on one folder could corrupt it.
 - **Engine serves the screens** with a strict content policy (own scripts only, no framing, files only as blob for the PDF viewer), refuses anything outside the screens folder (traversal attempts are tested), serves only GET and HEAD, and still answers only to localhost host names. The developer panel is not part of the built app.
 - **Updates and rollback.** The engine already makes a copy before any structure change. New: a company file made by a newer version is refused untouched (so going back to an older program can never damage a file), the shell backs up the open company before installing an update, and a company that cannot be opened at start-up is reported with where the automatic copies are, without changing anything.
@@ -340,7 +340,7 @@ One thing the arithmetic cannot settle: a file whose balances only follow when r
 
 ### Shipping (what only the owner can do)
 
-The build makes `Books-<version>-arm64.dmg` and `.zip` with `npm run desktop:dist` (and an unpacked app with `npm run desktop:pack`). These are **unsigned**, so macOS will warn on first launch (open with right-click, Open). To ship properly:
+The build makes `Bookkeeping-<version>-arm64.dmg` and `.zip` with `npm run desktop:dist` (and an unpacked app with `npm run desktop:pack`). These are **unsigned**, so macOS will warn on first launch (open with right-click, Open). To ship properly:
 
 1. **Sign and notarise (Mac).** Needs an Apple Developer ID certificate in your keychain: set `CSC_NAME` to its name (plus notarisation credentials), then run `npm run desktop:dist`. `pack.mjs` turns on signing and the hardened runtime only when `CSC_NAME` is set. Not done or tested here: no certificate exists.
 2. **Windows and Linux.** The configuration is in `packages/desktop/electron-builder.yml` (NSIS installer, AppImage and deb) and `node packages/desktop/pack.mjs win` or `linux` makes them, but they were not built or run here (this was built on a Mac). Windows signing needs a code-signing certificate (`CSC_LINK`, `CSC_KEY_PASSWORD`).
