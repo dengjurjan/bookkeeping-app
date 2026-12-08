@@ -106,7 +106,7 @@ test('company files from before keep what they did, whichever version of the AI 
     db.close();
     return v;
   };
-  const N = MIGRATIONS.length - 1; // counted back from the last AI migration: the product-name migration after it does not touch the AI setting
+  const N = MIGRATIONS.length - 2; // counted back from the last AI migration: the migrations after it (product name, session device) do not touch the AI setting
   assert.deepEqual(build('v14.books', N - 6), { apple: 1, remote: 'none', model: '' }, 'before any switch: the model was in use');
   assert.deepEqual(build('v15-on.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 1')), { apple: 1, remote: 'none', model: '' });
   assert.deepEqual(build('v15-off.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 0')), { apple: 0, remote: 'none', model: '' });

@@ -206,11 +206,14 @@ export function createApp(workspace: Workspace, opts: {
     return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
   };
 
+  /** Where a request comes from, for the sign-in: the joined computer it arrived from, or the server's own window (null). */
+  const placeOf = (req: IncomingMessage): { device: string | null } => (network ? { device: opts.hub!.verify(req.headers['x-books-device'])?.id ?? 'unknown' } : { device: null });
+
   /** Who is making this request: the token's user, else the automatic user, else nobody. */
   function whoIs(service: Service, req: IncomingMessage): { user: SessionUser | null; token: string | null } {
     const token = bearer(req);
     if (token) {
-      const user = service.userForToken(token);
+      const user = service.userForToken(token, placeOf(req));
       if (!user) throw new ApiError(401, 'session_expired', 'Your session has ended. Sign in again.');
       return { user, token };
     }
@@ -248,6 +251,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/hub/certificate/renew') {
       if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
       const r = hub.renewCertificate();
+      service.endDeviceSessions();
       opts.hubControl?.certificateChanged();
       service.logSecurityEvent('certificate_renewed', { fingerprint: r.fingerprint, expires: r.expires, devicesRemoved: r.devicesRemoved }, userId);
       return r;
@@ -256,7 +260,8 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'DELETE' && (m = path.match(/^\/api\/devices\/([\w-]{1,64})$/))) {
       const gone = hub.remove(m[1]);
       if (!gone) throw new ApiError(404, 'not_found', 'That computer is not in the list.');
-      service.logSecurityEvent('device_removed', { id: gone.id, name: gone.name }, userId);
+      const ended = service.endDeviceSessions(gone.id); // the people signed in on it are signed out, not left waiting to expire
+      service.logSecurityEvent('device_removed', { id: gone.id, name: gone.name, signInsEnded: ended }, userId);
       return { removed: gone };
     }
     throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
@@ -688,10 +693,11 @@ export function createApp(workspace: Workspace, opts: {
         const { user, token } = whoIs(service, req);
         if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
         const device = network ? req.headers['x-books-device'] : undefined;
+        const place = placeOf(req);
         const alive = () => {
           const svc = workspace.service;
           if (svc !== service) return false; // another company was opened
-          const u = token ? svc.userForToken(token) : svc.autoSignInUser();
+          const u = token ? svc.userForToken(token, place) : svc.autoSignInUser();
           return !!u && u.id === user.id && (!network || !!opts.hub!.verify(device));
         };
         if (!live.attach(req, res, { id: user.id, name: user.name }, alive)) throw new ApiError(429, 'too_many_streams', 'This window has too many live connections open.');
@@ -723,7 +729,7 @@ export function createApp(workspace: Workspace, opts: {
             payload = { user: null, loginRequired: false, noCompany: true, autoSignInEnabled: false, permissions: [], companyName: '' };
           else throw new ApiError(423, 'no_company', 'No company file is open. Choose or create one.');
         } else if (method === 'POST' && path === '/api/session/login') {
-          payload = service.login(reqBody, network ? { device: opts.hub!.verify(req.headers['x-books-device'])?.id ?? 'unknown' } : null);
+          payload = service.login(reqBody, network ? placeOf(req) as { device: string } : null);
         } else if (method === 'GET' && path === '/api/session') {
           payload = service.sessionFor(whoIs(service, req).user);
         } else {

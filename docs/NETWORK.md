@@ -48,7 +48,7 @@ Everything between computers is encrypted. There is no setting that allows anyth
 | Which server | The server makes its own certificate (5 years). A computer remembers its fingerprint when it joins and talks to nothing else. It never falls back, and nothing (code, password, anything) is sent before the certificate has been checked. |
 | The join code | Never sent. The computer sends a proof that it knows the code, tied to the server's certificate, and **the server proves it knows the code back before the computer keeps anything**. Someone who only announces a false server on the network cannot get through that, so cannot collect passwords. |
 | Guessing | A code allows five wrong tries and is then burned. Wrong tries lock the place they came from for longer each time. Other computers are not affected. |
-| Who is acting | A joined computer is not a person. Each person still signs in with a password, and every change is stamped in the audit trail. Wrong passwords from the network are counted per computer and per name, and can never lock the owner out at the server's own window. |
+| Who is acting | A joined computer is not a person, and a sign-in belongs to the computer it was made on: shown from any other computer (or at the server's own window) it is ended on the spot and the attempt is recorded. Removing a computer signs out everyone who was signed in on it. Each person still signs in with a password, and every change is stamped in the audit trail. Wrong passwords from the network are counted per computer and per name, and can never lock the owner out at the server's own window. |
 | Devices | The server keeps only a fingerprint of each computer's credential. Removing a computer deletes it: its very next request is refused and its open screens are closed. |
 | Secrets at rest | The join code is only in memory. Credentials are kept under the operating system's protection (the keychain on a Mac, the user's protected store on Windows). They are never written to the company file or to a log. |
 | Auto-find | Announces only the computer's name, port and certificate fingerprint. Never the company name. Anyone can announce anything, so it only fills in the boxes: the code and the proofs decide. |
@@ -66,5 +66,4 @@ Everything between computers is encrypted. There is no setting that allows anyth
 
 ### Not yet covered
 
-- A person's sign-in is not tied to the computer it was made on: a sign-in could be used from another joined computer. Removing a computer or signing the person out ends it.
 - Two computers in real use and Windows have been tested only in automated tests and on one Mac, not yet in daily use.

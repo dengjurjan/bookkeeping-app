@@ -14,8 +14,9 @@ import { removeDir } from './remove-dir.ts';
 function oldFile(dir: string, name: string, product: string): string {
   const path = join(dir, `${name}.books`);
   const raw = new Database(path);
-  for (let i = 0; i < MIGRATIONS.length - 1; i++) raw.exec(MIGRATIONS[i]);
-  raw.exec(`PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+  const before = MIGRATIONS.findIndex((m) => m.includes("product_name = 'Bookkeeping'")); // every migration up to the rename
+  for (let i = 0; i < before; i++) raw.exec(MIGRATIONS[i]);
+  raw.exec(`PRAGMA user_version = ${before}`);
   raw.exec(`INSERT INTO company_settings(id, name, currency, fiscal_year_start_month, amount_decimals, unit_decimals, tax_rounding, date_format, number_format, product_name, accent_color, updated_at) VALUES (1, 'Old Co', 'USD', 1, 2, 2, 'line', 'YYYY-MM-DD', 'us', '${product}', '#2563eb', 'x')`);
   raw.close();
   return path;

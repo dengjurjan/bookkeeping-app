@@ -868,14 +868,26 @@ export function createService(
     return u && u.active === 1 ? publicUser(u) : null;
   }
 
-  function userForToken(token: string): PublicUser | null {
+  /**
+   * Who a token belongs to, or null. `where` says where the token is being shown: the id of the joined computer it arrived from, or null at the
+   * server's own window. A token is good only where it was made; shown anywhere else it is ended on the spot (it may have been copied) and the
+   * attempt is written to the audit trail. Without `where` (inside the engine, tests) the place is not checked.
+   */
+  function userForToken(token: string, where?: { device: string | null }): PublicUser | null {
     const r = db
       .prepare(
-        `SELECT u.*, s.id AS session_id, s.last_seen_at AS seen, s.created_at AS session_created FROM sessions s JOIN users u ON u.id = s.user_id
+        `SELECT u.*, s.id AS session_id, s.device_id AS session_device, s.last_seen_at AS seen, s.created_at AS session_created FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > ? AND COALESCE(s.last_seen_at, s.created_at) > ? AND u.active = 1`,
       )
       .get(sha(token), now(), addSeconds(-IDLE_MINUTES * 60)) as Row | undefined;
     if (!r) return null;
+    if (where && (r.session_device ?? null) !== where.device) {
+      tx(() => {
+        db.prepare('DELETE FROM sessions WHERE id = ?').run(r.session_id);
+        log('users', r.id, 'session_wrong_place', { made: r.session_device ? 'on a connected computer' : 'at the server', shown: where.device ? 'on another connected computer' : 'at the server' }, r.id);
+      });
+      return null;
+    }
     // note use at most once a minute, so reading is not a write every time
     if (!r.seen || r.seen < addSeconds(-60)) db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(now(), r.session_id);
     return publicUser(r);
@@ -974,8 +986,8 @@ export function createService(
     tx(() => {
       db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR COALESCE(last_seen_at, created_at) <= ?').run(now(), addSeconds(-IDLE_MINUTES * 60));
       db.prepare('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?').run(u!.id);
-      db.prepare('INSERT INTO sessions(id, user_id, token_hash, created_at, expires_at, last_seen_at) VALUES (?,?,?,?,?,?)')
-        .run(randomUUID(), u!.id, sha(token), now(), addSeconds(SESSION_HOURS * 3600), now());
+      db.prepare('INSERT INTO sessions(id, user_id, token_hash, created_at, expires_at, last_seen_at, device_id) VALUES (?,?,?,?,?,?,?)')
+        .run(randomUUID(), u!.id, sha(token), now(), addSeconds(SESSION_HOURS * 3600), now(), via?.device ?? null);
       log('users', u!.id, 'login', {}, u!.id);
     });
     return { token, user: publicUser(userById(u!.id)!) };
@@ -1037,6 +1049,12 @@ export function createService(
     return { ended: Number(n) };
   }
   /** A refused request is recorded (who, what), so a person probing for what they may do leaves a trace. */
+  /** Ends the sign-ins made on one connected computer (or on every connected computer when none is named). Sign-ins at the server's own window stay. */
+  function endDeviceSessions(deviceId?: string): number {
+    const r = deviceId ? db.prepare('DELETE FROM sessions WHERE device_id = ?').run(deviceId) : db.prepare('DELETE FROM sessions WHERE device_id IS NOT NULL').run();
+    return Number(r.changes);
+  }
+
   function logDenied(userId: string, method: string, path: string) {
     log('users', userId, 'denied', { method, path: path.slice(0, 200) }, userId);
   }
@@ -1748,7 +1766,7 @@ export function createService(
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, endDeviceSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

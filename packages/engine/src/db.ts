@@ -9,7 +9,7 @@ import { PAYABLES_MIGRATION } from './payables-schema.ts';
 import { REPORTS_MIGRATION } from './reports-schema.ts';
 import { PRODUCTIVITY_MIGRATION } from './productivity-schema.ts';
 import { PROFILE_MIGRATION } from './profile-schema.ts';
-import { SECURITY_MIGRATION } from './security-schema.ts';
+import { SECURITY_MIGRATION, SESSION_DEVICE_MIGRATION } from './security-schema.ts';
 import { BANK_MIGRATION } from './bank-schema.ts';
 
 /** The small slice of the driver the engine uses. */
@@ -431,7 +431,7 @@ const PRODUCT_NAME_MIGRATION = `
 UPDATE company_settings SET product_name = 'Bookkeeping' WHERE product_name = 'Books';
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION];
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.
