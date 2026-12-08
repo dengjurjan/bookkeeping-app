@@ -121,10 +121,11 @@ test('connecting checks the form, the fingerprint and the code, and keeps nothin
   const ok = await w.connect();
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   assert.equal(ok.json.state, 'ok');
-  assert.ok(w.link && w.link.credential.length >= 40);
+  const kept = w.link as SpokeLink | null; // (assert.equal(w.link, null) above narrowed the property)
+  assert.ok(kept && kept.credential.length >= 40);
   assert.equal(w.mode, 'spoke');
-  assert.equal(w.link!.hubName?.length ? true : false, true, 'the server\'s name is kept to show');
-  assert.ok(!JSON.stringify(ok.json).includes(w.link!.credential), 'the device credential never reaches the page');
+  assert.equal(kept!.hubName?.length ? true : false, true, 'the server\'s name is kept to show');
+  assert.ok(!JSON.stringify(ok.json).includes(kept!.credential), 'the device credential never reaches the page');
   assert.equal((await w.O('GET', '/api/devices', await w.ownerToken())).json.devices[0].name, 'Test client');
   assert.equal((await w.connect()).status, 409, 'already connected');
   await w.done();
