@@ -8,6 +8,7 @@
 //     expired or is not valid yet is refused, and the reason is told apart so the screen can say what is wrong. There are no redirects.
 //   - The name or address used to reach the server does not matter, only the certificate: a server whose address changed is still found.
 import { Agent, request as httpsRequest } from 'node:https';
+import type { IncomingMessage } from 'node:http';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { X509Certificate, timingSafeEqual } from 'node:crypto';
 import { HUB_PROTOCOL, makeJoinRequest } from './hub.ts';
@@ -125,8 +126,28 @@ export function createHubClient(target: HubTarget, opts: HubClientOptions = {}) 
     });
   }
 
+  /**
+   * Opens a response that stays open (the live channel) and hands it over as it is: the status, the headers and the response itself, which the
+   * caller reads as it arrives and destroys when it has had enough. The certificate is checked first, exactly as for any request. A quiet
+   * connection is dropped after `idleMs` (the server writes a line every 20 seconds, so a live one is never quiet that long).
+   */
+  function open(path: string, o: { token?: string; credential?: string; idleMs?: number } = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; res: IncomingMessage; abort(): void }> {
+    if (!path.startsWith('/api/')) return Promise.reject(new Error('Only /api/ paths are used'));
+    const credential = o.credential ?? opts.credential;
+    return new Promise((resolve, reject) => {
+      const req = httpsRequest({
+        agent, host: target.host, port: target.port, path, method: 'GET', timeout: o.idleMs ?? 70_000,
+        headers: { host: hostHeader, 'x-books-protocol': String(HUB_PROTOCOL), accept: 'text/event-stream', ...(credential ? { 'x-books-device': credential } : {}), ...(o.token ? { authorization: `Bearer ${o.token}` } : {}) },
+      }, (res) => resolve({ status: res.statusCode ?? 0, headers: res.headers, res, abort: () => req.destroy() }));
+      req.on('timeout', () => req.destroy(new HubConnectError('timeout', 'The server did not answer in time.')));
+      req.on('error', (e) => reject(e instanceof HubConnectError ? e : mapNetworkError(e as NodeJS.ErrnoException)));
+      req.end();
+    });
+  }
+
   return {
     request,
+    open,
     /**
      * Joins with the code from the server. The code itself is never sent: only a proof of it that is tied to the pinned certificate (see
      * pairingProof), and only to a server that has shown that certificate.

@@ -68,7 +68,7 @@ test('a viewer can read but cannot change anything through any address', async (
   const token = login.json.token as string;
   assert.ok(token, JSON.stringify(login.json));
   // things a viewer may do although they are not GET: sign out, and ask the engine to check a form (nothing is stored)
-  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open))/;
+  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/presence\/viewing$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open))/;
   const offenders: string[] = [];
   for (const path of allPaths()) {
     for (const method of ['POST', 'PUT', 'DELETE']) {
@@ -259,6 +259,7 @@ test('hostile bodies and addresses on every route never crash the engine or leak
   const evil = ["x'%20OR%201=1--", '..%2f..%2fetc%2fpasswd', '%00', 'a'.repeat(300), '%E0%A4%A', ';DROP'];
   const paths = allPaths();
   for (const p of paths) for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    if (p === '/api/events') continue; // a live stream that stays open on purpose; its own tests are in live.test.ts
     if (/\/session\/(logout)$|sign-out|sign-out-others|company\/(new|open|restore|delete)|auto-sign-in/.test(p)) continue;
     for (const b of (method === 'GET' || method === 'DELETE' ? [undefined] : bodies)) {
       const r = await call(method, p, { token, body: b }).catch((e) => ({ status: -1, json: String(e) }));

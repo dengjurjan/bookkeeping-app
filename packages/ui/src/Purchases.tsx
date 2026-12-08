@@ -1,6 +1,6 @@
 // Purchase screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
-import { ConflictNotice, isConflict } from './Live.tsx';
+import { ConflictNotice, WorkingHere, isConflict } from './Live.tsx';
 import { confirmBox } from './Confirm';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -117,6 +117,7 @@ function VendorView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab: s
   return (
     <>
       <Err msg={error ?? detail.error} issues={issues} />
+      <WorkingHere record={`vendors/${id}`} />
       {conflict && <ConflictNotice message={conflict} onLoad={() => { loadedFor.current = null; setTaken((n) => n + 1); detail.reload(); }} />}
       <SlideoutActions>
         {v && <button className="btn danger" disabled={!can || v.hasDocuments} title={v.hasDocuments ? 'A vendor with bills, payments or credits cannot be deleted. Archive it instead.' : ''} onClick={async () => { if (await confirmBox(`Delete ${v.name}?`)) void act(() => api('DELETE', `/api/vendors/${id}`), onBack); }}>Delete</button>}
@@ -259,8 +260,9 @@ function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: strin
   const take = async () => { const d = await api<AnyDoc>('GET', `/api/${BASE[p.kind]}/${p.id}`); setLoaded({ doc: d, gen: (loaded?.gen ?? 0) + 1 }); };
   if (!isNew && doc.error) return <><div className="row"><button className="btn" onClick={p.onBack}>Back</button></div><Err msg={doc.error} /></>;
   if (!isNew && !doc.data) return <span className="muted">Loading…</span>;
-  if (isNew || doc.data!.status === 'draft') return <DocEditor key={loaded?.gen ?? 0} {...p} doc={isNew ? undefined : (loaded?.doc ?? doc.data!)} onLoadTheirs={take} />;
-  return <DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} />;
+  const open = isNew ? null : `${BASE[p.kind]}/${p.id}`;
+  if (isNew || doc.data!.status === 'draft') return <><WorkingHere record={open} /><DocEditor key={loaded?.gen ?? 0} {...p} doc={isNew ? undefined : (loaded?.doc ?? doc.data!)} onLoadTheirs={take} /></>;
+  return <><WorkingHere record={open} /><DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} /></>;
 }
 
 type EditLine = { description: string; quantity: string; unitPrice: string; accountId: string };

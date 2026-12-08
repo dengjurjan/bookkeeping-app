@@ -27,6 +27,7 @@ import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
 import { createHubControl, startNetworkListener, hostsOfThisComputer } from './network.ts';
 import { announce } from './discovery.ts';
+import { liveOf, type Live } from './live.ts';
 import { hostname } from 'node:os';
 import { HUB_PROTOCOL, createHub, type Hub } from './hub.ts';
 import type { HubControl } from './network.ts';
@@ -146,6 +147,7 @@ export function createApp(workspace: Workspace, opts: {
   // Who has the app open right now: the last time each signed-in person's screen asked for anything. Kept in memory only; it is never saved.
   // The loopback listener and the network listener are separate apps over one workspace, so the list belongs to the workspace.
   const present = presenceOf(workspace);
+  const live: Live = liveOf(workspace);
   const PRESENT_SECONDS = 90;
   let refusedAt = 0;
   let refusedSince = 0;
@@ -335,12 +337,20 @@ export function createApp(workspace: Workspace, opts: {
     let m: RegExpMatchArray | null;
     const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     if (method === 'GET' && path === '/api/changes') return service.changeVersion();
+    if (method === 'PUT' && path === '/api/presence/viewing') {
+      const me = { id: userId, name: present.get(userId)?.name ?? userId }; // set a moment ago, by this very request
+      if (!live.view(me, obj.tab, obj.record)) throw new ApiError(422, 'validation_failed', 'That is not a record a window can have open.');
+      return { ok: true };
+    }
     if (method === 'GET' && path === '/api/presence') {
       const cutoff = Date.now() - PRESENT_SECONDS * 1000;
       for (const [k, v] of present) if (v.at < cutoff) present.delete(k);
-      return { others: [...present].filter(([k]) => k !== userId).map(([, v]) => v.name).sort() };
+      const names = new Map<string, string>([...present].map(([k, v]) => [k, v.name]));
+      for (const u of live.users()) names.set(u.id, u.name); // a window with the live channel open is here even when it asks for nothing
+      names.delete(userId);
+      return { others: [...names.values()].sort() };
     }
-    if (method === 'POST' && path === '/api/session/logout') { present.delete(userId); return token ? service.logout(token) : { signedOut: true }; }
+    if (method === 'POST' && path === '/api/session/logout') { present.delete(userId); const r = token ? service.logout(token) : { signedOut: true }; live.revalidate(); return r; }
     if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
     if (path === '/api/devices' || path.startsWith('/api/devices/') || path.startsWith('/api/hub/')) return devicesRoute(service, method, path, userId, body);
     if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
@@ -668,6 +678,23 @@ export function createApp(workspace: Workspace, opts: {
       const gate = network ? gateNetwork(req, method, url.pathname) : null;
       reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, BIG_BODY_ROUTES.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
+      if (method === 'GET' && path === '/api/events') {
+        // The live channel (see live.ts): the response is kept open and the live module writes to it. Same sign-in and device checks as any request.
+        const service = workspace.service;
+        if (!service) throw new ApiError(423, 'no_company', 'No company file is open. Choose or create one.');
+        const { user, token } = whoIs(service, req);
+        if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
+        const device = network ? req.headers['x-books-device'] : undefined;
+        const alive = () => {
+          const svc = workspace.service;
+          if (svc !== service) return false; // another company was opened
+          const u = token ? svc.userForToken(token) : svc.autoSignInUser();
+          return !!u && u.id === user.id && (!network || !!opts.hub!.verify(device));
+        };
+        if (!live.attach(req, res, { id: user.id, name: user.name }, alive)) throw new ApiError(429, 'too_many_streams', 'This window has too many live connections open.');
+        present.set(user.id, { name: user.name, at: Date.now() });
+        return;
+      }
       if (!network && method === 'GET' && url.pathname === '/api/app/mode') payload = { mode: 'standalone' };
       else if (gate === 'join') {
         const r = opts.hub!.join((reqBody && typeof reqBody === 'object' ? reqBody : {}) as { code?: unknown; name?: unknown });
@@ -734,6 +761,7 @@ export function createApp(workspace: Workspace, opts: {
       res.writeHead(status, { ...common, 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(payload ?? null));
     }
+    if (method !== 'GET' && status < 400) live.changed(); // every window learns at once that something was saved
     if (opts.devLog && !url.pathname.startsWith('/api/dev/')) {
       log.push({
         id: ++seq, at: new Date().toISOString(), method, path: url.pathname + url.search, status,

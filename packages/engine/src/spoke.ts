@@ -169,6 +169,44 @@ export function createShellApp(opts: ShellOptions): RequestListener {
   }
 
   /** Passes a request on to the server and gives the answer back unchanged (status, type, file name). */
+  /** The server could not be reached: remember why (the screens ask) and say so. */
+  function unavailable(link: SpokeLink, e: unknown): ApiError {
+    const code = e instanceof HubConnectError ? e.code : 'unreachable';
+    const reason = REASONS[code] ?? REASONS.unreachable;
+    seen = { at: (opts.now ?? Date.now)(), status: { linked: true, host: link.host, port: link.port, hubName: link.hubName, state: reason.state, reason: code, message: reason.message } };
+    return new ApiError(503, 'hub_unavailable', reason.message);
+  }
+
+  /**
+   * The live channel (server-sent events) of the server, relayed to this window as it arrives. It is the server's own stream over the same pinned
+   * link; when the server stops, or the window goes, the other side is closed at once. Anything but a stream (a refusal) is passed on as usual.
+   */
+  async function relayEvents(req: IncomingMessage, res: ServerResponse) {
+    const link = opts.getLink();
+    if (!link) throw new ApiError(409, 'no_server', 'This computer is not connected to a server yet.');
+    const auth = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : undefined;
+    let up;
+    try { up = await clientOf(link).open('/api/events', { token: auth || undefined }); } catch (e) { throw unavailable(link, e); }
+    if (up.status !== 200 || !/^text\/event-stream\b/i.test(String(up.headers['content-type'] ?? ''))) {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      await new Promise<void>((done) => { up.res.on('data', (c: Buffer) => { size += c.length; if (size < 65_536) chunks.push(c); }); up.res.on('end', done); up.res.on('error', () => done()); up.res.on('close', done); });
+      let body: { error?: { code?: string } } | null = null;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = null; }
+      if (up.status === 401 && body?.error?.code === 'device_required') { seen = null; throw new ApiError(403, 'device_removed', 'This computer is not on the server\'s list any more. Connect again with a new code from the server\'s owner.'); }
+      if (up.status === 426) throw new ApiError(426, 'update_required', 'This program and the server are different versions. Update the one that is older.');
+      json(res, up.status >= 300 && up.status < 400 ? 502 : up.status, body ?? { error: { code: 'hub_error', message: 'The server did not open the live channel.' } });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', connection: 'keep-alive' });
+    res.socket?.setNoDelay(true);
+    res.socket?.setTimeout(0);
+    const end = () => { up.abort(); try { res.end(); } catch { /* gone */ } };
+    up.res.on('data', (c: Buffer) => { try { res.write(c); } catch { end(); } });
+    up.res.on('end', end); up.res.on('error', end); up.res.on('close', end);
+    req.on('close', end); res.on('close', end);
+  }
+
   async function forward(req: IncomingMessage, res: ServerResponse, url: URL, method: string) {
     const link = opts.getLink();
     if (!link) throw new ApiError(409, 'no_server', 'This computer is not connected to a server yet.');
@@ -178,12 +216,7 @@ export function createShellApp(opts: ShellOptions): RequestListener {
     let r;
     try {
       r = await clientOf(link).request(method, url.pathname + url.search, { raw: body && body.length ? { body, contentType: type } : undefined, token: auth || undefined });
-    } catch (e) {
-      const code = e instanceof HubConnectError ? e.code : 'unreachable';
-      const reason = REASONS[code] ?? REASONS.unreachable;
-      seen = { at: (opts.now ?? Date.now)(), status: { linked: true, host: link.host, port: link.port, hubName: link.hubName, state: reason.state, reason: code, message: reason.message } };
-      throw new ApiError(503, 'hub_unavailable', reason.message);
-    }
+    } catch (e) { throw unavailable(link, e); }
     const errCode = (r.body as { error?: { code?: string } } | null)?.error?.code;
     if (r.status === 401 && errCode === 'device_required') {
       seen = null;
@@ -227,7 +260,8 @@ export function createShellApp(opts: ShellOptions): RequestListener {
       if (method === 'POST' && path === '/api/app/spoke/forget') { opts.saveLink(null); seen = null; client?.close(); client = null; json(res, 200, { linked: false }); return; }
       if (path.startsWith('/api/app/')) throw new ApiError(404, 'not_found', 'Not found');
       if (opts.getMode() !== 'spoke') throw new ApiError(409, 'no_mode', 'Choose how this computer is used first.');
-      await forward(req, res, url, method);
+      if (method === 'GET' && path === '/api/events') await relayEvents(req, res);
+      else await forward(req, res, url, method);
     } catch (e) {
       if (e instanceof SyntaxError) { json(res, 400, { error: { code: 'bad_json', message: 'Request body is not valid JSON' } }); return; }
       if (e instanceof ApiError) { json(res, e.status, { error: { code: e.code, message: e.message, issues: e.issues } }); return; }

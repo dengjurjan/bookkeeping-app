@@ -8,7 +8,7 @@ import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { DateInput, fd, fdText } from './dates.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
-import { ConflictNotice, isConflict, useLiveTick } from './Live.tsx';
+import { ConflictNotice, WorkingHere, isConflict, useLiveTick } from './Live.tsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   api, ApiFailure, openFile,
@@ -181,6 +181,7 @@ function CustomerView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab:
   return (
     <>
       <Err msg={error ?? detail.error} issues={issues} />
+      <WorkingHere record={`customers/${id}`} />
       {conflict && <ConflictNotice message={conflict} onLoad={() => { loadedFor.current = null; setTaken((n) => n + 1); detail.reload(); }} />}
       <SlideoutActions>
         {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
@@ -319,8 +320,9 @@ function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: strin
   const take = async () => { const d = await api<AnyDoc>('GET', `/api/${BASE[p.kind]}/${p.id}`); setLoaded({ doc: d, gen: (loaded?.gen ?? 0) + 1 }); };
   if (!isNew && doc.error) return <Err msg={doc.error} />;
   if (!isNew && !doc.data) return <span className="muted">Loading…</span>;
-  if (isNew || doc.data!.status === 'draft') return <DocEditor key={loaded?.gen ?? 0} {...p} doc={isNew ? undefined : (loaded?.doc ?? doc.data!)} onLoadTheirs={take} />;
-  return <DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} />;
+  const open = isNew ? null : `${BASE[p.kind]}/${p.id}`;
+  if (isNew || doc.data!.status === 'draft') return <><WorkingHere record={open} /><DocEditor key={loaded?.gen ?? 0} {...p} doc={isNew ? undefined : (loaded?.doc ?? doc.data!)} onLoadTheirs={take} /></>;
+  return <><WorkingHere record={open} /><DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} /></>;
 }
 
 type EditLine = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId: string };

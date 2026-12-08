@@ -2,37 +2,110 @@
 // books changed. When it did (by anyone), `useLiveTick` changes and every list and record on the screen that was loaded with useGet reads itself
 // again, quietly: what is on the screen is never more than a few seconds old. Nothing that someone is typing is replaced (see the forms).
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { api, ApiFailure } from './api.ts';
+import { api, ApiFailure, getToken } from './api.ts';
 import { confirmBox } from './Confirm';
 
+type Who = { id: string; name: string };
+
 const LiveContext = createContext(0);
+const ViewersContext = createContext<Record<string, Who[]>>({});
 /** Changes whenever the books changed since the screen last looked. Add it to what a load depends on to reload with it. */
 export const useLiveTick = () => useContext(LiveContext);
 
 export const POLL_MS = 4000;
+/** One id for this window, so the engine can tell two windows of the same person apart. */
+const WINDOW_ID = (() => { try { return crypto.randomUUID(); } catch { return `w-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`; } })();
 
-export function LiveProvider({ children }: { children: React.ReactNode }) {
+/**
+ * The live channel: the engine writes to one open response (server-sent events) whenever the books change or somebody opens or leaves a record,
+ * and this window reads it as it arrives. Reading a stream with fetch rather than EventSource is on purpose: it can carry the sign-in token.
+ * If the stream is not there (the server is away, or it dropped) the screen asks every few seconds instead and tries the stream again, so
+ * nothing depends on it. `meId` is the signed-in person, so that their own other windows are not reported as "someone else".
+ */
+export function LiveProvider({ children, meId }: { children: React.ReactNode; meId: string }) {
   const [tick, setTick] = useState(0);
+  const [viewers, setViewers] = useState<Record<string, Who[]>>({});
   const last = useRef<number | null>(null);
+  const connected = useRef(false);
+  const dirty = useRef(false);
   useEffect(() => {
     let stopped = false;
-    let timer: number | undefined;
-    const look = async () => {
-      if (stopped || document.hidden) return;
-      try {
-        const c = await api<{ version: number }>('GET', '/api/changes');
-        if (stopped) return;
-        if (last.current !== null && c.version !== last.current) setTick((t) => t + 1);
-        last.current = c.version;
-      } catch { /* the link watch and the sign-in box deal with a server that is away or a session that ended */ }
+    let ctl: AbortController | null = null;
+    const moved = () => { if (document.hidden) dirty.current = true; else setTick((t) => t + 1); };
+    const seen = (version: number, announce: boolean) => { const was = last.current; last.current = version; if (announce && was !== null && was !== version) moved(); };
+    const handle = (event: string, data: { version?: number; viewers?: Record<string, Who[]> }) => {
+      if (event === 'hello') { seen(data.version ?? 0, true); setViewers(data.viewers ?? {}); }
+      else if (event === 'change') seen(data.version ?? 0, true);
+      else if (event === 'viewers') setViewers(data.viewers ?? {});
     };
-    void look();
-    timer = window.setInterval(() => { void look(); }, POLL_MS);
-    const back = () => { if (!document.hidden) void look(); }; // a window brought back to the front looks at once
+    const poll = async () => {
+      if (stopped || connected.current || document.hidden) return;
+      try { seen((await api<{ version: number }>('GET', '/api/changes')).version, true); } catch { /* the link watch and the sign-in box deal with that */ }
+    };
+    const run = async () => {
+      let wait = 1000;
+      while (!stopped) {
+        try {
+          ctl = new AbortController();
+          const token = getToken();
+          const res = await fetch('/api/events', { headers: { accept: 'text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: ctl.signal });
+          if (!res.ok || !res.body) { await api('GET', '/api/changes').catch(() => {}); throw new Error('no stream'); } // the same request tells the app if the sign-in ended
+          connected.current = true; wait = 1000;
+          const reader = res.body.getReader();
+          const text = new TextDecoder();
+          let buf = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += text.decode(value, { stream: true });
+            let i: number;
+            while ((i = buf.indexOf('\n\n')) >= 0) {
+              const block = buf.slice(0, i); buf = buf.slice(i + 2);
+              const m = /^event: (\w+)\ndata: (.*)$/s.exec(block);
+              if (m) { try { handle(m[1]!, JSON.parse(m[2]!)); } catch { /* a line that is not ours */ } }
+            }
+          }
+        } catch { /* fall through to the wait below */ }
+        connected.current = false;
+        if (stopped) return;
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(wait * 2, 15_000);
+      }
+    };
+    void run();
+    void poll();
+    const timer = window.setInterval(() => { void poll(); }, POLL_MS);
+    const back = () => { if (document.hidden) return; if (dirty.current) { dirty.current = false; setTick((t) => t + 1); } void poll(); };
     document.addEventListener('visibilitychange', back);
-    return () => { stopped = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', back); };
+    return () => { stopped = true; ctl?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', back); };
   }, []);
-  return <LiveContext.Provider value={tick}>{children}</LiveContext.Provider>;
+  const others = Object.fromEntries(Object.entries(viewers).map(([k, v]) => [k, v.filter((u) => u.id !== meId)]).filter(([, v]) => (v as Who[]).length > 0));
+  return <LiveContext.Provider value={tick}><ViewersContext.Provider value={others}>{children}</ViewersContext.Provider></LiveContext.Provider>;
+}
+
+/**
+ * Says to the engine which record this window has open while the component is on screen (again every 15 seconds, and "none" when it goes), and
+ * returns the other people who have the same one open. It is only advice: nobody is ever stopped from opening a record.
+ */
+export function useViewing(record: string | null): Who[] {
+  const all = useContext(ViewersContext);
+  useEffect(() => {
+    if (!record) return;
+    const say = (r: string | null) => { api('PUT', '/api/presence/viewing', { tab: WINDOW_ID, record: r }).catch(() => {}); };
+    say(record);
+    const t = window.setInterval(() => say(record), 15_000);
+    return () => { window.clearInterval(t); say(null); };
+  }, [record]);
+  return record ? all[record] ?? [] : [];
+}
+
+/** Put this where a record is shown: it announces the record as open and, when someone else has it open too, says so. */
+export function WorkingHere({ record }: { record: string | null }) {
+  const others = useViewing(record);
+  if (others.length === 0) return null;
+  const names = others.map((u) => u.name);
+  const who = names.length === 1 ? names[0]! : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return <div className="banner warn" role="status">{who} {names.length === 1 ? 'has' : 'have'} this open too. If you both change it, whoever saves second is told and nothing is lost.</div>;
 }
 
 /** Who else has the app open right now (their names), for warnings before something that affects everyone. Empty when it cannot tell. */

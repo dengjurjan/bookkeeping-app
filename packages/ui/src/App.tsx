@@ -35,7 +35,7 @@ import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx'
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
-import { ConflictNotice, LiveProvider, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
+import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
 type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
@@ -125,7 +125,7 @@ export function App() {
   return (
     <>
       <LinkBanner status={away} />
-      <LiveProvider><Main key={epoch} session={boot.session} spoke={spoke}
+      <LiveProvider meId={boot.session.user!.id}><Main key={epoch} session={boot.session} spoke={spoke}
         onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
         onSignedOut={() => { setToken(null); void start(); }}
         onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} /></LiveProvider>
@@ -568,6 +568,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
       <div hidden={!!tab && tab !== 'details'}>
       {(!posted) && <p className="sub">{!canWrite ? 'You can look at this entry but your role cannot change it.' : 'Ctrl or Cmd + Enter saves and posts. Totals below are calculated by the engine.'}</p>}
       <Notify kind="err" message={error} />
+      <WorkingHere record={entry && !posted ? `entries/${entry.id}` : null} />
       {conflict && <ConflictNotice message={conflict} label="Close and see their version" onLoad={onClose} />}
       {!locked && preview?.periodClosed && <div className="banner warn">This date is in a closed period. You can save a draft, but it cannot be posted until the period is reopened or the date is changed.</div>}
       <div className="card">

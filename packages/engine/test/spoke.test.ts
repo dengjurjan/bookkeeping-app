@@ -13,7 +13,8 @@ import { createSecretStore } from '../src/secrets.ts';
 import { startNetworkListener, type NetworkListener } from '../src/network.ts';
 import type { Discovered } from '../src/discovery.ts';
 import { createShellApp, parseAddress, type SpokeLink, type AppMode } from '../src/spoke.ts';
-import { createServer, fetch } from './secure.ts';
+import { liveOf } from '../src/live.ts';
+import { createServer, fetch, request } from './secure.ts';
 import { removeDir } from './remove-dir.ts';
 
 const PW = 'a long enough passphrase 1';
@@ -69,7 +70,7 @@ async function world() {
     return S('POST', '/api/app/spoke/connect', { body: { address: `127.0.0.1:${hubPort}`, code: c.code, fingerprint: c.fingerprint, ...over } });
   };
   return {
-    dir, ws, svc, hub, O, ownerToken, S, connect, newCode, hubPort, searches,
+    dir, ws, svc, hub, O, ownerToken, S, connect, newCode, hubPort, searches, shellPort,
     get link(): SpokeLink | null { return link; }, get mode(): AppMode { return mode; }, get standaloneChosen() { return standaloneChosen; },
     stopHub: () => net.close(), startHub: async () => { net = await startNet(); },
     get fingerprint() { return net.fingerprint; },
@@ -249,5 +250,46 @@ test('a failed search is an empty list, not an error, and many askers share one 
   await new Promise((x) => setTimeout(x, 1100));
   await Promise.all([1, 2, 3, 4, 5].map(() => w.S('GET', '/api/app/spoke/discover?fresh=1')));
   assert.equal(w.searches.count, 2, 'five at once were searched once');
+  await w.done();
+});
+
+test('the live channel of the server reaches this window through the link, and stops when either end does', async () => {
+  const w = await world();
+  assert.equal((await w.connect()).status, 200);
+  const bea = (await w.S('POST', '/api/session/login', { body: { username: 'bea', password: 'a long enough passphrase 1' } })).json.token as string;
+  const open = (token?: string, secret: string | null = SECRET) => new Promise<{ status: number; type: string; chunks: string[]; ended: Promise<void>; close(): void }>((resolve) => {
+    const chunks: string[] = [];
+    let done!: () => void;
+    const ended = new Promise<void>((r) => { done = r; });
+    const req = request({ host: '127.0.0.1', port: w.shellPort, path: '/api/events', method: 'GET', headers: { ...(secret ? { 'x-books-secret': secret } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) } }, (res) => {
+      res.setEncoding('utf8'); res.on('data', (c: string) => chunks.push(c)); res.on('end', done); res.on('close', done); res.on('error', done);
+      resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type']), chunks, ended, close: () => req.destroy() });
+    });
+    req.on('error', () => done());
+    req.end();
+  });
+  const waitFor = async (chunks: string[], text: string) => { const end = Date.now() + 4000; while (!chunks.join('').includes(text)) { if (Date.now() > end) throw new Error(`never saw "${text}" in ${JSON.stringify(chunks.join(''))}`); await new Promise((r) => setTimeout(r, 50)); } };
+  // not signed in: the server's refusal, passed on; not the window: refused here
+  const anon = await open(); assert.equal(anon.status, 401); anon.close();
+  const nosecret = await open(bea, null); assert.equal(nosecret.status, 403); nosecret.close();
+  const s = await open(bea);
+  assert.equal(s.status, 200);
+  assert.match(s.type, /^text\/event-stream/);
+  await waitFor(s.chunks, 'event: hello');
+  assert.equal(liveOf(w.ws).streams, 1, 'one stream at the server');
+  // somebody saves something at the server: this window hears it through the link
+  const owner = await w.ownerToken();
+  await w.O('POST', '/api/customers', owner, { name: 'Heard Co', termsDays: 30 });
+  await waitFor(s.chunks, 'event: change');
+  // closing the window closes the stream at the server too
+  s.close(); await s.ended;
+  const end = Date.now() + 4000;
+  while (liveOf(w.ws).streams > 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(liveOf(w.ws).streams, 0);
+  // and a server that goes away ends the stream here
+  const s2 = await open(bea);
+  await waitFor(s2.chunks, 'event: hello');
+  w.stopHub();
+  await Promise.race([s2.ended, new Promise((_, r) => setTimeout(() => r(new Error('the stream stayed open after the server stopped')), 5000))]);
   await w.done();
 });
