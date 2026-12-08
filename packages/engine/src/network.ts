@@ -14,7 +14,7 @@
 //   - Hub mode (see workspace.setHubMode) is switched on before anything listens: it refuses while any user has no password, and turns
 //     automatic sign-in off.
 //   - Its own limits, tighter than the loopback listener's.
-import { X509Certificate } from 'node:crypto';
+import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { networkInterfaces, hostname } from 'node:os';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
@@ -63,13 +63,19 @@ export function loadOrMakeNetworkCredentials(secrets: SecretStore, hosts: string
   if (cert && key) {
     try {
       const x = new X509Certificate(cert);
+      if (!x.checkPrivateKey(createPrivateKey(key))) throw new Error('mismatch'); // a half-written renewal must not start a server nobody can pin
       return { key, cert, fingerprint: fingerprintOf(cert), expires: new Date(x.validTo) };
     } catch { /* damaged: refuse below rather than silently replace what clients have pinned */ }
     throw new Error('The server certificate is damaged. Make a new one at the server (every client will have to join again).');
   }
+  return makeAndKeepNetworkCredentials(secrets, hosts);
+}
+
+/** Makes a new server certificate (5 years) and keeps it, replacing any before it. The old one cannot be pinned by anyone afterwards. */
+export function makeAndKeepNetworkCredentials(secrets: SecretStore, hosts: string[] = hostsOfThisComputer()): Credentials {
   const made = makeCertificate({ years: NETWORK_CERT_YEARS, commonName: 'Bookkeeping server', hosts: hosts.length ? hosts : ['localhost'] });
+  secrets.set(CERT_ENTRY, made.cert); // the certificate first: a crash between the two is caught at the next start (the pair must match)
   secrets.set(KEY_ENTRY, made.key);
-  secrets.set(CERT_ENTRY, made.cert);
   return made;
 }
 
@@ -104,7 +110,7 @@ export async function startNetworkListener(o: {
   /** Runs first, after the switch is found on and before anything is made or opened; throwing stops the listener. Hub mode is turned on here. */
   prepare?: () => void;
   /** Called once the listener is up and again (with null) when it closes. */
-  onState?: (running: { fingerprint: string } | null) => void;
+  onState?: (running: { fingerprint: string; expires: Date; renew: () => { fingerprint: string; expires: Date } } | null) => void;
 }): Promise<NetworkListener | null> {
   if (!o.settings.enabled) return null;
   o.prepare?.();
@@ -120,9 +126,19 @@ export async function startNetworkListener(o: {
   // A connection that does not speak TLS (plain HTTP, a port scanner) is closed with no reply.
   server.on('tlsClientError', (_e, socket) => { socket.destroy(); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.settings.port, o.bind ?? '0.0.0.0', () => { server.off('error', reject); resolve(); }); });
-  o.onState?.({ fingerprint: creds.fingerprint });
+  let current = creds;
+  /** A new certificate, in force at once without stopping: every open connection is cut, and nobody can pin the old one any more. */
+  const renew = () => {
+    const fresh = makeAndKeepNetworkCredentials(o.secrets, o.hosts);
+    server.setSecureContext({ key: fresh.key, cert: fresh.cert });
+    current = fresh;
+    server.closeAllConnections();
+    return { fingerprint: fresh.fingerprint, expires: fresh.expires };
+  };
+  const state = () => ({ fingerprint: current.fingerprint, expires: current.expires, renew });
+  o.onState?.(state());
   return {
-    server, port: (server.address() as AddressInfo).port, fingerprint: creds.fingerprint, expires: creds.expires,
+    server, port: (server.address() as AddressInfo).port, get fingerprint() { return current.fingerprint; }, get expires() { return current.expires; },
     close: () => new Promise<void>((resolve) => { o.onState?.(null); server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

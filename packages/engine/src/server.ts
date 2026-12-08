@@ -162,12 +162,18 @@ export function createApp(workspace: Workspace, opts: {
     const hub = opts.hub;
     if (!hub) throw new ApiError(404, 'not_found', `No route for ${method} ${path}`);
     let m: RegExpMatchArray | null;
-    if (method === 'GET' && path === '/api/devices') return { running: hub.enabled, fingerprint: hub.fingerprint, devices: hub.list(), pendingCode: hub.pendingCode() };
+    if (method === 'GET' && path === '/api/devices') return { running: hub.enabled, fingerprint: hub.fingerprint, certificate: hub.certificateInfo(), devices: hub.list(), pendingCode: hub.pendingCode() };
     if (method === 'POST' && path === '/api/devices/join-code') {
       if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
       const c = hub.issueJoinCode();
       service.logSecurityEvent('join_code_made', { expiresAt: c.expiresAt }, userId);
       return { ...c, fingerprint: hub.fingerprint };
+    }
+    if (method === 'POST' && path === '/api/hub/certificate/renew') {
+      if (!hub.enabled) throw new ApiError(409, 'hub_off', 'This computer is not serving other computers.');
+      const r = hub.renewCertificate();
+      service.logSecurityEvent('certificate_renewed', { fingerprint: r.fingerprint, expires: r.expires, devicesRemoved: r.devicesRemoved }, userId);
+      return r;
     }
     if (method === 'DELETE' && path === '/api/devices/join-code') { hub.cancelJoinCode(); service.logSecurityEvent('join_code_cancelled', {}, userId); return { cancelled: true }; }
     if (method === 'DELETE' && (m = path.match(/^\/api\/devices\/([\w-]{1,64})$/))) {
@@ -213,7 +219,7 @@ export function createApp(workspace: Workspace, opts: {
     const obj = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     if (method === 'POST' && path === '/api/session/logout') return token ? service.logout(token) : { signedOut: true };
     if (method === 'PUT' && path === '/api/session/auto-sign-in') return service.setAutoSignIn((obj.userId as string | null | undefined) ?? null);
-    if (path === '/api/devices' || path.startsWith('/api/devices/')) return devicesRoute(service, method, path, userId);
+    if (path === '/api/devices' || path.startsWith('/api/devices/') || path.startsWith('/api/hub/')) return devicesRoute(service, method, path, userId);
     if (method === 'GET' && path === '/api/sessions') return service.listSessions(token);
     if (method === 'POST' && path === '/api/sessions/sign-out-others') return service.signOutOthers(token);
     if (method === 'POST' && (m = path.match(/^\/api\/users\/([\w-]{1,64})\/sign-out$/))) return service.endSessionsOf(m[1]);
@@ -668,7 +674,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   // The second listener: off unless <company folder>/private/hub.json turns it on (see network.ts).
   startNetworkListener({ settings: readHubSwitch(resolve(dataDir, 'private')), secrets: workspace.secrets,
-    handler: createApp(workspace, { hub, channel: 'network' }), prepare: () => workspace.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint),
+    handler: createApp(workspace, { hub, channel: 'network' }), prepare: () => workspace.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
   })
     .then((n) => { if (n) console.log(`Network listener on port ${n.port} (certificate ${n.fingerprint.slice(0, 16)}…)`); })
     .catch((e) => console.error(`The network listener could not start: ${e?.message ?? e}`));

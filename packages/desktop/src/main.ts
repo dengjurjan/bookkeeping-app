@@ -86,7 +86,7 @@ async function startEngine(): Promise<void> {
   const ws = workspace!;
   try {
     network = await startNetworkListener({ settings: readHubSwitch(app.getPath('userData')), secrets,
-      handler: createApp(ws, { hub, channel: 'network' }), prepare: () => ws.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint),
+      handler: createApp(ws, { hub, channel: 'network' }), prepare: () => ws.setHubMode(true), onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
     });
   } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
 }

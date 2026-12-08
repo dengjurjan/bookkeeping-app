@@ -12,6 +12,8 @@ import { join as pathJoin } from 'node:path';
 
 export const JOIN_CODE_MINUTES = 10;
 export const MAX_DEVICES = 25;
+/** The owner is warned this long before the server certificate ends. */
+export const CERT_WARN_DAYS = 90;
 /** The client sends this with every request; a server and a client that disagree on it refuse each other (decision 12). */
 export const HUB_PROTOCOL = 1;
 export const DEVICES_FILE = 'devices.json';
@@ -41,6 +43,7 @@ export function createHub(opts: HubOptions) {
   const now = () => (opts.clock ? opts.clock() : new Date()).getTime();
   let on = false;
   let fingerprint = '';
+  let certificate: { expires: Date; renew: () => { fingerprint: string; expires: Date } } | null = null;
 
   // ---- devices ----
   const read = (): Stored[] => {
@@ -142,10 +145,28 @@ export function createHub(opts: HubOptions) {
 
   return {
     list, verify, touch, remove, issueJoinCode, pendingCode, cancelJoinCode, join,
+    /** Removes every device (they must all join again) and forgets the pending code. Returns how many there were. */
+    removeAll(): number { const n = read().length; write([]); seen.clear(); pending = null; return n; },
     /** Whether the network listener is running, and the fingerprint of its certificate (shown with the join code). */
     get enabled() { return on; },
     get fingerprint() { return fingerprint; },
-    setRunning(running: boolean, certFingerprint = '') { on = running; fingerprint = running ? certFingerprint : ''; if (!running) pending = null; },
+    setRunning(running: boolean, certFingerprint = '', cert?: { expires: Date; renew: () => { fingerprint: string; expires: Date } }) {
+      on = running; fingerprint = running ? certFingerprint : ''; certificate = running ? cert ?? null : null; if (!running) pending = null;
+    },
+    /** The server certificate as the owner sees it: when it ends, and whether it is time to renew (90 days before, or past). */
+    certificateInfo(): { fingerprint: string; expires: string; daysLeft: number; warn: boolean; expired: boolean } | null {
+      if (!certificate) return null;
+      const daysLeft = Math.floor((certificate.expires.getTime() - now()) / 86_400_000);
+      return { fingerprint, expires: certificate.expires.toISOString(), daysLeft, warn: daysLeft <= CERT_WARN_DAYS, expired: daysLeft < 0 };
+    },
+    /** Makes a new certificate: every client was pinned to the old one, so every device is removed and must join again with a new code. */
+    renewCertificate(): { fingerprint: string; expires: string; devicesRemoved: number } {
+      if (!certificate) throw new Error('The server is not running');
+      const fresh = certificate.renew();
+      fingerprint = fresh.fingerprint;
+      certificate = { ...certificate, expires: fresh.expires };
+      return { fingerprint: fresh.fingerprint, expires: fresh.expires.toISOString(), devicesRemoved: this.removeAll() };
+    },
   };
 }
 

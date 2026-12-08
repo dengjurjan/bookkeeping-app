@@ -28,6 +28,8 @@ export type CertificateOptions = {
   hosts: string[];
   /** RSA key size; 2048 by default */
   bits?: number;
+  /** When it counts as made (default: now). Tests use it to make a certificate that has already expired. */
+  from?: Date;
 };
 
 const isIp = (h: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':');
@@ -51,7 +53,7 @@ export function makeCertificate(o: CertificateOptions): Credentials {
   const cert = forge.pki.createCertificate();
   cert.publicKey = forge.pki.setRsaPublicKey(priv.n, priv.e);
   cert.serialNumber = '00' + randomBytes(15).toString('hex'); // positive, unique, 120 bits
-  const now = Date.now();
+  const now = (o.from ?? new Date()).getTime();
   cert.validity.notBefore = new Date(now - 10 * 60_000); // a clock that is a little slow must still accept it
   const expires = new Date(now + o.years * 365.25 * 24 * 3600_000);
   cert.validity.notAfter = expires;
