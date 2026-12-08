@@ -4,7 +4,7 @@ export type Issue = { path: string; message: string };
 
 /** Present only inside the desktop app. The screens use it for things a web page cannot do, like choosing a file on the computer. */
 declare global {
-  interface Window { booksDesktop?: { isDesktop: true; pickBackupFile: () => Promise<string | null>; pickFolder: () => Promise<string | null>; showCompanyFolder: () => Promise<void>; info: () => Promise<{ product: string; version: string; folder: string; platform: string } | null> } }
+  interface Window { booksDesktop?: { isDesktop: true; pickBackupFile: () => Promise<string | null>; pickBackupFolder: () => Promise<string | null>; pickFolder: () => Promise<string | null>; showCompanyFolder: () => Promise<void>; info: () => Promise<{ product: string; version: string; folder: string; platform: string } | null> } }
 }
 /** The developer panel is for building the program, not for using it. */
 export const SHOW_DEV_PANEL = !(import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD;
@@ -79,7 +79,16 @@ export type PublicUser = { id: string; username: string; name: string; firstName
 export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
 export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
 export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null; folder: string; missing: boolean };
-export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean };
+export type BackupKind = 'automatic' | 'safety' | 'manual' | 'imported' | 'company_deleted';
+export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; kind: BackupKind; reason?: 'period_close' | 'year_close' | 'restore'; healthOk?: boolean | null };
+export type Tiers = { daily: number; weekly: number; quarterly: number; annual: number };
+export type AutoBackupStatus = {
+  tiers: Tiers; limits: Record<keyof Tiers, [number, number]>; defaults: Tiers;
+  last: { file: string; at: string } | null; today: boolean; problem: { at: string; message: string } | null; clockBlocked: boolean;
+  second: { path: string; reachable: boolean; problem: string | null } | null;
+  safety: { file: string; reason: string; madeBefore: string; at: string; healthOk: boolean | null; failedChecks: string[] }[];
+  disk: { fileBytes: number; usedBytes: number; mostBytes: number; freeBytes: number | null };
+};
 
 export type Settings = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */

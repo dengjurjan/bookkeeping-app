@@ -39,7 +39,7 @@ It does not claim to make you "GAAP compliant". It enforces the mechanics GAAP r
 **Safe by design**
 - **Check my books**: a built-in health check re-proves, every time you open the books and whenever you ask, that the books add up and the protections are in place.
 - Optional **password encryption** of the company file (SQLCipher format), including every backup made from it.
-- **Backups and restore.** Every backup is verified after it is written. A restore always makes a new company file and never overwrites the open one.
+- **Backups and restore.** A backup is made automatically every day, and again when the program closes, and kept in tiers (the last days, weeks, quarters and years) so recent history is dense and old history is thin; the owner chooses how many, and can add a second place such as another drive. Only automatic backups are ever removed, and only after a new one has passed its check. A safety copy is also made before closing a period or year and before a restore. Every backup is verified after it is written. A restore always makes a new company file and never overwrites the open one.
 - **Users and roles** (owner, bookkeeper, viewer), enforced in the engine on every action, with sign-in, lockout after repeated wrong passwords and an audit stamp on every change.
 
 ![Check my books](docs/screenshots/health.png)

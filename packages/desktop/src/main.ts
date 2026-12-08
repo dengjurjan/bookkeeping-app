@@ -153,6 +153,7 @@ async function startEngine(uiDir: string): Promise<void> {
 }
 
 
+let quitBackedUp = false;
 function currentCompanyFile(): string | undefined {
   const i = workspace?.info() as { open?: boolean; file?: string } | undefined;
   return i && i.open ? i.file?.split(/[\\/]/).pop() : undefined;
@@ -243,6 +244,13 @@ function registerIpc() {
     if (picked) workspace?.approveFolder(picked); // the engine accepts a folder for a new company only if it was chosen here
     return picked;
   });
+  ipcMain.handle('books:pick-backup-folder', async (e) => {
+    if (!trusted(e)) return null;
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose a second place for automatic backups', buttonLabel: 'Choose folder', properties: ['openDirectory', 'createDirectory'] });
+    const picked = r.canceled ? null : r.filePaths[0] ?? null;
+    if (picked) workspace?.approveBackupFolder(picked); // the engine accepts a backup folder only if it was chosen here
+    return picked;
+  });
   ipcMain.handle('books:show-folder', (e) => { if (trusted(e) && appMode === 'standalone') shell.showItemInFolder(dataDir()); });
   ipcMain.handle('books:info', (e) => (trusted(e) ? { product: PRODUCT, version: app.getVersion(), folder: appMode === 'standalone' ? dataDir() : '', mode: appMode, platform: process.platform } : null));
 }
@@ -322,6 +330,12 @@ if (!app.requestSingleInstanceLock()) {
         .then((r) => { if (r.response === 1) shell.showItemInFolder(dataDir()); });
     }
     void checkForUpdates();
+    // Automatic backups (only a computer that holds the books has anything to back up): the first time the app is running each day, a little after
+    // it starts so starting is not slowed, then again every hour in case the app stays open past midnight, and once more when it quits.
+    const autoBackup = (force = false) => { try { if (appMode === 'standalone' && currentCompanyFile()) workspace?.auto.run({ force }); } catch (e) { console.error('automatic backup:', e); } };
+    setTimeout(() => autoBackup(), 20_000).unref();
+    setInterval(() => autoBackup(), 3_600_000).unref();
+    app.on('before-quit', () => { if (!quitBackedUp) { quitBackedUp = true; autoBackup(true); } });
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

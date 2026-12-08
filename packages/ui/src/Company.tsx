@@ -1,4 +1,6 @@
 import { confirmWithOthers } from './Live.tsx';
+import { AutoBackups } from './AutoBackups.tsx';
+import { confirmBox } from './Confirm.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
@@ -10,6 +12,9 @@ import { PasswordInput } from './PasswordInput.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+const KIND: Record<BackupFile['kind'], string> = { automatic: 'Automatic', safety: 'Safety copy', manual: 'Manual', imported: 'Imported', company_deleted: 'Before delete' };
+const KIND_HINT: Record<BackupFile['kind'], string> = { automatic: 'Made by the program and removed by itself when it is no longer needed', safety: 'Made before something that cannot be undone; kept until it is proved unnecessary', manual: 'Made by you: never removed by the program', imported: 'Added from a file: never removed by the program', company_deleted: 'Kept when a company was deleted: never removed by the program' };
+const REASON: Record<NonNullable<BackupFile['reason']>, string> = { period_close: 'a period close', year_close: 'a fiscal-year close', restore: 'a restore' };
 const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 function Problem({ error, issues }: { error: string | null; issues?: Issue[] }) {
@@ -267,7 +272,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
       </div>
       </>}
 
-      {tab === 'backups' && <div className="card">
+      {tab === 'backups' && <><AutoBackups reloadKey={backups.map((b) => b.file).join('|')} onChanged={refresh} /><div className="card">
         <div className="row"><b>Backups</b><span className="spacer" />
           {window.booksDesktop && <button className="btn" onClick={async () => {
             const path = await window.booksDesktop!.pickBackupFile();
@@ -277,19 +282,24 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
         <p className="muted" style={{ margin: '4px 0 8px' }}>Every backup is checked after it is written. A restore always creates a new company file. It never overwrites the one you have open.</p>
         {backups.length === 0 ? <span className="muted">No backups yet.</span> : (
           <table>
-            <thead><tr><th>Backup</th><th>Made</th><th className="num">Size</th><th /></tr></thead>
+            <thead><tr><th>Backup</th><th>Kind</th><th>Made</th><th className="num">Size</th><th /></tr></thead>
             <tbody>
               {backups.map((b) => (
                 <tr key={b.file}>
-                  <td>{b.file} {b.encrypted && <span className="chip draft">🔒</span>}</td><td className="muted">{when(b.modified)}</td><td className="num">{size(b.sizeBytes)}</td>
+                  <td>{b.file} {b.encrypted && <span className="chip draft">🔒</span>}</td><td><span className={'chip' + (b.kind === 'safety' ? (b.healthOk === false ? ' rev' : ' draft') : '')} title={KIND_HINT[b.kind]}>{KIND[b.kind]}{b.kind === 'safety' && b.reason ? ` · before ${REASON[b.reason]}` : ''}</span></td><td className="muted">{when(b.modified)}</td><td className="num">{size(b.sizeBytes)}</td>
                   <td className="num">
                     <button className="btn" onClick={() => downloadFile(`/api/company/backups/${encodeURIComponent(b.file)}`, b.file).catch((e) => fail(e, setError))}>Download</button>{' '}
+                    {b.kind === 'safety' && <><button className="btn danger" onClick={async () => {
+                      const why = b.healthOk === false ? 'The books did not check out after that, so this copy is being kept for you.' : b.healthOk === null ? 'The books have not been checked since, so this copy is still waiting to be proved unnecessary.' : 'The books checked out afterwards; it is removed by itself once a later backup has been made and checked.';
+                      if (!(await confirmBox(`Remove this safety copy? It was made on ${when(b.modified)} before ${REASON[b.reason ?? 'period_close']}. ${why} This cannot be undone.`, { label: 'Remove', danger: true }))) return;
+                      await run(async () => { await api('DELETE', `/api/company/backups/safety/${encodeURIComponent(b.file)}`); }, 'The safety copy was removed.');
+                    }}>Remove</button>{' '}</>}
                     <button className="btn" onClick={() => { setRestoring(restoring === b.file ? null : b.file); setRestore({ name: `${live.name} (restored)`, password: '' }); }}>Restore…</button>
                   </td>
                 </tr>
               ))}
               {restoring && (
-                <tr><td colSpan={4}>
+                <tr><td colSpan={5}>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
                     <div><label className="f">Name for the restored company</label><input placeholder="Name for the restored company" style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
                     {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><PasswordInput placeholder="Password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
@@ -308,7 +318,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
             </tbody>
           </table>
         )}
-      </div>}
+      </div></>}
 
       {tab === 'encryption' && <div className="card">
         <b>Encryption</b>

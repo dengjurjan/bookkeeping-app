@@ -297,6 +297,32 @@ export function createApp(workspace: Workspace, opts: {
     return 'device';
   }
 
+  /**
+   * Something that cannot be undone (closing a period or a fiscal year): a safety copy is made first and the action is not done if it cannot be.
+   * After it, the books are checked by themselves and the result is kept with the copy (see auto-backup.ts for when the copy goes). The person's
+   * right to do the action is checked before anything is copied, so a refused request costs nothing.
+   */
+  function withSafetyCopy<T>(service: Service, reason: 'period_close' | 'year_close', action: () => T): T {
+    service.requirePerm('periods.manage');
+    const safety = workspace.auto.safetyCopy(reason);
+    let r: T;
+    try { r = action(); } catch (e) { safety.discard(); throw e; }
+    safety.settle(service);
+    return r;
+  }
+
+  /** The line "Check my books" shows about automatic backups: when the last one ran, that nothing is wrong with it, that the second place is reachable. */
+  function backupCheck(st: ReturnType<typeof workspace.auto.status>) {
+    const problems: string[] = [];
+    if (st.problem) problems.push(st.problem.message);
+    if (st.second && !st.second.reachable) problems.push(st.second.problem ?? 'The second place for backups cannot be reached.');
+    const kept = st.safety.filter((s) => s.healthOk === false);
+    if (kept.length) problems.push(`${kept.length === 1 ? 'A safety copy is' : `${kept.length} safety copies are`} being kept because the books did not check out after ${kept.map((k) => k.madeBefore).join(' and ')}.`);
+    if (st.last && Date.now() - new Date(st.last.at).getTime() > 2 * 86_400_000) problems.push(`The last automatic backup was on ${st.last.at.slice(0, 10)}.`);
+    const detail = problems.length ? problems.join(' ') : st.last ? `The last automatic backup was made on ${st.last.at.slice(0, 16).replace('T', ' ')} and passed its check${st.second ? '; the second place is reachable' : ''}.` : 'No automatic backup has been made yet. The first is made when the program has been open a short while.';
+    return { id: 'auto_backups', name: 'Automatic backups', ok: problems.length === 0, detail };
+  }
+
   /** The records a person edits on a screen that may be out of date. Each goes out with `rev` and an edit that comes back with `baseRev` is checked. */
   const REVISIONED: [RegExp, string][] = [
     [/^\/api\/customers\/([\w-]{1,64})$/, 'customers'], [/^\/api\/vendors\/([\w-]{1,64})$/, 'vendors'], [/^\/api\/invoices\/([\w-]{1,64})$/, 'invoices'],
@@ -410,7 +436,7 @@ export function createApp(workspace: Workspace, opts: {
       const fy = query.get('fy');
       return service.listPeriods(fy && /^\d{4}$/.test(fy) ? Number(fy) : undefined);
     }
-    if (method === 'POST' && (m = path.match(/^\/api\/periods\/([\d-]{7})\/close$/))) return service.closePeriod(m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/periods\/([\d-]{7})\/close$/))) return withSafetyCopy(service, 'period_close', () => service.closePeriod(m![1]!));
     if (method === 'POST' && (m = path.match(/^\/api\/periods\/([\d-]{7})\/reopen$/))) return service.reopenPeriod(m[1], body);
     if (method === 'GET' && path === '/api/audit') {
       const lim = Number(query.get('limit') ?? 100);
@@ -428,10 +454,14 @@ export function createApp(workspace: Workspace, opts: {
     if ((m = path.match(/^\/api\/fiscal-years\/(\d{4})\/(preview|close|reopen)$/))) {
       const y = Number(m[1]);
       if (method === 'GET' && m[2] === 'preview') return service.previewYearClose(y);
-      if (method === 'POST' && m[2] === 'close') return service.closeFiscalYear(y);
+      if (method === 'POST' && m[2] === 'close') return withSafetyCopy(service, 'year_close', () => service.closeFiscalYear(y));
       if (method === 'POST' && m[2] === 'reopen') return service.reopenFiscalYear(y, body);
     }
-    if (method === 'GET' && path === '/api/books/check') return service.checkBooks();
+    if (method === 'GET' && path === '/api/books/check') {
+      const r = service.checkBooks() as { ok: boolean; checks: { id: string; name: string; ok: boolean; detail: string }[] };
+      const line = backupCheck(workspace.auto.status());
+      return { ...r, ok: r.ok && line.ok, checks: [...r.checks, line] };
+    }
 
 
     // ---------------------------------------------------------------- sales
@@ -587,6 +617,14 @@ export function createApp(workspace: Workspace, opts: {
     if (path.startsWith('/api/company/')) {
       service.requirePerm('files.manage');
       if (method === 'GET' && path === '/api/company/backups') return workspace.listBackups();
+      if (method === 'GET' && path === '/api/company/backup-settings') return workspace.auto.status();
+      if (method === 'PUT' && path === '/api/company/backup-settings') return workspace.auto.configure(body, userId);
+      if (method === 'POST' && path === '/api/company/backup-settings/preview') return workspace.auto.preview((body as { tiers?: unknown } | null)?.tiers);
+      if (method === 'DELETE' && (m = path.match(/^\/api\/company\/backups\/safety\/([^/]{1,100})$/))) {
+        let name: string;
+        try { name = decodeURIComponent(m[1]!); } catch { throw new ApiError(404, 'not_found', 'That is not a safety copy of this company.'); }
+        return workspace.auto.removeSafety(name, userId);
+      }
       if (method === 'POST' && path === '/api/company/backups') {
         const r = workspace.backupNow();
         service.logFileEvent('backup', { file: r.file });

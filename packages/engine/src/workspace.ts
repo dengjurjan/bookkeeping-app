@@ -8,6 +8,7 @@ import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
 import { createCheckpointStore } from './checkpoints.ts';
+import { createAutoBackups } from './auto-backup.ts';
 import { acquireLock, lockHolder, type HeldLock, type LockOptions } from './lock.ts';
 import { createSecretStore, type SecretStore } from './secrets.ts';
 import { ApiError, createService, type Service } from './service.ts';
@@ -50,6 +51,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const approvedPaths = new Set<string>();
   /** Folders the person has just chosen in the system's folder chooser, each good for one new company. */
   const approvedFolders = new Set<string>();
+  const approvedBackupFolders = new Set<string>(); // folders chosen in the chooser as a second place for automatic backups
 
   /**
    * Companies kept outside the main folder: file name -> the folder that holds it. A company in the main folder is not listed here.
@@ -239,11 +241,21 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   // ---- backups ----
+  /** Automatic backups and safety copies of the open company (see auto-backup.ts). */
+  const auto = createAutoBackups({
+    backupDir, now: nowMs, stamp,
+    current: () => (cur ? { file: cur.file, path: cur.path, db: cur.db, key: cur.key, service: cur.service } : null),
+    copy: copyDatabase, verify: verifyFile,
+    takeApproved: opts.requireApprovedPaths ? (p) => approvedBackupFolders.delete(p) : undefined,
+  });
+
   function listBackups() {
+    const kinds = auto.kinds();
     return readdirSync(backupDir).filter(isCompanyFile).sort().reverse().map((file) => {
       const path = join(backupDir, file);
       const st = statSync(path);
-      return { file, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted: isEncryptedFile(path) };
+      const k = auto.kindOfName(file, kinds);
+      return { file, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted: isEncryptedFile(path), kind: k.kind, ...(k.reason ? { reason: k.reason } : {}), ...(k.healthOk !== undefined ? { healthOk: k.healthOk } : {}) };
     });
   }
 
@@ -323,8 +335,11 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       throw new ApiError(422, 'bad_backup', wrong ? 'Wrong password for this backup.' : `This backup is not a healthy company file: ${problem}`);
     }
     if (encrypted) tries.delete(lockKey);
-    const out = open({ file, password: encrypted ? r.password : undefined });
+    const safety = cur ? auto.safetyCopy('restore') : null; // the company that is open now is kept as it is, in case the restore was a mistake
+    let out: ReturnType<typeof open>;
+    try { out = open({ file, password: encrypted ? r.password : undefined }); } catch (e) { safety?.discard(); throw e; }
     const health = cur!.service.checkBooks();
+    safety?.settle(cur!.service);
     return { ...out, restoredFrom: r.backup, healthy: health.ok, failedChecks: health.checks.filter((c) => !c.ok).map((c) => c.name) };
   }
 
@@ -406,10 +421,11 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     get service(): Service | null { return cur?.service ?? null; },
     approveImportPath(path: string) { approvedPaths.add(path); },
     approveFolder(path: string) { approvedFolders.add(path); },
+    approveBackupFolder(path: string) { approvedBackupFolders.add(path); },
     /** Turns hub mode on or off. Turning it on refuses (and changes nothing) when the open company is not fit for it. */
     setHubMode(on: boolean) { if (on && cur) cur.service.prepareForHub(); hub = on; },
     get hubMode() { return hub; },
-    dataDir, secrets, info, listFiles, open, create, listBackups, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
+    dataDir, secrets, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
   };
 }
 
