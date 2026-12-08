@@ -3,6 +3,7 @@
 // the shell only opens windows, picks files and keeps a second copy of the program from running at once.
 import { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
 import type { Server } from 'node:https';
+import type { RequestListener } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -16,6 +17,7 @@ import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
 import { readHubSwitch, startNetworkListener, type NetworkListener } from '../../engine/src/network.ts';
 import { createHub } from '../../engine/src/hub.ts';
+import { createShellApp, type AppMode, type SpokeLink } from '../../engine/src/spoke.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
@@ -33,11 +35,44 @@ function dataDir(): string {
   return dir;
 }
 const settingsFile = () => join(app.getPath('userData'), 'shell.json');
-function readShell(): { lastCompany?: string; port?: number } {
+type ShellSettings = {
+  lastCompany?: string; port?: number;
+  /** What this computer is for. Absent until chosen (or until an install that already has books is recognized as standalone). */
+  mode?: 'standalone' | 'spoke';
+  /** The server this computer is connected to, in spoke mode. The device credential is NOT here: it is in the secret store. */
+  hub?: { host: string; port: number; fingerprint: string; deviceId: string; hubName: string | null };
+};
+function readShell(): ShellSettings {
   try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
 }
-function writeShell(v: { lastCompany?: string; port?: number }) {
+function writeShell(v: Partial<ShellSettings>) {
   try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify({ ...readShell(), ...v })); } catch { /* not worth stopping for */ }
+}
+/** Replaces a whole setting, including removing it (writeShell only adds and changes). */
+function dropShell(...keys: (keyof ShellSettings)[]) {
+  try { const v = readShell(); for (const k of keys) delete v[k]; writeFileSync(settingsFile(), JSON.stringify(v)); } catch { /* not worth stopping for */ }
+}
+const HUB_CREDENTIAL = 'hub.credential';
+const hubCredentials = () => createSecretStore(join(app.getPath('userData'), 'private'), { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
+
+/** The mode now. An install that already has books (a company file, or one remembered) is standalone without being asked; a new one is asked. */
+function currentMode(): AppMode {
+  if (process.env.BOOKS_MODE === 'standalone') return 'standalone';
+  const m = readShell().mode;
+  if (m) return m;
+  const has = (d: string) => { try { return readdirSync(d).some((f) => f.endsWith('.books')); } catch { return false; } };
+  const dir = process.env.BOOKS_DATA_DIR || defaultDataDir({ home: app.getPath('home'), documents: app.getPath('documents'), product: PRODUCT, hasCompanyFiles: has });
+  return readShell().lastCompany || has(dir) || existsSync(join(app.getPath('userData'), 'companies.json')) ? 'standalone' : null;
+}
+const getLink = (): SpokeLink | null => {
+  const h = readShell().hub; const credential = hubCredentials().get(HUB_CREDENTIAL);
+  return h && credential ? { ...h, credential } : null;
+};
+function saveLink(link: SpokeLink | null) {
+  const store = hubCredentials();
+  if (!link) { store.delete(HUB_CREDENTIAL); dropShell('hub', 'mode'); return; }
+  store.set(HUB_CREDENTIAL, link.credential);
+  writeShell({ mode: 'spoke', hub: { host: link.host, port: link.port, fingerprint: link.fingerprint, deviceId: link.deviceId, hubName: link.hubName } });
 }
 
 let workspace: Workspace | null = null;
@@ -45,6 +80,9 @@ let server: Server | null = null;
 /** The second listener (see network.ts): null unless the switch file in the program folder turns it on. */
 let network: NetworkListener | null = null;
 let origin = '';
+/** What answers the window's requests now: the first-run choice or the spoke proxy, then (standalone) the engine. Swapped when the person chooses. */
+let handler: RequestListener = (_req, res) => { res.writeHead(503); res.end(); };
+let appMode: AppMode = null;
 /** SHA-256 of the certificate the engine made at this start; the only one the window accepts from the engine. */
 let engineFingerprint = '';
 let mainWindow: BrowserWindow | null = null;
@@ -52,7 +90,35 @@ let startupProblem: string | null = null;
 /** Made fresh every time the program starts. Only this window's own requests carry it, so no other program on the computer can use the engine. */
 const SECRET = randomBytes(32).toString('hex');
 
-async function startEngine(): Promise<void> {
+/** Starts the local server for the window. What it answers with depends on the mode (see `handler`). */
+async function startShell(): Promise<void> {
+  const uiDir = join(here, 'ui');
+  // Encrypted even though it never leaves this computer: a certificate made now and kept in memory only, which the window trusts by its
+  // fingerprint and nothing else (see lockDownSession).
+  const creds = makeLoopbackCertificate();
+  engineFingerprint = creds.fingerprint;
+  server = limitRequests(createSecureServer(creds, (req, res) => handler(req, res)));
+  appMode = currentMode();
+  const shellApp = createShellApp({
+    uiDir, secret: SECRET, getMode: () => appMode === 'spoke' ? 'spoke' : null, getLink, saveLink: (l) => { saveLink(l); appMode = l ? 'spoke' : null; },
+    chooseStandalone: async () => { await startEngine(uiDir); writeShell({ mode: 'standalone' }); appMode = 'standalone'; },
+  });
+  handler = shellApp;
+  if (appMode === 'standalone') await startEngine(uiDir);
+  // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
+  // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
+  const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
+  const wanted = readShell().port;
+  try { await listenOn(wanted && wanted > 1024 ? wanted : 0); } catch { server.removeAllListeners('error'); await listenOn(0); }
+  const port = (server.address() as AddressInfo).port;
+  if (port !== wanted) writeShell({ port });
+  origin = `https://127.0.0.1:${port}`;
+  if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
+}
+
+/** Standalone: the engine runs inside the app and holds the books. Also, only if the switch file says so, it serves other computers. */
+async function startEngine(uiDir: string): Promise<void> {
+  if (workspace) return;
   const dir = dataDir();
   // AI keys belong to this computer: outside the company files and the documents folder, under the operating system's protection.
   const secrets = createSecretStore(join(app.getPath('userData'), 'private'), { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
@@ -66,22 +132,8 @@ async function startEngine(): Promise<void> {
       if (e?.code !== 'password_required' && e?.code !== 'wrong_password') startupProblem = `${candidate} could not be opened: ${e?.message ?? e}`;
     }
   }
-  const uiDir = join(here, 'ui');
-  // Encrypted even though it never leaves this computer: a certificate made now and kept in memory only, which the window trusts by its
-  // fingerprint and nothing else (see lockDownSession).
-  const creds = makeLoopbackCertificate();
-  engineFingerprint = creds.fingerprint;
   const hub = createHub({ dir: app.getPath('userData') }); // this computer's connected devices; the network side is below
-  server = limitRequests(createSecureServer(creds, createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub })));
-  // The same private port as last time when it is free: the screens keep what they remember (a collapsed menu, for one) per address, and a new
-  // random port at every start would make them forget it. If that port is taken, any free one is used and remembered instead.
-  const listenOn = (p: number) => new Promise<void>((resolve, reject) => { server!.once('error', reject); server!.listen(p, '127.0.0.1', () => resolve()); });
-  const wanted = readShell().port;
-  try { await listenOn(wanted && wanted > 1024 ? wanted : 0); } catch { server.removeAllListeners('error'); await listenOn(0); }
-  const port = (server.address() as AddressInfo).port;
-  if (port !== wanted) writeShell({ port });
-  origin = `https://127.0.0.1:${port}`;
-  if (process.env.BOOKS_PORT_FILE) writeFileSync(process.env.BOOKS_PORT_FILE, String(port));
+  handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub });
   // Off unless hub.json in the program folder says so. A failure here (certificate, port taken) must not stop the app from opening.
   const ws = workspace!;
   try {
@@ -90,6 +142,7 @@ async function startEngine(): Promise<void> {
     });
   } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
 }
+
 
 function currentCompanyFile(): string | undefined {
   const i = workspace?.info() as { open?: boolean; file?: string } | undefined;
@@ -176,13 +229,13 @@ function registerIpc() {
   });
   ipcMain.handle('books:pick-folder', async (e) => {
     if (!trusted(e)) return null;
-    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose where to save the new company', buttonLabel: 'Choose folder', defaultPath: dataDir(), properties: ['openDirectory', 'createDirectory'] });
+    const r = await dialog.showOpenDialog(mainWindow!, { title: 'Choose where to save the new company', buttonLabel: 'Choose folder', defaultPath: appMode === 'standalone' ? dataDir() : undefined, properties: ['openDirectory', 'createDirectory'] });
     const picked = r.canceled ? null : r.filePaths[0] ?? null;
     if (picked) workspace?.approveFolder(picked); // the engine accepts a folder for a new company only if it was chosen here
     return picked;
   });
-  ipcMain.handle('books:show-folder', (e) => { if (trusted(e)) shell.showItemInFolder(dataDir()); });
-  ipcMain.handle('books:info', (e) => (trusted(e) ? { product: PRODUCT, version: app.getVersion(), folder: dataDir(), platform: process.platform } : null));
+  ipcMain.handle('books:show-folder', (e) => { if (trusted(e) && appMode === 'standalone') shell.showItemInFolder(dataDir()); });
+  ipcMain.handle('books:info', (e) => (trusted(e) ? { product: PRODUCT, version: app.getVersion(), folder: appMode === 'standalone' ? dataDir() : '', mode: appMode, platform: process.platform } : null));
 }
 
 function buildMenu() {
@@ -190,7 +243,7 @@ function buildMenu() {
   const template: MenuItemConstructorOptions[] = [
     ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
     { label: 'File', submenu: [
-      { label: 'Show company folder', click: () => shell.showItemInFolder(dataDir()) },
+      { label: 'Show company folder', click: () => { if (appMode === 'standalone') shell.showItemInFolder(dataDir()); } },
       { type: 'separator' },
       mac ? { role: 'close' } : { role: 'quit' },
     ] },
@@ -244,7 +297,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
   app.whenReady().then(async () => {
-    try { await startEngine(); } catch (e: any) {
+    try { await startShell(); } catch (e: any) {
       dialog.showErrorBox(`${PRODUCT} could not start`, String(e?.message ?? e));
       app.exit(1);
       return;

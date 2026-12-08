@@ -94,9 +94,10 @@ export function createHubClient(target: HubTarget, opts: HubClientOptions = {}) 
   const agent = new PinnedHubAgent(target, { now: opts.now, connectTimeoutMs: opts.connectTimeoutMs });
   const hostHeader = `${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}`;
 
-  function request(method: string, path: string, o: { body?: unknown; token?: string; credential?: string } = {}): Promise<HubResponse> {
+  function request(method: string, path: string, o: { body?: unknown; /** a body passed on as it came (a file), with its type, instead of JSON */ raw?: { body: Buffer; contentType?: string }; token?: string; credential?: string } = {}): Promise<HubResponse> {
     if (!path.startsWith('/api/')) return Promise.reject(new Error('Only /api/ paths are used'));
-    const payload = o.body === undefined ? null : Buffer.from(JSON.stringify(o.body));
+    const payload = o.raw ? o.raw.body : o.body === undefined ? null : Buffer.from(JSON.stringify(o.body));
+    const contentType = o.raw ? o.raw.contentType ?? 'application/octet-stream' : 'application/json';
     const credential = o.credential ?? opts.credential;
     return new Promise<HubResponse>((resolve, reject) => {
       const req = httpsRequest({
@@ -104,7 +105,7 @@ export function createHubClient(target: HubTarget, opts: HubClientOptions = {}) 
         headers: {
           host: hostHeader, 'x-books-protocol': String(HUB_PROTOCOL),
           ...(credential ? { 'x-books-device': credential } : {}), ...(o.token ? { authorization: `Bearer ${o.token}` } : {}),
-          ...(payload ? { 'content-type': 'application/json', 'content-length': String(payload.length) } : {}),
+          ...(payload ? { 'content-type': contentType, 'content-length': String(payload.length) } : {}),
         },
       }, (res) => {
         const chunks: Buffer[] = [];

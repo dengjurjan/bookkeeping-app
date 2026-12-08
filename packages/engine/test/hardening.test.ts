@@ -75,7 +75,7 @@ test('V05: the engine puts time limits on how a request arrives', () => {
   assert.ok(s.requestTimeout > 0 && s.requestTimeout <= 300_000);
   assert.ok(s.keepAliveTimeout > 0 && s.keepAliveTimeout <= 10_000);
   assert.match(read('../src/server.ts'), /limitRequests\(createSecureServer\(creds, createApp\(workspace/, 'the standalone engine uses them, and speaks TLS');
-  assert.match(read('../../desktop/src/main.ts'), /limitRequests\(createSecureServer\(creds, createApp\(/, 'and so does the desktop app');
+  assert.match(read('../../desktop/src/main.ts'), /limitRequests\(createSecureServer\(creds, \(req, res\) => handler\(req, res\)\)\)/, 'and so does the desktop app (it serves the engine, or the spoke proxy, through one handler)');
 });
 
 test('V07: the standalone engine keeps no request log unless asked', () => {

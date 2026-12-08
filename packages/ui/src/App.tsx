@@ -34,6 +34,7 @@ import { useAccessibilityFixes } from './Accessibility.tsx';
 import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
+import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
 type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'company' | 'settings' | 'profile';
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -41,6 +42,9 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 type Boot =
   | { phase: 'loading' }
   | { phase: 'company' }
+  | { phase: 'mode' }
+  | { phase: 'connect'; notice?: string }
+  | { phase: 'link'; status: Extract<SpokeStatus, { linked: true }> }
   | { phase: 'login'; company: string; autoUserName?: string }
   | { phase: 'ready'; session: SessionInfo }
   | { phase: 'error'; message: string };
@@ -50,9 +54,27 @@ export function App() {
   const [boot, setBoot] = useState<Boot>({ phase: 'loading' });
   const [epoch, setEpoch] = useState(0);
   const forceLogin = useRef(false);
+  // Spoke mode: this computer shows books kept on a server. `reauth` puts the sign-in box over the screen when the session ended
+  // while the server was away, so the person comes back to the same screen (nothing unsaved is kept).
+  const [spoke, setSpoke] = useState(false);
+  const [reauth, setReauth] = useState(false);
+  const spokeRef = useRef(false);
+  spokeRef.current = spoke;
+  const phaseRef = useRef<Boot['phase']>('loading');
+  phaseRef.current = boot.phase;
 
   const start = useCallback(async (retry = true): Promise<void> => {
     try {
+      // First: which mode is this computer in? A new installation asks; a computer connected to a server checks the link.
+      const m = await getMode().catch(() => ({ mode: 'standalone' as const })); // an engine without the question is the older standalone one
+      setSpoke(m.mode === 'spoke');
+      if (m.mode === null) { setBoot({ phase: 'mode' }); return; }
+      if (m.mode === 'spoke') {
+        const link = await getSpokeStatus(true);
+        if (!link.linked) { setBoot({ phase: 'connect' }); return; }
+        if (link.state !== 'ok') { setBoot({ phase: 'link', status: link }); return; }
+      }
+      setReauth(false);
       const c = await api<CompanyInfo>('GET', '/api/company');
       if (!c.open) { setBoot({ phase: 'company' }); return; }
       const s = await api<SessionInfo>('GET', '/api/session');
@@ -60,29 +82,57 @@ export function App() {
       else { setBoot({ phase: 'ready', session: s }); setEpoch((e) => e + 1); }
     } catch (e) {
       if (retry && e instanceof ApiFailure && e.code === 'session_expired') return start(false);
+      if (e instanceof ApiFailure && (e.code === 'hub_unavailable' || e.code === 'device_removed')) {
+        const s = await getSpokeStatus(true).catch(() => null);
+        if (s && s.linked) { setBoot({ phase: 'link', status: s.state === 'ok' ? { ...s, state: 'unavailable', message: e.message } : s }); return; }
+      }
       setBoot({ phase: 'error', message: e instanceof Error ? e.message : 'Unknown error' });
     }
   }, []);
 
   useEffect(() => {
     void start();
-    const again = () => { void start(); };
+    // In spoke mode, a sign-in that ended while the app is showing is asked for over the screen, not instead of it.
+    const again = () => { if (spokeRef.current && phaseRef.current === 'ready') setReauth(true); else void start(); };
+    const link = () => { void start(); };
     window.addEventListener('books:auth', again);
     window.addEventListener('books:company', again);
-    return () => { window.removeEventListener('books:auth', again); window.removeEventListener('books:company', again); };
+    window.addEventListener('books:link', link);
+    return () => { window.removeEventListener('books:auth', again); window.removeEventListener('books:company', again); window.removeEventListener('books:link', link); };
   }, [start]);
+
+  // Spoke mode: watch the link while a screen shows, and keep trying while the server is away at the start.
+  const away = useLinkWatch(spoke && (boot.phase === 'ready' || boot.phase === 'company' || boot.phase === 'login'), (s) => setBoot({ phase: 'link', status: s }));
+  useEffect(() => {
+    if (boot.phase !== 'link' || boot.status.state !== 'unavailable') return;
+    const t = window.setInterval(() => { void start(); }, 5000);
+    return () => window.clearInterval(t);
+  }, [boot, start]);
 
   if (boot.phase === 'loading') return <main className="muted">Loading…</main>;
   if (boot.phase === 'error') return <main><div className="banner err">{boot.message}</div><button className="btn" onClick={() => { void start(); }}>Try again</button></main>;
+  if (boot.phase === 'mode') return <ChooseMode onChosen={(m) => { if (m === 'standalone') void start(); else setBoot({ phase: 'connect' }); }} />;
+  if (boot.phase === 'connect') return <ConnectScreen notice={boot.notice} onConnected={() => { setToken(null); void start(); }} onBack={() => setBoot({ phase: 'mode' })} />;
+  if (boot.phase === 'link')
+    return <LinkProblem status={boot.status} onRetry={() => { void start(); }}
+      onForgot={() => setBoot({ phase: 'connect', notice: boot.status.state === 'certificate_changed' ? 'The server looks different from before. Connect with a new code from its owner.' : 'This computer was removed from the server. Connect again with a new code from its owner.' })} />;
   if (boot.phase === 'company') return <ChooseCompany onOpened={() => { forceLogin.current = false; setToken(null); void start(); }} />;
   if (boot.phase === 'login')
     return <Login companyName={boot.company} autoUserName={boot.autoUserName} onDone={() => { forceLogin.current = false; void start(); }}
       onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} />;
   return (
-    <Main key={epoch} session={boot.session}
-      onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
-      onSignedOut={() => { setToken(null); void start(); }}
-      onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} />
+    <>
+      <LinkBanner status={away} />
+      <Main key={epoch} session={boot.session}
+        onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
+        onSignedOut={() => { setToken(null); void start(); }}
+        onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} />
+      {reauth && (
+        <div role="dialog" aria-modal="true" aria-label="Sign in again" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(255,255,255,0.97)', overflow: 'auto' }}>
+          <Login companyName={boot.session.companyName} onDone={() => { setReauth(false); toast('You were signed out while the server was away. Anything that was not saved was not kept.', 'warn'); }} onContinueAuto={() => {}} />
+        </div>
+      )}
+    </>
   );
 }
 

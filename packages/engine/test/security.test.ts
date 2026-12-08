@@ -105,6 +105,7 @@ test('with sign-in required, nobody can use any address without signing in', asy
   for (const path of allPaths()) {
     if (/^\/api\/(session|company\/(new|open)$|company$|company\/files$)/.test(path) && !path.startsWith('/api/session/')) continue;
     if (path === '/api/session' || path === '/api/session/login') continue;
+    if (path === '/api/app/mode') continue; // public on purpose: the screens ask which mode this is before anyone signs in; it says only that (see the next test)
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
       const r = await call(method, path, { body: method === 'GET' || method === 'DELETE' ? undefined : {} });
       if (![401, 404].includes(r.status)) open.push(`${method} ${path} -> ${r.status}`);
@@ -112,6 +113,13 @@ test('with sign-in required, nobody can use any address without signing in', asy
   }
   assert.deepEqual(open, [], open.join('\n'));
   void ws;
+});
+
+test('the one address open before sign-in says only which mode this is, and only to a GET', async (t) => {
+  const { call } = await start(t);
+  const r = await call('GET', '/api/app/mode');
+  assert.deepEqual([r.status, r.json], [200, { mode: 'standalone' }]);
+  for (const method of ['POST', 'PUT', 'DELETE']) assert.ok([401, 404].includes((await call(method, '/api/app/mode', { body: method === 'DELETE' ? undefined : {} })).status), method);
 });
 
 test('another website cannot make the engine do anything, whatever the address', async (t) => {

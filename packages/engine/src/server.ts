@@ -26,12 +26,15 @@ import { engineSecret } from './secret.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { createSecureServer, isSecure } from './tls.ts';
 import { readHubSwitch, startNetworkListener, hostsOfThisComputer } from './network.ts';
+import { hostname } from 'node:os';
 import { HUB_PROTOCOL, createHub, type Hub } from './hub.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
-const DEFAULT_BODY = 1_000_000;
+export const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
-const BIG_BODY = 15_000_000;
+export const BIG_BODY = 15_000_000;
+/** The routes that take a large body (a file). */
+export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
 const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv/i;
 
 type LogEntry = {
@@ -69,6 +72,53 @@ export function limitRequests<T extends { headersTimeout: number; requestTimeout
   server.requestTimeout = 120_000; // the largest upload is 10 MB and comes from this computer
   server.keepAliveTimeout = 5_000;
   return server;
+}
+
+/** The built screens, for the desktop app. Nothing outside the folder can ever be reached. `check` is the listener's own origin rule. */
+export function serveUi(uiRoot: string | null, req: IncomingMessage, res: ServerResponse, pathname: string, check: (req: IncomingMessage) => void): boolean {
+  if (!uiRoot || pathname.startsWith('/api/')) return false;
+  const method = req.method ?? 'GET';
+  const headers = { 'x-content-type-options': 'nosniff', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' };
+  try { check(req); } catch { res.writeHead(403, headers); res.end(); return true; }
+  if (method !== 'GET' && method !== 'HEAD') { res.writeHead(405, { ...headers, allow: 'GET, HEAD' }); res.end(); return true; }
+  let rel: string;
+  try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400, headers); res.end(); return true; }
+  if (rel.includes('\0') || rel.includes('\\')) { res.writeHead(400, headers); res.end(); return true; }
+  let file = resolve(uiRoot, '.' + rel);
+  if (file !== uiRoot && !file.startsWith(uiRoot + sep)) { res.writeHead(403, headers); res.end(); return true; }
+  let ok = false;
+  try { ok = statSync(file).isFile(); } catch { ok = false; }
+  if (!ok) {
+    if (extname(rel)) { res.writeHead(404, headers); res.end(); return true; } // a missing script or image is a 404, not the app
+    file = resolve(uiRoot, 'index.html'); // a screen address: the app handles it
+  }
+  const type = STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const body = readFileSync(file);
+  const hashed = file.startsWith(join(uiRoot, 'assets') + sep) && file !== resolve(uiRoot, 'index.html');
+  res.writeHead(200, { ...headers, 'content-type': type, 'content-length': body.length, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-store' });
+  res.end(method === 'HEAD' ? undefined : body);
+  return true;
+}
+
+/** The rules every request to the loopback listener meets first: TLS, a localhost Host, and an Origin that is this page. */
+export function checkLoopbackRequest(req: IncomingMessage) {
+  // Nothing is ever answered in the clear, including on this computer's own address.
+  if (!isSecure(req)) throw new ApiError(403, 'insecure_channel', 'This engine only answers over a secure (TLS) connection');
+  const host = req.headers.host ?? '';
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
+  const origin = req.headers.origin;
+  // The whole origin must match, scheme included: this engine speaks https only, so http://localhost:4000 is another site.
+  if (origin && !sameOrigin(origin, `https://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
+}
+
+/** True when the request carries the shell's secret (constant-time). With no secret set, every request passes. */
+export function carriesSecret(req: IncomingMessage, secret: string | undefined): boolean {
+  if (!secret) return true;
+  const given = req.headers['x-books-secret'];
+  if (typeof given !== 'string') return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function createApp(workspace: Workspace, opts: {
@@ -123,21 +173,13 @@ export function createApp(workspace: Workspace, opts: {
       if (o && !sameOrigin(o, `https://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
       return;
     }
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) throw new ApiError(403, 'bad_host', 'This engine only answers requests to localhost');
-    const origin = req.headers.origin;
-    // The whole origin must match, scheme included: this engine speaks https only, so http://localhost:4000 is another site.
-    if (origin && !sameOrigin(origin, `https://${host}`)) throw new ApiError(403, 'bad_origin', 'Requests from other websites are not allowed');
+    checkLoopbackRequest(req);
   }
 
   /** The shell's secret, when there is one: constant-time, and a request without it never reaches any route. */
   function secretOk(req: IncomingMessage): boolean {
     if (network) return true; // the per-launch secret belongs to the window; the network side uses device credentials instead
-    if (!opts.secret) return true;
-    const given = req.headers['x-books-secret'];
-    if (typeof given !== 'string') return false;
-    const a = Buffer.from(given);
-    const b = Buffer.from(opts.secret);
-    return a.length === b.length && timingSafeEqual(a, b);
+    return carriesSecret(req, opts.secret);
   }
 
   const bearer = (req: IncomingMessage) => {
@@ -208,7 +250,7 @@ export function createApp(workspace: Workspace, opts: {
     }
     opts.hub!.touch(device.id);
     if (method === 'GET' && path === '/api/hub/ping') return 'ping';
-    const serverOnly = path.startsWith('/api/hub/') || path.startsWith('/api/devices') || path === '/api/session/auto-sign-in' || path.startsWith('/api/dev/')
+    const serverOnly = path.startsWith('/api/hub/') || path.startsWith('/api/app/') || path.startsWith('/api/devices') || path === '/api/session/auto-sign-in' || path.startsWith('/api/dev/')
       || (path.startsWith('/api/company/'));
     if (serverOnly) throw new ApiError(403, 'server_only', 'That can only be done at the server.');
     return 'device';
@@ -523,31 +565,7 @@ export function createApp(workspace: Workspace, opts: {
     return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
   }
 
-  /** The built screens, for the desktop app. Nothing outside the folder can ever be reached. */
-  function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
-    if (!uiRoot || pathname.startsWith('/api/')) return false;
-    const method = req.method ?? 'GET';
-    const headers = { 'x-content-type-options': 'nosniff', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer' };
-    try { checkOrigin(req); } catch { res.writeHead(403, headers); res.end(); return true; }
-    if (method !== 'GET' && method !== 'HEAD') { res.writeHead(405, { ...headers, allow: 'GET, HEAD' }); res.end(); return true; }
-    let rel: string;
-    try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400, headers); res.end(); return true; }
-    if (rel.includes('\0') || rel.includes('\\')) { res.writeHead(400, headers); res.end(); return true; }
-    let file = resolve(uiRoot, '.' + rel);
-    if (file !== uiRoot && !file.startsWith(uiRoot + sep)) { res.writeHead(403, headers); res.end(); return true; }
-    let ok = false;
-    try { ok = statSync(file).isFile(); } catch { ok = false; }
-    if (!ok) {
-      if (extname(rel)) { res.writeHead(404, headers); res.end(); return true; } // a missing script or image is a 404, not the app
-      file = resolve(uiRoot, 'index.html'); // a screen address: the app handles it
-    }
-    const type = STATIC_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
-    const body = readFileSync(file);
-    const hashed = file.startsWith(join(uiRoot, 'assets') + sep) && file !== resolve(uiRoot, 'index.html');
-    res.writeHead(200, { ...headers, 'content-type': type, 'content-length': body.length, 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-store' });
-    res.end(method === 'HEAD' ? undefined : body);
-    return true;
-  }
+  const serveStatic = (req: IncomingMessage, res: ServerResponse, pathname: string): boolean => serveUi(uiRoot, req, res, pathname, checkOrigin);
 
   return async function handler(req: IncomingMessage, res: ServerResponse) {
     const started = performance.now();
@@ -567,9 +585,10 @@ export function createApp(workspace: Workspace, opts: {
     try {
       checkOrigin(req);
       const gate = network ? gateNetwork(req, method, url.pathname) : null;
-      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, BIG_BODY_ROUTES.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
       const path = url.pathname;
-      if (gate === 'join') {
+      if (!network && method === 'GET' && url.pathname === '/api/app/mode') payload = { mode: 'standalone' };
+      else if (gate === 'join') {
         const r = opts.hub!.join((reqBody && typeof reqBody === 'object' ? reqBody : {}) as { code?: unknown; name?: unknown });
         if (r.ok) {
           auditSecurity('device_joined', { id: r.device.id, name: r.device.name });
@@ -578,7 +597,7 @@ export function createApp(workspace: Workspace, opts: {
         else if (r.reason === 'bad_request') throw new ApiError(422, 'validation_failed', 'Enter the code and a name for this computer.');
         else if (r.reason === 'too_many_devices') throw new ApiError(409, 'too_many_devices', 'This server already has the most computers it allows. Remove one first.');
         else { auditSecurity('device_join_failed', { reason: r.reason }); throw new ApiError(403, 'bad_join_code', 'That code is not valid. Ask the owner for a new one.'); }
-      } else if (gate === 'ping') payload = { protocol: HUB_PROTOCOL, ok: true };
+      } else if (gate === 'ping') payload = { protocol: HUB_PROTOCOL, ok: true, name: hostname() };
       else {
       const pub = companyRoute(req, method, path, reqBody);
       if (pub !== undefined) payload = pub;

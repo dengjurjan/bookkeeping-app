@@ -43,6 +43,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     const code = e?.code ?? 'error';
     if (res.status === 401 && (code === 'login_required' || code === 'session_expired')) { setToken(null); notify('auth'); }
     if (res.status === 423) notify('company');
+    if (code === 'device_removed') window.dispatchEvent(new Event('books:link')); // spoke mode: the server no longer knows this computer
     throw new ApiFailure(code, e?.message ?? `Request failed (${res.status})`, e?.issues ?? []);
   }
   return data as T;
