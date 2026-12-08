@@ -22,6 +22,8 @@ export const MAX_STREAMS_PER_USER = 6;
 export const MAX_STREAMS = 48;
 export const VIEWING_SECONDS = 45;
 export const TICK_MS = 10_000;
+/** How long someone counts as working on a record after the last thing they typed in it. */
+export const EDITING_MS = 8000;
 const MAX_VIEWING = 300;
 const MAX_VIEWING_PER_USER = 20;
 
@@ -29,8 +31,9 @@ export const RECORD_KEY = /^(customers|vendors|invoices|credit-memos|bills|vendo
 const TAB_ID = /^[\w-]{8,64}$/;
 
 type Who = { id: string; name: string };
+type Viewer = Who & { editing: boolean };
 type Stream = { res: ServerResponse; user: Who; alive: () => boolean };
-type Viewing = { user: Who; record: string; at: number };
+type Viewing = { user: Who; record: string; at: number; editAt: number };
 
 export type Live = ReturnType<typeof createLive>;
 
@@ -51,11 +54,14 @@ export function createLive(o: { version: () => { version: number; by: Who | null
     try { s.res.end(); } catch { /* already gone */ }
     if (streams.size === 0 && timer) { clearInterval(timer); timer = undefined; }
   };
-  const viewersNow = (): Record<string, Who[]> => {
-    const out: Record<string, Who[]> = {};
+  const viewersNow = (): Record<string, Viewer[]> => {
+    const out: Record<string, Viewer[]> = {};
+    const t = now();
     for (const v of viewing.values()) {
       const list = (out[v.record] ??= []);
-      if (!list.some((u) => u.id === v.user.id)) list.push(v.user);
+      const editing = t - v.editAt < EDITING_MS; // working in any one of their windows
+      const have = list.find((u) => u.id === v.user.id);
+      if (have) have.editing ||= editing; else list.push({ ...v.user, editing });
     }
     return out;
   };
@@ -114,15 +120,20 @@ export function createLive(o: { version: () => { version: number; by: Who | null
     /** Called after anything that may have written: windows read again if the audit trail moved. */
     changed: check,
     /** Which record (if any) a window has open. Returns false for a name that is not a record. */
-    view(user: Who, tab: unknown, record: unknown): boolean {
+    view(user: Who, tab: unknown, record: unknown, editing?: unknown): boolean {
       if (typeof tab !== 'string' || !TAB_ID.test(tab)) return false;
+      if (editing !== undefined && typeof editing !== 'boolean') return false;
       if (record !== null && (typeof record !== 'string' || !RECORD_KEY.test(record))) return false;
       const key = `${user.id}|${tab}`;
       if (record === null) viewing.delete(key);
       else {
         sweep();
         if (!viewing.has(key) && (viewing.size >= MAX_VIEWING || [...viewing.values()].filter((v) => v.user.id === user.id).length >= MAX_VIEWING_PER_USER)) return false;
-        viewing.set(key, { user, record, at: now() });
+        const before = viewing.get(key);
+        // saying where the window is again does not count as work; only `editing: true` does, and only for this record
+        const editAt = editing === true ? now() : before && before.record === record ? before.editAt : 0;
+        viewing.set(key, { user, record, at: now(), editAt });
+        if (editing === true) { const t = setTimeout(broadcastViewers, EDITING_MS + 50); t.unref?.(); } // so "working" ends for others even if nothing else happens
       }
       broadcastViewers();
       return true;

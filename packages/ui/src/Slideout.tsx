@@ -6,6 +6,9 @@ export type SlideoutTab = { id: string; label: string; disabled?: boolean; hint?
 /** Where the action section of the open slideout is, so whatever is inside it can put its buttons there with <SlideoutActions>. */
 const ActionSlot = createContext<HTMLElement | null>(null);
 
+/** Where, right below the title of the open slideout, the "who else is here" cloud goes (see Live.tsx). */
+export const PresenceSlot = createContext<HTMLElement | null>(null);
+
 /** Puts its children (buttons) in the slideout's action section: the right end of the tab row. Renders nothing outside a tabbed slideout. */
 export function SlideoutActions({ children }: { children: React.ReactNode }) {
   const slot = useContext(ActionSlot);
@@ -23,6 +26,7 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
   title: string; tone?: 'draft' | 'posted' | 'reversal' | 'danger'; tabs?: SlideoutTab[]; tab?: string; onTab?: (id: string) => void; onClose: () => void; children: React.ReactNode;
 }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [presence, setPresence] = useState<HTMLElement | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -37,11 +41,15 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
   return (
     <aside className={'slideout' + (tabs ? ' tabbed' : '')} role="complementary" aria-label={title}>
       <div className={'slideout-head' + (tone ? ' ' + tone : '')}>
-        <h2 title={title}>{title}</h2>
+        <div className="slideout-titles">
+          <h2 title={title}>{title}</h2>
+          <div className="slideout-presence" ref={setPresence} />
+        </div>
         <button className="slideout-x" aria-label="Close" title="Close" onClick={onClose}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" /></svg>
         </button>
       </div>
+      <PresenceSlot.Provider value={presence}>
       {tabs ? (
         <div className="slideout-body">
           <div className="slideout-tabrow">
@@ -55,6 +63,7 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
           <ActionSlot.Provider value={slot}><div className="slideout-card" role="tabpanel">{children}</div></ActionSlot.Provider>
         </div>
       ) : <div className="slideout-body">{children}</div>}
+      </PresenceSlot.Provider>
     </aside>
   );
 }

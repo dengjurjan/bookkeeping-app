@@ -42,20 +42,41 @@ test('a window hears about a change once the audit trail moves, never about the 
   a.hangUp();
 });
 
+test('working on a record: shown while someone types, not for just saying where the window is, and over after a few seconds', async () => {
+  let clock = 1_000_000;
+  const live = createLive({ version: () => ({ version: 1, by: null }), now: () => clock });
+  const a = pretend(), b = pretend(); // Bea has her window open (a stream), Vic watches
+  live.attach(a.req, a.res, BEA, () => true); live.attach(b.req, b.res, VIC, () => true);
+  const state = () => ((b.events().at(-1)!.data as any).viewers['customers/abc'] as { id: string; editing: boolean }[]).map((u) => `${u.id}:${u.editing}`);
+  live.view(BEA, TAB1, 'customers/abc');
+  assert.deepEqual(state(), [`${BEA.id}:false`], 'opened is not working');
+  assert.equal(live.view(BEA, TAB1, 'customers/abc', true), true);
+  assert.deepEqual(state(), [`${BEA.id}:true`]);
+  live.view(BEA, TAB1, 'customers/abc'); // the window saying where it is again must not keep "working" going
+  assert.deepEqual(state(), [`${BEA.id}:true`]);
+  clock += 9_000; live._tick();
+  assert.deepEqual(state(), [`${BEA.id}:false`], 'a few seconds after the last keystroke it is over');
+  live.view(BEA, TAB1, 'customers/abc', true);
+  live.view(BEA, TAB1, 'invoices/x1'); // moving to another record carries no work along
+  assert.deepEqual(((b.events().at(-1)!.data as any).viewers['invoices/x1'] as any[]).map((u) => u.editing), [false]);
+  for (const bad of ['yes', 1, null, {}]) assert.equal(live.view(BEA, TAB1, 'customers/abc', bad), false, String(bad));
+  a.hangUp(); b.hangUp();
+});
+
 test('who has what open: told to everyone when it changes, not when it does not, forgotten when the window goes or goes quiet', () => {
   let clock = 1_000_000;
   const live = createLive({ version: () => ({ version: 1, by: null }), now: () => clock });
   const a = pretend(), b = pretend();
   live.attach(a.req, a.res, BEA, () => true); live.attach(b.req, b.res, VIC, () => true);
   assert.equal(live.view(BEA, TAB1, 'customers/abc'), true);
-  assert.deepEqual(b.events().at(-1), { event: 'viewers', data: { viewers: { 'customers/abc': [BEA] } } });
+  assert.deepEqual(b.events().at(-1), { event: 'viewers', data: { viewers: { 'customers/abc': [{ ...BEA, editing: false }] } } });
   const n = b.events().length;
   live.view(BEA, TAB1, 'customers/abc'); // the window saying it again changes nothing
   assert.equal(b.events().length, n);
   live.view(VIC, TAB2, 'customers/abc');
-  assert.deepEqual((b.events().at(-1)!.data as any).viewers['customers/abc'], [BEA, VIC]);
+  assert.deepEqual((b.events().at(-1)!.data as any).viewers['customers/abc'], [{ ...BEA, editing: false }, { ...VIC, editing: false }]);
   live.view(BEA, TAB1, null);
-  assert.deepEqual((b.events().at(-1)!.data as any).viewers['customers/abc'], [VIC]);
+  assert.deepEqual((b.events().at(-1)!.data as any).viewers['customers/abc'], [{ ...VIC, editing: false }]);
   // a window that stops saying it is forgotten after 45 seconds
   clock += 46_000; live._tick();
   assert.deepEqual((b.events().at(-1)!.data as any).viewers, {});

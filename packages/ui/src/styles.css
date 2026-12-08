@@ -324,6 +324,18 @@ tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 @media (prefers-reduced-motion: reduce) { .slideout { animation: none; } }
 
 .slideout-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; box-sizing: border-box; min-height: var(--bar-h); padding: 7px 14px 7px 22px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.slideout-titles { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; }
+/* the cloud sits centred on the header's bottom border, half over the header and half over the page below, and takes no room of its own */
+.slideout-presence { position: absolute; left: 50%; bottom: 0; transform: translate(-50%, 50%); z-index: 2; pointer-events: none; }
+.slideout-presence:empty { display: none; }
+.presence-cloud { white-space: nowrap; padding: 2px 12px; border-radius: 12px; font-size: 11px; font-weight: 500; color: var(--muted); background: color-mix(in srgb, var(--ink) 8%, var(--bg)); border: 1px solid var(--line); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.presence-cloud.working { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--bg)); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+.presence-dots { display: inline-flex; margin-left: 1px; }
+.presence-dots i { font-style: normal; font-weight: 700; animation: presence-wave 1s ease-in-out infinite; }
+.presence-dots i:nth-child(2) { animation-delay: .15s; }
+.presence-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes presence-wave { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .presence-dots i { animation: none; } }
 .slideout-head h2 { margin: 0; font-size: 14px; font-weight: 600; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slideout-x { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
 .slideout-x:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }

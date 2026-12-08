@@ -4,8 +4,10 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiFailure, getToken } from './api.ts';
 import { confirmBox } from './Confirm';
+import { createPortal } from 'react-dom';
+import { PresenceSlot } from './Slideout.tsx';
 
-type Who = { id: string; name: string };
+type Who = { id: string; name: string; editing?: boolean };
 
 const LiveContext = createContext(0);
 const ViewersContext = createContext<Record<string, Who[]>>({});
@@ -91,21 +93,44 @@ export function useViewing(record: string | null): Who[] {
   const all = useContext(ViewersContext);
   useEffect(() => {
     if (!record) return;
-    const say = (r: string | null) => { api('PUT', '/api/presence/viewing', { tab: WINDOW_ID, record: r }).catch(() => {}); };
+    const say = (r: string | null, editing?: boolean) => { api('PUT', '/api/presence/viewing', { tab: WINDOW_ID, record: r, ...(editing ? { editing: true } : {}) }).catch(() => {}); };
     say(record);
     const t = window.setInterval(() => say(record), 15_000);
-    return () => { window.clearInterval(t); say(null); };
+    // Typing or choosing something inside a slideout or dialog while this record is open counts as working on it; said at most every 3 seconds.
+    let last = 0;
+    const typed = (e: Event) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.slideout, dialog')) return;
+      const n = Date.now();
+      if (n - last < 3000) return;
+      last = n; say(record, true);
+    };
+    document.addEventListener('input', typed, true);
+    return () => { document.removeEventListener('input', typed, true); window.clearInterval(t); say(null); };
   }, [record]);
   return record ? all[record] ?? [] : [];
 }
 
-/** Put this where a record is shown: it announces the record as open and, when someone else has it open too, says so. */
+/** "Bea", "Bea and Vic", "Bea, Vic and Cy". */
+const joinNames = (names: string[]) => (names.length <= 1 ? names[0] ?? '' : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+/**
+ * Put this where a record is shown: it announces the record as open and draws a small speech cloud right below the title of the slideout when
+ * someone else has it open: "Opened by Bea", and "Bea is working…" (with the dots rising and falling) while they are typing in it.
+ * It is advice only; what protects the data is the edit check on save.
+ */
 export function WorkingHere({ record }: { record: string | null }) {
   const others = useViewing(record);
+  const slot = useContext(PresenceSlot);
   if (others.length === 0) return null;
-  const names = others.map((u) => u.name);
-  const who = names.length === 1 ? names[0]! : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return <div className="banner warn" role="status">{who} {names.length === 1 ? 'has' : 'have'} this open too. If you both change it, whoever saves second is told and nothing is lost.</div>;
+  const working = others.filter((u) => u.editing).map((u) => u.name);
+  const cloud = (
+    <div className={'presence-cloud' + (working.length ? ' working' : '')} role="status">
+      {working.length
+        ? <>{joinNames(working)} {working.length === 1 ? 'is' : 'are'} working<span className="presence-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></>
+        : <>Opened by {joinNames(others.map((u) => u.name))}</>}
+    </div>
+  );
+  return slot ? createPortal(cloud, slot) : cloud;
 }
 
 /** Who else has the app open right now (their names), for warnings before something that affects everyone. Empty when it cannot tell. */

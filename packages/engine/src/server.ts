@@ -339,7 +339,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && path === '/api/changes') return service.changeVersion();
     if (method === 'PUT' && path === '/api/presence/viewing') {
       const me = { id: userId, name: present.get(userId)?.name ?? userId }; // set a moment ago, by this very request
-      if (!live.view(me, obj.tab, obj.record)) throw new ApiError(422, 'validation_failed', 'That is not a record a window can have open.');
+      if (!live.view(me, obj.tab, obj.record, obj.editing)) throw new ApiError(422, 'validation_failed', 'That is not a record a window can have open.');
       return { ok: true };
     }
     if (method === 'GET' && path === '/api/presence') {
