@@ -1,3 +1,5 @@
+![Bookkeeping](docs/media/banner.png)
+
 # Bookkeeping: accrual bookkeeping for small businesses, on your own computer
 
 A GAAP-minded, double-entry bookkeeping program for small business owners and bookkeepers. It runs as a desktop app on **macOS and Windows**, needs **no server and no internet**, and keeps each company in **one portable file** you can back up, move or email.
@@ -43,6 +45,8 @@ It does not claim to make you "GAAP compliant". It enforces the mechanics GAAP r
 - **Users and roles** (owner, bookkeeper, viewer), enforced in the engine on every action, with sign-in, lockout after repeated wrong passwords and an audit stamp on every change.
 
 ![Check my books](docs/screenshots/health.png)
+
+![Automatic backups](docs/screenshots/backups.png)
 
 **More than one computer (optional, off by default)**
 - One computer can act as the **server** and hold the books; others **connect** to it, with a one-time code the owner makes. Each person still signs in with their own password and role. Everything between computers is encrypted, and a computer only ever trusts the one server it joined.

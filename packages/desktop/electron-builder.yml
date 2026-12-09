@@ -4,6 +4,7 @@
 directories:
   app: stage
   output: release
+  buildResources: assets   # icon.icns (Mac) and icon.ico (Windows) are picked up from here; icon.png is the 1024 source drawn from icon.svg
 files:
   - "**/*"
   - "!**/*.map"
@@ -34,11 +35,22 @@ mac:
   target: [dmg, zip]
   identity: null            # unsigned. pack.mjs overrides this only when the person shipping supplies their own signing identity
   hardenedRuntime: false
+dmg:
+  background: assets/installer/dmg-background.png
+  window: { width: 660, height: 400 }
+  iconSize: 96
+  contents:
+    - { x: 180, y: 190, type: file }
+    - { x: 480, y: 190, type: link, path: /Applications }
 win:
   target: [nsis]
 linux:
+  icon: assets/icon.png
   target: [AppImage, deb]
   category: Office
 nsis:
   oneClick: false
+  installerSidebar: assets/installer/sidebar.bmp
+  uninstallerSidebar: assets/installer/sidebar.bmp
+  installerHeader: assets/installer/header.bmp
   allowToChangeInstallationDirectory: true
