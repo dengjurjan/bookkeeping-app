@@ -30,7 +30,22 @@ export type CertificateOptions = {
   bits?: number;
   /** When it counts as made (default: now). Tests use it to make a certificate that has already expired. */
   from?: Date;
+  /** The random bytes the serial number is made from. Tests use it to try the awkward first bytes; nothing else should set it. */
+  serialSource?: Buffer;
 };
+
+/**
+ * A certificate serial number as the hex text node-forge writes out: 16 random bytes whose first byte is kept between 0x40 and 0x7f.
+ * Then the number is positive without a padding byte and is written in its shortest form. The padding byte matters: forge writes the text
+ * as it is, so a serial that began 00 00 (one time in 256) was written with a redundant zero and Node refused the whole certificate
+ * ("illegal padding"), which made turning the server on fail now and then.
+ */
+export function certificateSerial(source: Buffer = randomBytes(16)): string {
+  if (source.length !== 16) throw new Error('A serial number is made from 16 bytes');
+  const b = Buffer.from(source);
+  b[0] = 0x40 | (b[0] & 0x3f);
+  return b.toString('hex');
+}
 
 const isIp = (h: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':');
 
@@ -52,7 +67,7 @@ export function makeCertificate(o: CertificateOptions): Credentials {
   const priv = forge.pki.privateKeyFromPem(pem);
   const cert = forge.pki.createCertificate();
   cert.publicKey = forge.pki.setRsaPublicKey(priv.n, priv.e);
-  cert.serialNumber = '00' + randomBytes(15).toString('hex'); // positive, unique, 120 bits
+  cert.serialNumber = certificateSerial(o.serialSource); // positive, in its shortest form, unique, 126 bits
   const now = (o.from ?? new Date()).getTime();
   cert.validity.notBefore = new Date(now - 10 * 60_000); // a clock that is a little slow must still accept it
   const expires = new Date(now + o.years * 365.25 * 24 * 3600_000);

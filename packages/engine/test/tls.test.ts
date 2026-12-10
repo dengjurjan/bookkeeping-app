@@ -7,7 +7,7 @@ import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { makeCertificate, makeLoopbackCertificate, createSecureServer, pinnedAgent, fingerprintOf, isSecure, judgeEngineCertificate } from '../src/tls.ts';
+import { makeCertificate, makeLoopbackCertificate, createSecureServer, pinnedAgent, fingerprintOf, isSecure, judgeEngineCertificate, certificateSerial } from '../src/tls.ts';
 
 const handler = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => { res.end(isSecure(req) ? 'secure' : 'plain'); };
 const listen = (server: import('node:https').Server) => new Promise<number>((r) => server.listen(0, '127.0.0.1', () => r((server.address() as AddressInfo).port)));
@@ -124,4 +124,22 @@ test('the window accepts only the engine\'s own certificate for the engine\'s ad
   assert.equal(judgeEngineCertificate('127.0.0.1', 'garbage', mine.fingerprint), 'refuse', 'an unreadable certificate is refused, never a crash');
   assert.equal(judgeEngineCertificate('example.com', mine.cert, mine.fingerprint), 'default', 'other addresses are judged as usual');
   assert.equal(judgeEngineCertificate('localhost', mine.cert, mine.fingerprint), 'default');
+});
+
+test('a certificate is readable whatever random bytes its serial number starts with', () => {
+  // Every first byte, and the ones that used to break: 00 00 (a redundant zero in the written number), 00 7f, 00 80, ff ff.
+  const firsts = [0x00, 0x01, 0x3f, 0x40, 0x7f, 0x80, 0xc0, 0xff];
+  for (const first of firsts) for (const second of [0x00, 0x7f, 0x80, 0xff]) {
+    const source = Buffer.alloc(16, 0xab); source[0] = first; source[1] = second;
+    const serial = certificateSerial(source);
+    assert.equal(serial.length, 32);
+    const top = parseInt(serial.slice(0, 2), 16);
+    assert.ok(top >= 0x40 && top <= 0x7f, `first byte ${top.toString(16)} must be positive with no padding`);
+    const c = makeCertificate({ years: 1, commonName: 'serial test', hosts: ['127.0.0.1'], bits: 1024, serialSource: source });
+    assert.equal(new X509Certificate(c.cert).serialNumber.toLowerCase(), serial.toLowerCase(), `serial for first bytes ${first.toString(16)} ${second.toString(16)}`);
+  }
+});
+
+test('a serial number needs exactly 16 bytes', () => {
+  assert.throws(() => certificateSerial(Buffer.alloc(15)), /16 bytes/);
 });
