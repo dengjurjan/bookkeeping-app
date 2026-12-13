@@ -340,7 +340,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
           {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} onAccountsChanged={reload} />}
-          {tab === 'mail' && mailAllowed && <MailScreen me={me} companyName={session.companyName} onChanged={() => mailBadge.check()} />}
+          {tab === 'mail' && mailAllowed && <MailScreen me={me} companyName={session.companyName} onChanged={() => mailBadge.check()} go={go} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
           {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
           {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}

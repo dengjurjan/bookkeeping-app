@@ -890,12 +890,15 @@ export function createMail(ctx: MailCtx) {
     document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
     fileName: c.file_name, fileType: c.file_type,
     draft: c.draft_bill_id ? { billId: c.draft_bill_id, review: c.draft_review as 'clear' | 'needs_confirmation', reasons: String(c.draft_reasons).split(',').filter(Boolean), confirmedAt: c.draft_confirmed_at ?? null } : null,
+    // a statement is imported on the Bank screen: this is true when a statement holding this very file exists (derived, so it cannot drift)
+    statementId: (c.statement_id as string | null) ?? null,
     entryDraft: c.draft_entry_id ? { entryId: c.draft_entry_id as string } : null,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
   const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
-      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, ed.entry_id AS draft_entry_id
+      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, ed.entry_id AS draft_entry_id,
+      (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id
     FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id
     LEFT JOIN mail_drafts md ON md.capture_id = c.id LEFT JOIN mail_entry_drafts ed ON ed.capture_id = c.id`;
 

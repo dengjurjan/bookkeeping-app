@@ -20,6 +20,7 @@ import { useExtraCrumbs } from './Crumbs.tsx';
 import { Combobox, type ComboOption } from './Combobox.tsx';
 import { Field, issueAt } from './Field.tsx';
 import { freeCode, useStatementDrop } from './StatementDrop.tsx';
+import { takeHandedOff } from './handoff.ts';
 
 const STATE_LABEL: Record<BankLine['state'], string> = { new: 'Waiting', matched: 'Matched', drafted: 'Draft made', ignored: 'Ignored' };
 const stateChip = (s: BankLine['state']) => <span className={'chip ' + (s === 'new' ? 'draft' : s === 'ignored' ? 'rev' : 'posted')}>{STATE_LABEL[s]}</span>;
@@ -107,6 +108,9 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
     enabled: can('bank.write') && mode === 'list' && !open && !onlyWaiting, accounts: withMade, onAccountsChanged,
     onStart: ({ file, accountId, account }) => { if (account) setMade((m) => [...m, account]); setStart({ file, accountId }); setMode('import'); },
   });
+  // a statement sent over from Documents: it starts the same way a dropped one does (the account is worked out, the wizard opens)
+  const sent = useRef(false);
+  useEffect(() => { if (sent.current) return; sent.current = true; const f = takeHandedOff(); if (f) drop.open(f); }, [drop]);
   if (mode === 'import') return <ImportWizard fmt={fmt} accounts={withMade} start={start ?? undefined} onCancel={() => { setMode('list'); setStart(null); }} onDone={(id) => { setMode('list'); setStart(null); setOpen(id); statements.reload(); }} />;
   const remove = async (s: BankStatement) => {
     if (!await confirmBox(`Remove “${s.filename}”? Its ${s.lineCount} lines go away and the file can be imported again. Nothing in your books changes.`)) return;

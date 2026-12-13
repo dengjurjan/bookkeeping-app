@@ -75,7 +75,7 @@ export function useStatementDrop({ enabled, accounts, onAccountsChanged, onStart
   };
   const overlay = busy ? <div className="billdrop-hint" role="status">Reading {busy}…</div> : dragging ? <div className="billdrop-hint" aria-hidden="true">Drop a bank or card statement here</div> : null;
   const chooser = ask ? <AccountChoice file={ask.file} d={ask.d} canCreate={can('accounts.write')} onClose={() => setAsk(null)} onPick={(c) => { const a = ask; setAsk(null); void go(a.file, a.d, c); }} /> : null;
-  return { zone, overlay, chooser };
+  return { zone, overlay, chooser, open: (file: File) => void handle([file]) };
 }
 
 /** Several accounts could be the one: the best match is marked and chosen to begin with when it clearly leads. */

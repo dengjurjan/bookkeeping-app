@@ -4,7 +4,8 @@
 //
 // There is no Microsoft sign-in yet (Phase 2), so a mailbox is asked for by its address here and the owner approves it; nothing is read from it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiFailure, downloadFile, type PublicUser } from './api.ts';
+import { api, ApiFailure, downloadFile, getToken, type PublicUser } from './api.ts';
+import { handOff } from './handoff.ts';
 import { Combobox } from './Combobox.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { fd } from './dates.tsx';
@@ -25,6 +26,7 @@ type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
   releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  statementId: string | null;
   entryDraft: { entryId: string } | null;
   draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
   message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
@@ -124,7 +126,7 @@ function MailboxPick({ mailboxes, value, onChange }: { mailboxes: Mailbox[]; val
 
 // ---------------------------------------------------------------- the screen
 type MailTab = 'mailboxes' | 'review' | 'documents' | 'senders';
-export function MailScreen({ me, companyName, onChanged }: { me: PublicUser; companyName: string; onChanged: () => void }) {
+export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser; companyName: string; onChanged: () => void; go: (tab: string, params?: unknown) => void }) {
   const owner = me.role === 'owner';
   const connects = owner || me.connector;
   const seesDocs = owner || me.role === 'bookkeeper';
@@ -152,7 +154,7 @@ export function MailScreen({ me, companyName, onChanged }: { me: PublicUser; com
       {boxes.error && <Err msg={boxes.error} />}
       {tab === 'mailboxes' && connects && <Mailboxes me={me} boxes={boxes.data} onChanged={changed} />}
       {tab === 'review' && connects && <Review companyName={companyName} boxes={usable} held={held} onChanged={changed} />}
-      {tab === 'documents' && seesDocs && <Documents companyName={companyName} items={docs.data} error={docs.error} onChanged={changed} />}
+      {tab === 'documents' && seesDocs && <Documents companyName={companyName} items={docs.data} error={docs.error} onChanged={changed} go={go} />}
       {tab === 'senders' && connects && <Senders boxes={usable} />}
     </div>
   );
@@ -513,7 +515,7 @@ function ReceiptDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void
     </Modal>
   );
 }
-function Documents({ companyName, items, error, onChanged }: { companyName: string; items: Capture[] | null; error: string | null; onChanged: () => void }) {
+function Documents({ companyName, items, error, onChanged, go }: { companyName: string; items: Capture[] | null; error: string | null; onChanged: () => void; go: (tab: string, params?: unknown) => void }) {
   const [kind, setKind] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const fill = useFillHeight();
@@ -523,6 +525,18 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
   const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
   const [dlg, setDlg] = useState<{ c: Capture; mode: 'type' | 'done' } | null>(null);
   const full = (c: Capture) => c.mailbox.access === 'full';
+  /** Hands the captured statement to the Bank importer, which works out the account, shows the checks and imports only what adds up. */
+  const sendToBank = async (c: Capture) => {
+    setProblem(null);
+    try {
+      const token = getToken();
+      const res = await fetch(`/api/mail/captures/${c.id}/file`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) throw new Error('The file could not be fetched.');
+      const blob = await res.blob();
+      handOff(new File([blob], c.document!.filename, { type: c.document!.contentType }));
+      go('bank', { from: 'mail' });
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'The file could not be fetched.'); }
+  };
   const [rdlg, setRdlg] = useState<Capture | null>(null);
   const [reading, setReading] = useState<{ id: string; stage: string } | null>(null);
   /** Reads an invoice into a DRAFT bill with the bill reader. Nothing is posted: the bookkeeper opens the draft in Bills, checks it and posts it. */
@@ -553,7 +567,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
     <>
       <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
         <Combobox aria-label="Show kind" value={kind} onChange={setKind}><option value="">All kinds</option><option value="invoice">Invoices</option><option value="receipt">Receipts</option><option value="statement">Statements</option><option value="unknown">Unknown</option></Combobox></div>
-      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. Statements are still entered by hand. Each company has its own documents.</p>
+      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. A statement opens in the Bank importer, which shows its checks before anything is saved. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
       {rdlg && <ReceiptDialog c={rdlg} onClose={() => setRdlg(null)} onDone={(m) => { toast(m); setRdlg(null); onChanged(); }} />}
@@ -571,7 +585,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
-                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <Chip tone="info">Draft entry made</Chip> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
+                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <Chip tone="info">Draft entry made</Chip> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
                     <Chip tone={c.draft.review === 'clear' || c.draft.confirmedAt ? 'info' : 'warn'}>{c.draft.review === 'clear' || c.draft.confirmedAt ? 'Draft bill made' : 'Confirm sender'}</Chip>
                     {c.draft.review === 'needs_confirmation' && !c.draft.confirmedAt && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
                   </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}</td>
