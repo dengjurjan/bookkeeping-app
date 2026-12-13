@@ -1299,7 +1299,7 @@ export function createService(
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
 
-  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
+  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), readBill: (i) => billScan.startBytes(i), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
@@ -1800,6 +1800,8 @@ export function createService(
     ...dataio.api,
     ...bank.api,
     ...mail.api,
+    /** Posting a bill read from mail: say plainly why it waits for its sender to be confirmed (the database refuses the same thing on its own, for every way of posting). */
+    postBill: (id: string) => { requirePerm('sales.write'); mail.refuseUnconfirmedBill(id); return payables.api.postBill(id); },
     /** A working access token for a mailbox, for the monitor only: never reachable from a route (the token never leaves the hub). */
     mailAccessToken: mail.accessToken,
     /** What the 15-minute timer runs (MI-13): release what has waited, then check every approved mailbox. Called by the server's timer and by tests, never a route. */

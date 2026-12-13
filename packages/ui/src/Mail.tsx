@@ -25,6 +25,7 @@ type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
   releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
   message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
 };
 type Held = { mailboxId: string; bySender: { sender: string; senderName: string; trusted: boolean; items: Capture[] }[] };
@@ -492,12 +493,36 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
   const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
   const [dlg, setDlg] = useState<{ c: Capture; mode: 'type' | 'done' } | null>(null);
   const full = (c: Capture) => c.mailbox.access === 'full';
+  const [reading, setReading] = useState<{ id: string; stage: string } | null>(null);
+  /** Reads an invoice into a DRAFT bill with the bill reader. Nothing is posted: the bookkeeper opens the draft in Bills, checks it and posts it. */
+  const readBill = async (c: Capture) => {
+    setProblem(null); setReading({ id: c.id, stage: 'Starting' });
+    try {
+      const { jobId } = await api<{ jobId: string }>('POST', `/api/mail/captures/${c.id}/read`, {});
+      for (;;) {
+        const p = await api<{ stage: string; done: boolean; result: { status: string; message: string | null; vendorName: string | null; warnings: string[] } | null }>('GET', `/api/bills/scan/${jobId}`);
+        if (p.done && p.result) {
+          if (p.result.status === 'created') toast(`Draft bill made for ${p.result.vendorName ?? 'the vendor'}. Open Bills to check it.`); else setProblem(p.result.message ?? 'The invoice could not be read. Enter it by hand.');
+          break;
+        }
+        setReading({ id: c.id, stage: p.stage });
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      onChanged();
+    } catch (e) { fail(e, setProblem); } finally { setReading(null); }
+  };
+  const confirmSender = async (c: Capture) => {
+    const why = c.draft!.reasons.map((r) => (r === 'new_vendor' ? 'a vendor Books has not had before' : 'an email address from a domain not seen with this vendor before')).join(' and ');
+    if (!(await confirmBox(`This invoice is from ${c.message.senderName ? `${c.message.senderName} <${c.message.senderAddress}>` : c.message.senderAddress}, ${why}. Check that it is really from them before the bill is posted: a changed sender is how fake invoices arrive.`, { label: 'It is right' }))) return;
+    setProblem(null);
+    try { await api('POST', `/api/mail/captures/${c.id}/confirm-sender`, {}); toast('Confirmed. The draft bill can be posted.'); onChanged(); } catch (e) { fail(e, setProblem); }
+  };
   const done = async (c: Capture) => { if (c.kind === 'unknown') { setDlg({ c, mode: 'done' }); return; } setProblem(null); try { await api('POST', `/api/mail/captures/${c.id}/resolve`, {}); toast('Marked done.'); onChanged(); } catch (e) { fail(e, setProblem); } };
   return (
     <>
       <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
         <Combobox aria-label="Show kind" value={kind} onChange={setKind}><option value="">All kinds</option><option value="invoice">Invoices</option><option value="receipt">Receipts</option><option value="statement">Statements</option><option value="unknown">Unknown</option></Combobox></div>
-      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. Reading them into bills and entries comes later, so for now you open each one and enter it yourself. Each company has its own documents.</p>
+      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill, which is never posted for you; receipts and statements are still entered by hand. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
       {dlg && <TypeDialog title={dlg.mode === 'type' ? 'Set the type' : 'Mark done'} intro={dlg.mode === 'type' ? 'This was released without a type. What is it? It is set once.' : 'You can also say what this is, so the email is filed by its type.'} full={full(dlg.c)} optional={dlg.mode === 'done'} action={dlg.mode === 'type' ? 'Set type' : 'Mark done'} onClose={() => setDlg(null)}
@@ -505,7 +530,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
       <div ref={fill} className="mailpane docs">
         <div className="card mailfill" style={{ flex: 3 }}>
           <div className="mailscroll flat"><table className="mailtable stickyhead">
-            <thead><tr><th style={{ width: '24%' }}>Document</th><th style={{ width: '11%' }}>Kind</th><th style={{ width: '31%' }}>From</th><th style={{ width: '10%' }}>Received</th><th style={{ width: '16%' }}>Released</th><th style={{ width: '8%' }}><span className="sronly">Open</span></th></tr></thead>
+            <thead><tr><th style={{ width: '20%' }}>Document</th><th style={{ width: '10%' }}>Kind</th><th style={{ width: '26%' }}>From</th><th style={{ width: '9%' }}>Received</th><th style={{ width: '12%' }}>Released</th><th style={{ width: '16%' }}>Bill</th><th style={{ width: '7%' }}><span className="sronly">Open</span></th></tr></thead>
             <tbody>
               {files.map((c) => (
                 <tr key={c.id}>
@@ -514,10 +539,14 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
+                  <td>{c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
+                    <Chip tone={c.draft.review === 'clear' || c.draft.confirmedAt ? 'info' : 'warn'}>{c.draft.review === 'clear' || c.draft.confirmedAt ? 'Draft bill made' : 'Confirm sender'}</Chip>
+                    {c.draft.review === 'needs_confirmation' && !c.draft.confirmedAt && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
+                  </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}</td>
                   <td><IconBtn icon="download" label="Open the file" onClick={() => open(c)} /></td>
                 </tr>
               ))}
-              {items && files.length === 0 && <tr><td colSpan={6} className="muted" style={{ padding: 24, textAlign: 'center' }}>{kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.'}</td></tr>}
+              {items && files.length === 0 && <tr><td colSpan={7} className="muted" style={{ padding: 24, textAlign: 'center' }}>{kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.'}</td></tr>}
             </tbody>
           </table></div>
         </div>

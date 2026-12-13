@@ -21,6 +21,7 @@ import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
 import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
+import type { AfterDraft } from './bill-scan.ts';
 import {
   changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailConfirmInput, mailSetTypeInput, mailResolveInput, mailSenderRuleInput, rejectCapturesInput,
 } from '../../shared/src/schemas.ts';
@@ -104,6 +105,8 @@ export type MailCtx = {
   isEncrypted: () => boolean;
   /** Runs a piece of work soon, outside the request that asked for it (a move in the mailbox). Tests collect it and run it when they choose. */
   defer: (work: () => Promise<unknown>) => void;
+  /** Reads a file into a draft bill as the person asking (bill-scan.ts). `after` runs inside the transaction that makes the draft. */
+  readBill: (input: { filename: string; bytes: Buffer; after: AfterDraft }) => { jobId: string };
   now: () => string;
   today: () => string;
   /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
@@ -754,6 +757,64 @@ export function createMail(ctx: MailCtx) {
     } finally { filingRunning.delete(mailboxId); }
   }
 
+  // ---------------------------------------------------------------- reading an invoice into a draft bill (MI-26, MI-27, MI-29)
+  // The reading is the bill reader's (bill-scan.ts): the file's own text, every value checked against it, a DRAFT only, never posted by the program.
+  // What is added here is where the draft came from, and the checks that matter for mail: a bill from a vendor Books has not seen, or from a sender
+  // domain it has not seen with that vendor, must be confirmed by an owner or a bookkeeper before it can be posted (the database refuses otherwise).
+  const mayWorkDocuments = (u: Me) => u.role === 'owner' || u.role === 'bookkeeper';
+  const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+
+  /** Starts reading a released invoice into a draft bill, as the person asking. Watch it with the bill reader's own progress (billDropProgress). */
+  function startRead(captureId: string) {
+    const u = me();
+    if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
+    if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
+    if (!c.document_id) throw new ApiError(409, 'no_file', 'There is no file to read for that item.');
+    if (c.kind !== 'invoice') throw new ApiError(409, 'not_an_invoice', c.kind === 'unknown' ? 'Set its type to Invoice first. Only an invoice is read into a bill.' : 'Only an invoice is read into a bill.');
+    if (c.draft_bill_id) throw new ApiError(409, 'already_read', 'That invoice has already been read into a draft bill.');
+    const doc = db.prepare('SELECT filename, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+    const domain = domainOf(c.sender_address);
+    const mailboxId = c.mailbox_id as string;
+    return ctx.readBill({
+      filename: doc.filename, bytes: Buffer.from(doc.data as Buffer),
+      after: (made) => {
+        // Inside the transaction that makes the draft: if anything here is refused, the bill, the vendor and the file are not made either.
+        const known = new Set<string>();
+        const email = String((db.prepare('SELECT email FROM vendors WHERE id = ?').get(made.vendorId) as Row).email ?? '');
+        if (email.includes('@')) known.add(domainOf(email));
+        for (const r of db.prepare(`SELECT DISTINCT d.sender_domain AS d FROM mail_drafts d JOIN bills b ON b.id = d.bill_id
+                                    WHERE b.vendor_id = ? AND (d.review = 'clear' OR d.confirmed_at IS NOT NULL)`).all(made.vendorId) as Row[]) known.add(r.d as string);
+        const reasons = [made.vendorCreated ? 'new_vendor' : '', known.has(domain) ? '' : 'new_sender_domain'].filter(Boolean).join(',');
+        const review = reasons ? 'needs_confirmation' : 'clear';
+        db.prepare('INSERT INTO mail_drafts(capture_id, bill_id, created_by, created_at, sender_domain, vendor_created, review, reasons) VALUES (?,?,?,?,?,?,?,?)')
+          .run(c.id, made.billId, u.id, now(), domain, made.vendorCreated ? 1 : 0, review, reasons);
+        log('mailboxes', mailboxId, 'mail_draft_made', { captureId: c.id, billId: made.billId, review, reasons: reasons ? reasons.split(',') : [] });
+      },
+    });
+  }
+
+  /** An owner or a bookkeeper has looked at who the invoice came from and says it is right: the draft can now be posted like any other. */
+  function confirmSender(captureId: string) {
+    const u = me();
+    if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const d = db.prepare('SELECT d.*, g.mailbox_id FROM mail_drafts d JOIN mail_captures c ON c.id = d.capture_id JOIN mail_messages g ON g.id = c.message_id WHERE d.capture_id = ?').get(captureId) as Row | undefined;
+    if (!d) throw new ApiError(404, 'not_found', 'That invoice has not been read into a draft bill.');
+    if (d.review !== 'needs_confirmation') throw new ApiError(409, 'nothing_to_confirm', 'That draft does not need confirming.');
+    if (d.confirmed_at) throw new ApiError(409, 'already_done', 'That draft was already confirmed.');
+    return tx(() => {
+      db.prepare('UPDATE mail_drafts SET confirmed_by = ?, confirmed_at = ? WHERE capture_id = ?').run(u.id, now(), captureId);
+      log('mailboxes', d.mailbox_id, 'mail_draft_confirmed', { captureId, billId: d.bill_id, reasons: String(d.reasons).split(',') });
+      return { confirmed: true };
+    });
+  }
+
+  /** Says why a bill cannot be posted yet, before the database has to (it refuses the same thing on its own). */
+  function refuseUnconfirmedBill(billId: string): void {
+    const d = db.prepare("SELECT 1 FROM mail_drafts WHERE bill_id = ? AND review = 'needs_confirmation' AND confirmed_at IS NULL").get(billId);
+    if (d) throw new ApiError(409, 'mail_confirmation_needed', 'This bill was read from an email, and who it came from has not been confirmed yet. Open Ingestion, then Documents, and confirm it.');
+  }
+
   // ---------------------------------------------------------------- reading captures
   const captureRow = (c: Row) => ({
     id: c.id, kind: c.kind, flag: c.flag, state: c.state, heldAt: c.held_at, releaseAt: c.state === 'held' ? c.release_at : null,
@@ -761,11 +822,14 @@ export function createMail(ctx: MailCtx) {
     mailbox: { id: c.mailbox_id, address: c.mailbox_address, access: c.mailbox_access },
     document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
     fileName: c.file_name, fileType: c.file_type,
+    draft: c.draft_bill_id ? { billId: c.draft_bill_id, review: c.draft_review as 'clear' | 'needs_confirmation', reasons: String(c.draft_reasons).split(',').filter(Boolean), confirmedAt: c.draft_confirmed_at ?? null } : null,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
   const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
-      (SELECT name FROM users WHERE id = c.released_by) AS released_by_name
-    FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id`;
+      (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
+      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at
+    FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id
+    LEFT JOIN mail_drafts md ON md.capture_id = c.id`;
 
   /**
    * What is waiting for the connector, grouped by sender so a whole sender can be confirmed or turned away in one action (MI-36). An owner reading
@@ -993,7 +1057,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, releaseDue, checkNow,
   };
-  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail };
+  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

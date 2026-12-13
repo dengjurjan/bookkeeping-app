@@ -360,3 +360,56 @@ BEGIN SELECT RAISE(ABORT, 'an email is filed where its capture says it belongs: 
 -- A capture has at most one move waiting or failing at a time; the next is made only when that one is settled.
 CREATE UNIQUE INDEX idx_mail_filings_open ON mail_filings(capture_id) WHERE state IN ('pending','failed');
 `;
+
+// Migration 26: a captured invoice read into a draft bill (PLAN.md MI-26, MI-27, MI-29, decided 2026-12-13).
+// The draft is never posted by the program. A draft from a vendor Books has not seen, or from a sender domain it has not seen with that vendor, is marked
+// "needs confirmation": the database refuses to post that bill until an owner or bookkeeper has confirmed it. Bank-detail changes come with a bank-detail reader.
+export const MAIL_DRAFT_MIGRATION = `
+CREATE TABLE mail_drafts(
+  capture_id TEXT PRIMARY KEY REFERENCES mail_captures(id),
+  -- The draft is the bill's own; if the draft bill is deleted this link goes with it and the capture can be read again.
+  bill_id TEXT NOT NULL UNIQUE REFERENCES bills(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL CHECK(created_at GLOB ${ISO}),
+  -- The domain the email came from, kept so a later email from the same vendor can be compared with it.
+  sender_domain TEXT NOT NULL CHECK(length(sender_domain) BETWEEN 3 AND 253 AND sender_domain = lower(sender_domain) AND sender_domain NOT GLOB '*[^a-z0-9.-]*'),
+  vendor_created INTEGER NOT NULL CHECK(vendor_created IN (0,1)),
+  review TEXT NOT NULL CHECK(review IN ('clear','needs_confirmation')),
+  reasons TEXT NOT NULL CHECK(reasons IN ('', 'new_vendor', 'new_sender_domain', 'new_vendor,new_sender_domain')),
+  confirmed_by TEXT REFERENCES users(id),
+  confirmed_at TEXT CHECK(confirmed_at IS NULL OR confirmed_at GLOB ${ISO}),
+  CHECK((confirmed_by IS NULL) = (confirmed_at IS NULL)),
+  CHECK((review = 'clear' AND reasons = '' AND confirmed_by IS NULL) OR (review = 'needs_confirmation' AND reasons <> ''))
+);
+CREATE INDEX idx_mail_drafts_bill ON mail_drafts(bill_id);
+
+CREATE TRIGGER mail_drafts_capture_ok BEFORE INSERT ON mail_drafts
+WHEN NOT EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'invoice' AND document_id IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'only a released invoice with a file is read into a draft bill'); END;
+CREATE TRIGGER mail_drafts_maker_ok BEFORE INSERT ON mail_drafts
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.created_by AND active = 1 AND role IN ('owner','bookkeeper'))
+BEGIN SELECT RAISE(ABORT, 'a draft is made by an owner or a bookkeeper'); END;
+CREATE TRIGGER mail_drafts_bill_is_draft BEFORE INSERT ON mail_drafts
+WHEN NOT EXISTS (SELECT 1 FROM bills WHERE id = NEW.bill_id AND status = 'draft')
+BEGIN SELECT RAISE(ABORT, 'a draft from mail is linked to a draft bill'); END;
+CREATE TRIGGER mail_drafts_domain_matches BEFORE INSERT ON mail_drafts
+WHEN NEW.sender_domain IS NOT (SELECT substr(g.sender_address, instr(g.sender_address, '@') + 1) FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE c.id = NEW.capture_id)
+BEGIN SELECT RAISE(ABORT, 'the domain kept is the domain the email came from'); END;
+CREATE TRIGGER mail_drafts_not_confirmed_at_birth BEFORE INSERT ON mail_drafts
+WHEN NEW.confirmed_by IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'a draft is confirmed after it is made, by someone looking at it'); END;
+CREATE TRIGGER mail_drafts_fixed_columns BEFORE UPDATE ON mail_drafts
+WHEN NEW.capture_id <> OLD.capture_id OR NEW.bill_id <> OLD.bill_id OR NEW.created_by <> OLD.created_by OR NEW.created_at <> OLD.created_at
+  OR NEW.sender_domain <> OLD.sender_domain OR NEW.vendor_created <> OLD.vendor_created OR NEW.review <> OLD.review OR NEW.reasons <> OLD.reasons
+BEGIN SELECT RAISE(ABORT, 'what was found about a draft is not changed'); END;
+CREATE TRIGGER mail_drafts_confirm_once BEFORE UPDATE OF confirmed_by, confirmed_at ON mail_drafts
+WHEN NOT (OLD.review = 'needs_confirmation' AND OLD.confirmed_by IS NULL AND NEW.confirmed_by IS NOT NULL
+  AND EXISTS (SELECT 1 FROM users WHERE id = NEW.confirmed_by AND active = 1 AND role IN ('owner','bookkeeper')))
+BEGIN SELECT RAISE(ABORT, 'a draft that needs it is confirmed once, by an owner or a bookkeeper'); END;
+
+-- The bill itself: a draft read from mail that still needs its sender confirmed cannot be posted, whoever asks and however.
+CREATE TRIGGER bills_mail_draft_confirmed BEFORE UPDATE OF status ON bills
+WHEN NEW.status = 'posted' AND OLD.status = 'draft'
+  AND EXISTS (SELECT 1 FROM mail_drafts WHERE bill_id = NEW.id AND review = 'needs_confirmation' AND confirmed_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a bill read from mail needs its sender confirmed before it is posted'); END;
+`;

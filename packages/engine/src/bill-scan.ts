@@ -291,6 +291,9 @@ export type DropResult = {
 };
 export type DropProgress = { stage: string; done: boolean; result: DropResult | null };
 
+/** What a caller learns inside the same transaction that made the draft: if it throws, nothing is made (the bill, the vendor and the file go together or not at all). */
+export type AfterDraft = (made: { billId: string; vendorId: string; vendorName: string; vendorCreated: boolean }) => void;
+
 export type BillScanCtx = {
   db: Db;
   tx: <T>(fn: () => T) => T;
@@ -318,7 +321,7 @@ export function createBillScan(ctx: BillScanCtx) {
   const MAX_JOBS = 20; // bills being read at once; the reading itself takes a few slots at a time (helpers.ts)
   const fail = (filename: string, message: string): DropResult => ({ filename, status: 'failed', billId: null, billLabel: null, vendorName: null, vendorCreated: false, accountCreated: false, total: null, warnings: [], message });
 
-  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void, starter: string): Promise<DropResult> {
+  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void, starter: string, after?: AfterDraft): Promise<DropResult> {
     const kind = fileKind(bytes);
     if (!kind) return fail(filename, 'This is not a PDF, PNG or JPEG file.');
     const sha = createHash('sha256').update(bytes).digest('hex');
@@ -417,6 +420,7 @@ export function createBillScan(ctx: BillScanCtx) {
         bill = ctx.ops().createBillDraft(body([{ d: `Bill from ${facts.vendor}`, qty: 1000000n, price: facts.total! }]));
       }
       ctx.ops().addAttachment({ parentKind: 'bill', parentId: bill.id, filename, contentBase64: bytes.toString('base64') });
+      after?.({ billId: bill.id, vendorId: vendor.id, vendorName: vendor.name, vendorCreated: created });
       if (usual) warnings.push(`Lines were charged to the account ${vendor.name}’s bills were charged to before. Check them.`);
       else if (picks.size) warnings.push('Apple’s on-device model chose the accounts. Check them.');
       return { filename, status: 'created' as const, billId: bill.id, billLabel: bill.label, vendorName: vendor.name, vendorCreated: created, accountCreated: fallback !== '' && accountCreated, total: toCanonical(facts.total!), warnings, message: null };
@@ -433,14 +437,24 @@ export function createBillScan(ctx: BillScanCtx) {
       throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'fileBase64', message: 'The file data is not valid' }]);
     const bytes = Buffer.from(o.fileBase64, 'base64');
     if (bytes.length === 0 || bytes.length > MAX_BYTES) throw new ApiError(422, 'file_too_large', 'A bill file must be between 1 byte and 10 MB.');
+    return launch(o.filename.replace(/[\\/]/g, '_').trim(), bytes);
+  }
+
+  /** Starts reading bytes that are already here (a file captured from mail), as the person asking. `after` runs inside the transaction that makes the draft. */
+  function startBytes(input: { filename: string; bytes: Buffer; after?: AfterDraft }) {
+    requirePerm('sales.write');
+    if (input.bytes.length === 0 || input.bytes.length > MAX_BYTES) throw new ApiError(422, 'file_too_large', 'A bill file must be between 1 byte and 10 MB.');
+    return launch(input.filename.replace(/[\\/]/g, '_').trim() || 'file', input.bytes, input.after);
+  }
+
+  function launch(filename: string, bytes: Buffer, after?: AfterDraft) {
     for (const [k, j] of jobs) if (Date.now() - j.at > KEEP_MS) jobs.delete(k);
     if ([...jobs.values()].filter((j) => !j.result).length >= MAX_JOBS) throw new ApiError(429, 'busy', 'Too many bills are being read at once. Wait for some to finish, then drop the rest.');
     const id = randomUUID();
     const starter = ctx.actor();
     const job = { stage: 'Starting', result: null as DropResult | null, at: Date.now(), user: starter };
     jobs.set(id, job);
-    const filename = o.filename.replace(/[\\/]/g, '_').trim();
-    handle(filename, bytes, (s) => { job.stage = s; }, starter)
+    handle(filename, bytes, (s) => { job.stage = s; }, starter, after)
       .then((r) => { job.result = r; }).catch((e) => { job.result = fail(filename, e instanceof ApiError ? e.message : 'The bill could not be read.'); });
     return { jobId: id };
   }
@@ -452,5 +466,5 @@ export function createBillScan(ctx: BillScanCtx) {
     if (j.result) { jobs.delete(id); return { stage: 'Done', done: true, result: j.result }; }
     return { stage: j.stage, done: false, result: null };
   }
-  return { start, progress };
+  return { start, startBytes, progress };
 }
