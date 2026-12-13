@@ -35,10 +35,11 @@ import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx'
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
+import { MailScreen, useMailBadge } from './Mail.tsx';
 import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
-type Tab = 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
+type Tab = 'mail' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 type Boot =
@@ -151,6 +152,7 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
   Sales: <><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" /><path d="M9 8h6M9 12h6" /></>,
   Purchases: <><path d="M3 4h2.2l2.3 11h10.2l2-8H6.3" /><circle cx="9.5" cy="19.5" r="1.2" /><circle cx="16.5" cy="19.5" r="1.2" /></>,
   Accounting: <><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z" /><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3" /><path d="M9 8h6" /></>,
+  Ingestion: <><path d="M12 3v10" /><path d="M8 9.5l4 4 4-4" /><path d="M3 13.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5.5h-5.5a3.5 3.5 0 0 1-7 0z" /></>,
   Reports: <><path d="M4 20V11M10 20V4M16 20v-6M22 20H2" /></>,
   Administration: <><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></>,
 };
@@ -186,6 +188,9 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   // your own profile can change while you are using the app (name, picture), so the menu follows it
   const [meNow, setMeNow] = useState<PublicUser | null>(null);
   const me = meNow ?? session.user!;
+  const mailAllowed = (me.role === 'owner' || me.role === 'bookkeeper' || me.connector);
+  const mailBadge = useMailBadge(me.role === 'owner' || me.connector, tab);
+  const mailHeld = mailBadge.held;
 
   const reload = useCallback(async () => {
     try {
@@ -232,6 +237,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   const headline = (v: string) => { const n = compact(v); return n.startsWith('-') ? `-${symbol}${n.slice(1)}` : `${symbol}${n}`; };
   const label: Record<string, string> = {
     recurring: recurringDue > 0 ? `Recurring (${recurringDue})` : 'Recurring',
+    mail: mailHeld > 0 ? `Ingestion (${mailHeld})` : 'Ingestion',
     health: health && !health.ok ? 'Health ⚠' : 'Health',
   };
   // [page, label, params]: every report is its own menu item and opens the Reports page on that report
@@ -243,13 +249,14 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     { title: 'Sales', items: alpha([['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']]) },
     { title: 'Purchases', items: alpha([['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']]) },
     { title: 'Accounting', items: alpha([['journal', 'Journal'], ['bank', 'Bank'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']]) },
+    ...(mailAllowed ? [{ title: 'Ingestion', items: [['mail', label.mail] as NavItem] }] : []),
     { title: 'Reports', items: alpha([['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])], 1) },
     { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('users.manage') && !spoke ? [['computers', 'Connected computers'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
   ];
 
   const isCurrent = ([t, , p]: NavItem) => t === tab && (!p || (params?.report ?? 'home') === p.report);
   // Where you are, as a trail: the menu group, then the page. Plain page names, without the counts and warnings the menu adds.
-  const plain: Record<string, string> = { recurring: 'Recurring', health: 'Health' };
+  const plain: Record<string, string> = { recurring: 'Recurring', health: 'Health', mail: 'Ingestion' };
   const crumbTrail: string[] = (() => {
     if (tab === 'profile') return ['My profile'];
     const g = groups.find((x) => x.items.some(isCurrent));
@@ -333,6 +340,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
           {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} onAccountsChanged={reload} />}
+          {tab === 'mail' && mailAllowed && <MailScreen me={me} companyName={session.companyName} onChanged={() => mailBadge.check()} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
           {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
           {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}

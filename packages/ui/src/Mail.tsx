@@ -1,0 +1,492 @@
+// Mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md), as laid out in the approved design: Mailboxes, Review, Documents and Senders.
+// The screens only show what the engine says and send what the person chooses; every rule (who may approve, the 7-day hold, what a decision can
+// still change) is the engine's and the database's, so a screen that gets one wrong can only be refused, never make it true.
+//
+// There is no Microsoft sign-in yet (Phase 2), so a mailbox is asked for by its address here and the owner approves it; nothing is read from it.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiFailure, downloadFile, type PublicUser } from './api.ts';
+import { Combobox } from './Combobox.tsx';
+import { confirmBox } from './Confirm.tsx';
+import { fd } from './dates.tsx';
+import { Modal, ModalActions } from './Modal.tsx';
+import { Err, fail, useGet } from './Sales.tsx';
+import { toast } from './Toast.tsx';
+
+// ---------------------------------------------------------------- what the engine sends
+type Access = 'read_only' | 'full';
+type MailboxStatus = 'waiting_approval' | 'approved' | 'needs_reconnect' | 'disconnected';
+export type Mailbox = {
+  id: string; address: string; displayName: string; access: Access; status: MailboxStatus; connectorId: string; connectorName: string | null; mine: boolean;
+  approvedAt: string | null; backfillFrom: string | null; lastCheckedAt: string | null; lastError: string | null; createdAt: string; held: number;
+};
+type Flag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
+type Kind = 'invoice' | 'receipt' | 'statement' | 'unknown';
+type Capture = {
+  id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
+  releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string };
+  document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
+};
+type Held = { mailboxId: string; bySender: { sender: string; senderName: string; trusted: boolean; items: Capture[] }[] };
+type Sender = { address: string; domain: string; rule: 'trusted' | 'never'; setBy: string; setByName: string | null; setAt: string; turnedAway: number; lastTurnedAwayAt: string | null };
+
+const KIND: Record<Kind, string> = { invoice: 'Invoice', receipt: 'Receipt', statement: 'Statement', unknown: 'Unknown' };
+const FLAG: Record<Flag, string> = {
+  none: '', link_only: 'Link only', foreign_currency: 'Foreign currency', unsupported_attachment: 'Unsupported file', oversize: 'Too large',
+  unreadable: 'Unreadable', possible_duplicate: 'Possible duplicate', body_document: 'Email text is the document',
+};
+const FLAG_WHY: Record<Flag, string> = {
+  none: '', link_only: 'The email only has a link, which Books does not follow.', foreign_currency: 'The amounts are not in the company currency.',
+  unsupported_attachment: 'This kind of file is not kept.', oversize: 'Files over 10 MB are not kept.', unreadable: 'The file could not be read.',
+  possible_duplicate: 'This may be a copy of one already captured.', body_document: 'The email text is itself the document.',
+};
+const ACCESS: Record<Access, string> = { read_only: 'Read only', full: 'Full access' };
+const daysUntil = (iso: string) => Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86_400_000));
+const releasesIn = (iso: string | null) => { if (!iso) return ''; const d = daysUntil(iso); return d <= 0 ? 'Releases today' : `Releases in ${d} day${d === 1 ? '' : 's'}`; };
+const releasedWho = (c: Capture) => c.releasedBy === 'auto' ? 'Automatically' : c.releasedBy === 'trusted' ? 'Trusted sender' : c.releasedBy === 'linked' ? 'Repeat of a released file' : `By ${c.releasedByName ?? 'a person'}`;
+
+// ---------------------------------------------------------------- small parts
+const ICONS: Record<string, React.ReactNode> = {
+  x: <path d="M6 6l12 12M18 6L6 18" />, check: <path d="M5 12.5l4.5 4.5L19 7.5" />, plus: <path d="M12 5v14M5 12h14" />,
+  shield: <><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z" /><path d="M9 12l2 2 4-4" /></>,
+  ban: <><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></>,
+  lock: <><rect x="5" y="11" width="14" height="9" /><path d="M8 11V8a4 4 0 018 0v3" /></>,
+  handover: <><circle cx="9" cy="8" r="3" /><path d="M3 20c0-3 3-5 6-5" /><path d="M15 12h6M18 9l3 3-3 3" /></>,
+  unplug: <><path d="M9 4v5M15 4v5M7 9h10v3a5 5 0 01-10 0z" /><path d="M12 17v4" /></>,
+  refresh: <><path d="M20 12a8 8 0 10-2.3 5.7" /><path d="M20 5v5h-5" /></>,
+  pencil: <><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></>,
+  trash: <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /><path d="M10 11v5M14 11v5" /></>,
+  swap: <><path d="M7 7h13M16 3l4 4-4 4" /><path d="M17 17H4M8 13l-4 4 4 4" /></>, chev: <path d="M6 9l6 6 6-6" />,
+  download: <><path d="M12 4v11M7 11l5 5 5-5" /><path d="M5 20h14" /></>,
+};
+/** A button that is only a picture. It says what it does to a screen reader, and in a small label when hovered or focused. Secondary ones show no border until hovered. */
+function IconBtn({ icon, label, onClick, kind, disabled, pressed, turned }: { icon: keyof typeof ICONS; label: string; onClick?: () => void; kind?: 'primary' | 'danger'; disabled?: boolean; pressed?: boolean; turned?: boolean }) {
+  return (
+    <button type="button" className={'btn ib' + (kind ? ' ' + kind : '') + (pressed ? ' pressed' : '')} aria-label={label} aria-pressed={pressed} data-tip={label} disabled={disabled} onClick={onClick}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={turned ? { transform: 'rotate(180deg)' } : undefined}>{ICONS[icon]}</svg>
+    </button>
+  );
+}
+/** The "add" button: a plus and the one noun, as in "+ Mailbox". */
+function AddBtn({ noun, onClick, disabled, title }: { noun: string; onClick: () => void; disabled?: boolean; title?: string }) {
+  return (
+    <button type="button" className="btn primary addbtn" onClick={onClick} disabled={disabled} title={title}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">{ICONS.plus}</svg>{noun}
+    </button>
+  );
+}
+const Chip = ({ tone, children }: { tone?: 'ok' | 'warn' | 'bad' | 'info'; children: React.ReactNode }) => <span className={'chip mailchip' + (tone ? ' ' + tone : '')}>{children}</span>;
+const statusChip = (m: Mailbox) =>
+  m.status === 'approved' ? <Chip tone="ok">Approved</Chip> : m.status === 'waiting_approval' ? <Chip tone="warn">Waiting for approval</Chip>
+  : m.status === 'needs_reconnect' ? <Chip tone="bad">Sign in again</Chip> : <Chip>Disconnected</Chip>;
+
+/** Keeps an element to the height left below it, so the tables inside it scroll and the page itself does not. */
+function useFillHeight() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el) return;
+    const measure = () => {
+      const main = el.closest('main') ?? document.body;
+      const bottom = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      el.style.height = `${Math.max(320, window.innerHeight - top - bottom)}px`;
+    };
+    measure(); window.addEventListener('resize', measure);
+    const ro = new ResizeObserver(measure); ro.observe(document.body);
+    return () => { window.removeEventListener('resize', measure); ro.disconnect(); };
+  });
+  return ref;
+}
+
+/** One company's tab. Several companies open at once (Phase 1.5) will add more tabs beside it, each showing only its own mail. */
+function CompanyTabs({ name, count }: { name: string; count?: number }) {
+  return (
+    <div className="mailtabs" role="tablist" aria-label="Company">
+      <button type="button" role="tab" aria-selected="true" className="on">{name}{count !== undefined && <Chip tone={count > 0 ? 'info' : undefined}>{count}</Chip>}</button>
+    </div>
+  );
+}
+
+/** Which of the person's mailboxes a screen is showing: the address, and a switch when there is more than one. */
+function MailboxPick({ mailboxes, value, onChange }: { mailboxes: Mailbox[]; value: string; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const cur = mailboxes.find((m) => m.id === value);
+  return (
+    <span className="row" style={{ gap: 6 }}>
+      <Chip>{cur?.address ?? 'No mailbox'}</Chip>
+      {mailboxes.length > 1 && <IconBtn icon="swap" label="Change mailbox" onClick={() => setOpen(!open)} pressed={open} />}
+      {open && <Combobox aria-label="Mailbox" value={value} onChange={(v) => { onChange(v); setOpen(false); }}>{mailboxes.map((m) => <option key={m.id} value={m.id}>{m.address}</option>)}</Combobox>}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- the screen
+type MailTab = 'mailboxes' | 'review' | 'documents' | 'senders';
+export function MailScreen({ me, companyName, onChanged }: { me: PublicUser; companyName: string; onChanged: () => void }) {
+  const owner = me.role === 'owner';
+  const connects = owner || me.connector;
+  const seesDocs = owner || me.role === 'bookkeeper';
+  const [tab, setTab] = useState<MailTab>(connects ? 'mailboxes' : 'documents');
+  const boxes = useGet<Mailbox[]>(connects ? '/api/mail/mailboxes' : null);
+  const docs = useGet<Capture[]>(seesDocs ? '/api/mail/documents' : null);
+  const live = (boxes.data ?? []).filter((m) => m.status !== 'disconnected');
+  const held = live.reduce((a, m) => a + m.held, 0);
+  const usable = live.filter((m) => m.status === 'approved' || m.status === 'needs_reconnect'); // a mailbox still waiting for approval has nothing to review or decide
+  const changed = () => { boxes.reload(); docs.reload(); onChanged(); };
+  const tabs: [MailTab, string, number | null][] = [
+    ...(connects ? [['mailboxes', 'Mailboxes', null], ['review', 'Review', held]] as [MailTab, string, number | null][] : []),
+    ...(seesDocs ? [['documents', 'Documents', docs.data?.length ?? null]] as [MailTab, string, number | null][] : []),
+    ...(connects ? [['senders', 'Senders', null]] as [MailTab, string, number | null][] : []),
+  ];
+  return (
+    <div className="mail">
+      <div className="mailpagetabs tabs" role="tablist" aria-label="Ingestion">
+        {tabs.map(([t, text, n]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+            {text}{n !== null && n > 0 && <Chip tone={t === 'review' ? 'info' : undefined}>{t === 'review' ? `${n} held` : n}</Chip>}
+          </button>
+        ))}
+      </div>
+      {boxes.error && <Err msg={boxes.error} />}
+      {tab === 'mailboxes' && connects && <Mailboxes me={me} boxes={boxes.data} onChanged={changed} />}
+      {tab === 'review' && connects && <Review companyName={companyName} boxes={usable} held={held} onChanged={changed} />}
+      {tab === 'documents' && seesDocs && <Documents companyName={companyName} items={docs.data} error={docs.error} onChanged={changed} />}
+      {tab === 'senders' && connects && <Senders boxes={usable} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Mailboxes
+function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] | null; onChanged: () => void }) {
+  const [dialog, setDialog] = useState<{ kind: 'connect' } | { kind: 'approve' | 'access' | 'handover'; box: Mailbox } | null>(null);
+  const owner = me.role === 'owner';
+  const run = async (fn: () => Promise<unknown>, done: string) => { try { await fn(); toast(done); onChanged(); } catch (e) { toast(e instanceof ApiFailure ? e.message : 'Something went wrong.', 'warn'); } };
+  const disconnect = async (m: Mailbox, word: 'Disconnect' | 'Decline') => {
+    const text = word === 'Decline' ? `Decline ${m.address}? Nothing will be captured from it, and it is disconnected.` : `Disconnect ${m.address}? Capture stops. What was already captured stays, and held items go to the owner.`;
+    if (await confirmBox(text, { label: word, danger: true })) await run(() => api('POST', `/api/mail/mailboxes/${m.id}/disconnect`, {}), `${m.address} is disconnected.`);
+  };
+  const shown = (boxes ?? []).filter((m) => m.status !== 'disconnected');
+  return (
+    <>
+      <div className="mailhead"><h1>Mailboxes</h1><span className="spacer" /><AddBtn noun="Mailbox" onClick={() => setDialog({ kind: 'connect' })} /></div>
+      <p className="muted mailsub">Books reads these mailboxes to find invoices, receipts and statements. Nothing is captured until the owner approves a mailbox, and sign-in details stay on the hub computer, never in the company file.</p>
+      {boxes === null && <span className="muted">Loading…</span>}
+      {boxes && shown.length === 0 && <div className="card mailempty"><b>No mailbox is connected yet.</b><p className="muted" style={{ margin: '4px 0 0' }}>Use + Mailbox to ask for one. The owner approves it before anything is captured.</p></div>}
+      {shown.map((m) => (
+        <div key={m.id} className="card mailbox">
+          <div className="row">
+            <b className="mailaddr">{m.address}</b>{statusChip(m)}<Chip>{ACCESS[m.access]}</Chip>
+            <span className="spacer" />
+            {m.status === 'waiting_approval' && owner && <><IconBtn icon="x" label="Decline" kind="danger" onClick={() => disconnect(m, 'Decline')} /><IconBtn icon="check" label={`Approve ${m.access === 'full' ? 'full access' : 'read only access'}`} kind="primary" onClick={() => setDialog({ kind: 'approve', box: m })} /></>}
+            {m.status === 'waiting_approval' && !owner && <IconBtn icon="x" label="Withdraw the request" kind="danger" onClick={() => disconnect(m, 'Decline')} />}
+            {m.status === 'approved' && <><IconBtn icon="lock" label="Change access" onClick={() => setDialog({ kind: 'access', box: m })} />{!owner && <IconBtn icon="handover" label="Hand over to the owner" onClick={() => setDialog({ kind: 'handover', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
+            {m.status === 'needs_reconnect' && <><IconBtn icon="refresh" label="Sign in again (available with Microsoft sign-in)" kind="primary" disabled /><IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
+          </div>
+          <div className="muted small mailmeta">
+            <span>Connected by {m.mine ? 'you' : (m.connectorName ?? 'someone')}</span>
+            {m.approvedAt && <span>Approved {fd(m.approvedAt.slice(0, 10))}</span>}
+            {m.backfillFrom && <span>{m.status === 'approved' ? 'Taking' : 'Took'} mail from {fd(m.backfillFrom)}</span>}
+            {m.status === 'waiting_approval' && <span>Asked {fd(m.createdAt.slice(0, 10))}</span>}
+            {m.lastCheckedAt && <span>Checked {fd(m.lastCheckedAt.slice(0, 10))}</span>}
+          </div>
+          {m.status === 'waiting_approval' && m.access === 'full' && <div className="banner warn small">Full access means Books may move mail into Invoices, Receipts and Statements folders in this mailbox. Every move can be undone. Approve only if you want that.</div>}
+          {m.status === 'waiting_approval' && owner && m.access === 'read_only' && <div className="muted small">Read only: Books can read mail but never moves or changes anything.</div>}
+          {m.status === 'needs_reconnect' && <div className="banner err small">The saved sign-in stopped working. Nothing new is captured until someone signs in again. What was already captured is untouched.</div>}
+          {m.status === 'approved' && m.held > 0 && <div className="row"><Chip tone="info">{m.held} held for review</Chip><span className="muted small">Items wait 7 days for the connector, then go to bookkeepers automatically.</span></div>}
+        </div>
+      ))}
+      {dialog?.kind === 'connect' && <ConnectDialog onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      {dialog?.kind === 'approve' && <ApproveDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      {dialog?.kind === 'access' && <AccessDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      {dialog?.kind === 'handover' && <HandOverDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      <div className="card mailnote small">
+        <b>Who may connect a mailbox</b>
+        <p className="muted" style={{ margin: '4px 0 0' }}>Owners always may. Anyone else needs the connector right, which the owner gives on the Users screen.</p>
+      </div>
+    </>
+  );
+}
+
+function AccessChoice({ value, onChange, disabled }: { value: Access; onChange: (a: Access) => void; disabled?: Access }) {
+  const opt = (a: Access, text: string) => (
+    <label className={'accessopt' + (value === a ? ' on' : '')}>
+      <input type="radio" name="mail-access" checked={value === a} disabled={disabled === a} onChange={() => onChange(a)} /><span><b>{ACCESS[a]}</b><span className="muted small">{text}</span></span>
+    </label>
+  );
+  return <div className="accesschoice">{opt('read_only', 'Books can read mail. It never moves or changes anything. Recommended to start.')}{opt('full', 'Books can also move captured mail into folders it creates, with undo. The owner approves this separately.')}</div>;
+}
+
+function ConnectDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [address, setAddress] = useState('');
+  const [name, setName] = useState('');
+  const [access, setAccess] = useState<Access>('read_only');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (busy) return; setBusy(true); setError(null);
+    try { await api('POST', '/api/mail/mailboxes', { address, displayName: name, access }); toast('Asked the owner to approve the mailbox.'); onDone(); }
+    catch (e) { fail(e, setError); setBusy(false); }
+  };
+  return (
+    <Modal title="Connect a mailbox" onClose={onClose} dismissible={false} sharp>
+      <form id="mail-connect" onSubmit={(e) => { e.preventDefault(); void go(); }}>
+        {error && <div className="banner err" role="alert">{error}</div>}
+        <div className="banner warn small">Signing in with Microsoft arrives with the next phase. For now this records the mailbox you want, and the owner approves it. Nothing is read from it yet.</div>
+        <label className="f" htmlFor="mail-address">Email address</label>
+        <input id="mail-address" autoFocus style={{ width: '100%' }} value={address} placeholder="name@company.example" onChange={(e) => setAddress(e.target.value)} maxLength={254} />
+        <label className="f" htmlFor="mail-name" style={{ marginTop: 10 }}>Name (optional)</label>
+        <input id="mail-name" style={{ width: '100%' }} value={name} placeholder="Accounts payable" onChange={(e) => setName(e.target.value)} maxLength={120} />
+        <label className="f" style={{ marginTop: 10 }}>Access</label>
+        <AccessChoice value={access} onChange={setAccess} />
+        <p className="muted small" style={{ marginBottom: 0 }}>Mail is taken from the start of the fiscal year in which the owner approves the mailbox. Older mail is never read.</p>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+          <button type="submit" form="mail-connect" className="btn primary" disabled={busy || !address.trim()}>Ask for approval</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+function ApproveDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => void; onDone: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); try { await api('POST', `/api/mail/mailboxes/${box.id}/approve`, {}); toast(`${box.address} is approved.`); onDone(); } catch (e) { fail(e, setError); setBusy(false); } };
+  return (
+    <Modal title={`Approve ${box.address}`} onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      <p style={{ marginTop: 0 }}>Connected by <b>{box.connectorName ?? 'someone'}</b> with <b>{ACCESS[box.access].toLowerCase()}</b> access.</p>
+      <div className="banner warn small">By approving, Books will start reading this mailbox about every 15 minutes and keep the invoices, receipts and statements it finds. You can disconnect it at any time.</div>
+      <p className="muted small" style={{ marginBottom: 0 }}>Items wait up to 7 days for the connector to review them before bookkeepers see them. You can read held items too, and each time you do it is written to the audit trail.</p>
+      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Approve</button></ModalActions>
+    </Modal>
+  );
+}
+
+function AccessDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => void; onDone: () => void }) {
+  const other: Access = box.access === 'full' ? 'read_only' : 'full';
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); try { await api('POST', `/api/mail/mailboxes/${box.id}/access`, { access: other }); toast('Asked the owner to approve the new access.'); onDone(); } catch (e) { fail(e, setError); setBusy(false); } };
+  return (
+    <Modal title="Change access" onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      <p style={{ marginTop: 0 }}>{box.address} is <b>{ACCESS[box.access].toLowerCase()}</b>. Switching to <b>{ACCESS[other].toLowerCase()}</b> pauses capture until the owner approves it again.</p>
+      <div className="banner warn small">Nothing is captured in between, and nothing already captured changes.</div>
+      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Ask owner to approve</button></ModalActions>
+    </Modal>
+  );
+}
+
+function HandOverDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => void; onDone: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); try { await api('POST', `/api/mail/mailboxes/${box.id}/hand-over`, {}); toast(`${box.address} now belongs to the owner.`); onDone(); } catch (e) { fail(e, setError); setBusy(false); } };
+  return (
+    <Modal title="Hand over to the owner" onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      <p style={{ margin: 0 }}>You will no longer look after <b>{box.address}</b>. The owner takes over, capture keeps running, and what is held starts its 7 days again.</p>
+      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn danger" onClick={go} disabled={busy}>Hand over</button></ModalActions>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- Review
+function Review({ companyName, boxes, held, onChanged }: { companyName: string; boxes: Mailbox[]; held: number; onChanged: () => void }) {
+  const [boxId, setBoxId] = useState('');
+  useEffect(() => { if (!boxes.some((m) => m.id === boxId)) setBoxId(boxes.find((m) => m.status === 'approved')?.id ?? boxes[0]?.id ?? ''); }, [boxes, boxId]);
+  const data = useGet<Held>(boxId ? `/api/mail/mailboxes/${boxId}/held` : null);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setOpen({}); setPicked(new Set()); }, [boxId]);
+  const fill = useFillHeight();
+  const groups = data.data?.bySender ?? [];
+  const after = (msg: string) => { setPicked(new Set()); toast(msg); data.reload(); onChanged(); };
+  const act = async (fn: () => Promise<unknown>, msg: string) => { setError(null); try { await fn(); after(msg); } catch (e) { fail(e, setError); } };
+  const confirm = (ids: string[]) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/confirm`, { ids }), `${ids.length} sent to the bookkeepers.`);
+  const reject = (ids: string[], neverSender?: string) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/reject`, { ids, neverSender }), `${ids.length} marked not financial${neverSender ? `, and ${neverSender} is never captured` : ''}.`);
+  const trust = (sender: string) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/senders`, { address: sender, rule: 'trusted' }), `${sender} is trusted: its future mail skips the hold.`);
+  const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const pickedBySender = useMemo(() => groups.map((g) => ({ g, ids: g.items.filter((i) => picked.has(i.id)).map((i) => i.id) })).filter((x) => x.ids.length > 0), [groups, picked]);
+  const pickedIds = pickedBySender.flatMap((x) => x.ids);
+  const rejectNever = async () => { setError(null); try { for (const x of pickedBySender) await api('POST', `/api/mail/mailboxes/${boxId}/reject`, { ids: x.ids, neverSender: x.g.sender }); after(`${pickedIds.length} marked not financial, and ${pickedBySender.length === 1 ? pickedBySender[0]!.g.sender : 'those senders'} never captured.`); } catch (e) { fail(e, setError); data.reload(); onChanged(); } };
+  return (
+    <>
+      <div className="mailhead"><h1>Review held items</h1></div>
+      <p className="muted mailsub">New captures wait here for you. Confirm what is financial and it goes to the bookkeepers; anything you leave is released automatically after 7 days. Only the items you choose are touched. Each company keeps its own mailboxes, senders and held items, and mail is captured for every company all the time, not only the one open here.</p>
+      <CompanyTabs name={companyName} count={held} />
+      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one on the Mailboxes tab.</p></div> : (
+        <div ref={fill} className="mailpane">
+          <div className="row"><MailboxPick mailboxes={boxes} value={boxId} onChange={setBoxId} /><span className="spacer" /><span className="muted small">{boxes.find((m) => m.id === boxId)?.mine ? 'You are the connector of this mailbox' : `Connected by ${boxes.find((m) => m.id === boxId)?.connectorName ?? 'someone'}`}</span></div>
+          <Err msg={error ?? data.error} />
+          <div className="mailscroll">
+            {data.data && groups.length === 0 && <div className="card mailempty"><b>Nothing is waiting for you</b><p className="muted" style={{ margin: '4px 0 0' }}>New captures will appear here.</p></div>}
+            {groups.map((g) => {
+              const isOpen = !!open[g.sender];
+              return (
+                <div key={g.sender} className="card mailgroup">
+                  <div className="row mailgrouphead">
+                    <div><b>{g.senderName || g.sender}</b> {g.senderName && <span className="muted">{g.sender}</span>} {g.trusted && <Chip tone="ok">Trusted</Chip>}<div className="muted small">{g.items.length} held</div></div>
+                    <span className="spacer" />
+                    <IconBtn icon="chev" label={isOpen ? 'Hide items' : 'Show items'} turned={isOpen} onClick={() => setOpen({ ...open, [g.sender]: !isOpen })} />
+                    <IconBtn icon="ban" label="Not financial" onClick={() => reject(g.items.map((i) => i.id))} />
+                    {!g.trusted && <IconBtn icon="shield" label="Trust this sender" onClick={() => trust(g.sender)} />}
+                    <IconBtn icon="check" label={`Confirm all ${g.items.length}`} kind="primary" onClick={() => confirm(g.items.map((i) => i.id))} />
+                  </div>
+                  {isOpen && (
+                    <table className="mailtable">
+                      <thead><tr><th style={{ width: 34 }}><span className="sronly">Choose</span></th><th>Document</th><th>Kind</th><th>Email subject</th><th>Received, releases</th></tr></thead>
+                      <tbody>
+                        {g.items.map((c) => (
+                          <tr key={c.id}>
+                            <td><input type="checkbox" aria-label={`Choose ${c.document?.filename ?? c.fileName ?? c.message.subject}`} checked={picked.has(c.id)} onChange={() => toggle(c.id)} /></td>
+                            <td><b>{c.document?.filename ?? c.fileName ?? 'Email text'}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}</td>
+                            <td><Chip tone="info">{KIND[c.kind]}</Chip></td>
+                            <td>{c.message.subject || <span className="muted">(no subject)</span>}</td>
+                            <td>{fd(c.message.receivedAt.slice(0, 10))}<div className="muted small">{releasesIn(c.releaseAt)}</div></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {pickedIds.length > 0 && (
+            <div className="card mailbar row">
+              <span><b>{pickedIds.length} selected</b> across {pickedBySender.length} sender{pickedBySender.length === 1 ? '' : 's'}</span><span className="spacer" />
+              <IconBtn icon="ban" label="Not financial" onClick={() => reject(pickedIds)} />
+              <IconBtn icon="ban" label="Not financial and never from this sender" kind="danger" onClick={rejectNever} />
+              <IconBtn icon="check" label={`Confirm ${pickedIds.length}`} kind="primary" onClick={() => confirm(pickedIds)} />
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Documents
+function Documents({ companyName, items, error, onChanged }: { companyName: string; items: Capture[] | null; error: string | null; onChanged: () => void }) {
+  const [kind, setKind] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const fill = useFillHeight();
+  const all = items ?? [];
+  const files = all.filter((c) => c.document && (!kind || c.kind === kind));
+  const needs = all.filter((c) => !c.document && c.flag !== 'none' && !c.flagResolvedAt);
+  const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
+  const done = async (c: Capture) => { setProblem(null); try { await api('POST', `/api/mail/captures/${c.id}/resolve`, {}); toast('Marked done.'); onChanged(); } catch (e) { fail(e, setProblem); } };
+  return (
+    <>
+      <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
+        <Combobox aria-label="Show kind" value={kind} onChange={setKind}><option value="">All kinds</option><option value="invoice">Invoices</option><option value="receipt">Receipts</option><option value="statement">Statements</option><option value="unknown">Unknown</option></Combobox></div>
+      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. Reading them into bills and entries comes later, so for now you open each one and enter it yourself. Each company has its own documents.</p>
+      <CompanyTabs name={companyName} count={all.length} />
+      <Err msg={error ?? problem} />
+      <div ref={fill} className="mailpane docs">
+        <div className="card mailfill" style={{ flex: 3 }}>
+          <div className="mailscroll flat"><table className="mailtable stickyhead">
+            <thead><tr><th style={{ width: '24%' }}>Document</th><th style={{ width: '11%' }}>Kind</th><th style={{ width: '31%' }}>From</th><th style={{ width: '10%' }}>Received</th><th style={{ width: '16%' }}>Released</th><th style={{ width: '8%' }}><span className="sronly">Open</span></th></tr></thead>
+            <tbody>
+              {files.map((c) => (
+                <tr key={c.id}>
+                  <td><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div></td>
+                  <td><Chip tone="info">{KIND[c.kind]}</Chip></td>
+                  <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
+                  <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
+                  <td><Chip>{releasedWho(c)}</Chip></td>
+                  <td><IconBtn icon="download" label="Open the file" onClick={() => open(c)} /></td>
+                </tr>
+              ))}
+              {items && files.length === 0 && <tr><td colSpan={6} className="muted" style={{ padding: 24, textAlign: 'center' }}>{kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.'}</td></tr>}
+            </tbody>
+          </table></div>
+        </div>
+        {needs.length > 0 && (
+          <div className="card mailfill" style={{ flex: 2 }}>
+            <div className="row" style={{ padding: '12px 14px 4px' }}><b>Needs a person</b><Chip tone="warn">{needs.length}</Chip></div>
+            <p className="muted small" style={{ margin: '0 14px 6px' }}>These emails were seen but no file could be kept. Open the email, get the file, and mark it done.</p>
+            <div className="mailscroll flat"><table className="mailtable stickyhead">
+              <thead><tr><th style={{ width: '22%' }}>Why</th><th style={{ width: '48%' }}>Email</th><th style={{ width: '18%' }}>Received</th><th style={{ width: '12%' }}><span className="sronly">Action</span></th></tr></thead>
+              <tbody>
+                {needs.map((c) => (
+                  <tr key={c.id}>
+                    <td><Chip tone="warn">{FLAG[c.flag]}</Chip></td>
+                    <td>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div></td>
+                    <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
+                    <td><IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Senders
+function Senders({ boxes }: { boxes: Mailbox[] }) {
+  const [boxId, setBoxId] = useState('');
+  useEffect(() => { if (!boxes.some((m) => m.id === boxId)) setBoxId(boxes[0]?.id ?? ''); }, [boxes, boxId]);
+  const data = useGet<Sender[]>(boxId ? `/api/mail/mailboxes/${boxId}/senders` : null);
+  const [address, setAddress] = useState('');
+  const [rule, setRule] = useState<'trusted' | 'never'>('trusted');
+  const [error, setError] = useState<string | null>(null);
+  const fill = useFillHeight();
+  const set = async (addr: string, r: 'trusted' | 'never' | null, msg: string) => { setError(null); try { await api('POST', `/api/mail/mailboxes/${boxId}/senders`, { address: addr, rule: r }); toast(msg); data.reload(); return true; } catch (e) { fail(e, setError); return false; } };
+  const save = async () => { if (await set(address, rule, rule === 'trusted' ? `${address.trim().toLowerCase()} is trusted.` : `${address.trim().toLowerCase()} is never captured.`)) setAddress(''); };
+  const rows = data.data ?? [];
+  return (
+    <>
+      <div className="mailhead"><h1>Senders</h1><MailboxPick mailboxes={boxes} value={boxId} onChange={setBoxId} /></div>
+      <p className="muted mailsub">Decide what happens to mail from a sender, in this mailbox only. Trusted senders skip the 7-day hold. Mail from a never-capture sender is turned away and only a count is kept, never the email.</p>
+      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one on the Mailboxes tab.</p></div> : (
+        <div ref={fill} className="mailpane">
+          <Err msg={error ?? data.error} />
+          <div className="card mailfill" style={{ flex: 1 }}>
+            <div className="mailscroll flat"><table className="mailtable stickyhead">
+              <thead><tr><th style={{ width: '30%' }}>Sender</th><th style={{ width: '14%' }}>Rule</th><th style={{ width: '26%' }}>What it did</th><th style={{ width: '18%' }}>Set by</th><th style={{ width: '12%' }}><span className="sronly">Actions</span></th></tr></thead>
+              <tbody>
+                {rows.map((s) => (
+                  <tr key={s.address}>
+                    <td><b>{s.address}</b></td>
+                    <td>{s.rule === 'trusted' ? <Chip tone="ok">Trusted</Chip> : <Chip tone="bad">Never capture</Chip>}</td>
+                    <td className="muted">{s.rule === 'never' ? `${s.turnedAway} turned away${s.lastTurnedAwayAt ? `, last ${fd(s.lastTurnedAwayAt.slice(0, 10))}` : ''}` : 'Skips the 7-day hold'}</td>
+                    <td>{s.setByName ?? 'a person'}, {fd(s.setAt.slice(0, 10))}</td>
+                    <td><span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                      <IconBtn icon="pencil" label={s.rule === 'trusted' ? 'Change rule to never capture' : 'Change rule to trusted'} onClick={() => set(s.address, s.rule === 'trusted' ? 'never' : 'trusted', `${s.address} is now ${s.rule === 'trusted' ? 'never captured' : 'trusted'}.`)} />
+                      <IconBtn icon="trash" label="Remove rule" kind="danger" onClick={async () => { if (await confirmBox(`Remove the rule for ${s.address}? Its mail goes back to being held for 7 days.`, { label: 'Remove', danger: true })) await set(s.address, null, `The rule for ${s.address} is removed.`); }} />
+                    </span></td>
+                  </tr>
+                ))}
+                {data.data && rows.length === 0 && <tr><td colSpan={5} className="muted" style={{ padding: 24, textAlign: 'center' }}>No sender has a rule yet.</td></tr>}
+              </tbody>
+            </table></div>
+          </div>
+          <div className="card mailnote small">
+            <b>A trusted sender still cannot bring back a file you rejected.</b> If an identical file was rejected before, the new copy is rejected too. Trust only skips the hold for files nobody has rejected.
+          </div>
+          <form className="card row mailform" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+            <b>Add a sender</b>
+            <input style={{ minWidth: 260 }} aria-label="Sender address" placeholder="name@company.example" value={address} maxLength={254} onChange={(e) => setAddress(e.target.value)} />
+            <IconBtn icon="shield" label="Trusted" pressed={rule === 'trusted'} onClick={() => setRule('trusted')} />
+            <IconBtn icon="ban" label="Never capture" pressed={rule === 'never'} onClick={() => setRule('never')} />
+            <span className="spacer" />
+            <button type="submit" className="btn primary ib" aria-label="Save rule" data-tip="Save rule" disabled={!address.trim()}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS.check}</svg></button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function useMailBadge(enabled: boolean, tick: unknown) {
+  const [held, setHeld] = useState(0);
+  const check = useCallback(() => { if (!enabled) { setHeld(0); return; } api<Mailbox[]>('GET', '/api/mail/mailboxes').then((b) => setHeld(b.filter((m) => m.status !== 'disconnected').reduce((a, m) => a + m.held, 0))).catch(() => {}); }, [enabled]);
+  useEffect(() => { check(); }, [check, tick]);
+  return { held, check };
+}

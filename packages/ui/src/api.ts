@@ -75,7 +75,7 @@ export async function downloadFilePost(path: string, body: unknown, fallbackName
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean };
+export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean; /** may connect a mailbox (an owner always may) */ connector: boolean };
 export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
 export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
 export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null; folder: string; missing: boolean };

@@ -229,6 +229,25 @@ export function createMail(ctx: MailCtx) {
       return boxes.length;
     });
   }
+  /**
+   * A connector hands one of their own mailboxes to the owner, on their own choice: the owner takes over, capture keeps running, and what is held
+   * starts its 7 days again (MI-37). The owner cannot hand a mailbox to themselves, and nobody hands over someone else's.
+   */
+  function handOverMailbox(id: string) {
+    const u = requireConnecting();
+    if (isOwner(u)) throw new ApiError(409, 'already_owner', 'You are an owner: there is nobody above you to hand the mailbox to.');
+    const m = ownMailbox(u, id);
+    if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is disconnected.');
+    return tx(() => {
+      const owner = earliestOwnerExcept(u.id);
+      const restart = addDays(now(), HOLD_DAYS);
+      db.prepare('UPDATE mailboxes SET connector_id = ? WHERE id = ?').run(owner, m.id);
+      const held = db.prepare(`UPDATE mail_captures SET release_at = ? WHERE state = 'held' AND release_at < ? AND message_id IN (SELECT id FROM mail_messages WHERE mailbox_id = ?)`).run(restart, restart, m.id);
+      log('mailboxes', m.id, 'mailbox_handed_over', { address: m.address, from: u.id, to: owner, by: 'connector', heldRestarted: Number(held.changes) });
+      return { handedTo: owner };
+    });
+  }
+
   const earliestOwnerExcept = (userId: string): string => {
     const o = db.prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 AND id <> ? ORDER BY created_at, id LIMIT 1").get(userId) as Row | undefined;
     if (!o) throw new ApiError(409, 'no_owner', 'There is no other active owner to hand the mailbox to.');
@@ -255,8 +274,8 @@ export function createMail(ctx: MailCtx) {
   function listSenders(mailboxId: string) {
     const u = requireConnecting();
     const m = ownMailbox(u, mailboxId);
-    return (db.prepare('SELECT address, domain, rule, set_by, set_at, suppressed_count, last_suppressed_at FROM mail_senders WHERE mailbox_id = ? ORDER BY address').all(m.id) as Row[])
-      .map((r) => ({ address: r.address, domain: r.domain, rule: r.rule, setBy: r.set_by, setAt: r.set_at, turnedAway: r.suppressed_count, lastTurnedAwayAt: r.last_suppressed_at }));
+    return (db.prepare('SELECT s.address, s.domain, s.rule, s.set_by, s.set_at, s.suppressed_count, s.last_suppressed_at, (SELECT name FROM users WHERE id = s.set_by) AS set_by_name FROM mail_senders s WHERE s.mailbox_id = ? ORDER BY s.address').all(m.id) as Row[])
+      .map((r) => ({ address: r.address, domain: r.domain, rule: r.rule, setBy: r.set_by, setByName: r.set_by_name, setAt: r.set_at, turnedAway: r.suppressed_count, lastTurnedAwayAt: r.last_suppressed_at }));
   }
 
   // ---------------------------------------------------------------- capture (the monitor calls this; nothing routes to it)
@@ -344,13 +363,15 @@ export function createMail(ctx: MailCtx) {
   // ---------------------------------------------------------------- reading captures
   const captureRow = (c: Row) => ({
     id: c.id, kind: c.kind, flag: c.flag, state: c.state, heldAt: c.held_at, releaseAt: c.state === 'held' ? c.release_at : null,
-    releasedAt: c.released_at, releasedBy: c.released_by, rejectedAt: c.rejected_at, flagResolvedAt: c.flag_resolved_at,
+    releasedAt: c.released_at, releasedBy: c.released_by, releasedByName: c.released_by_name ?? null, rejectedAt: c.rejected_at, flagResolvedAt: c.flag_resolved_at,
+    mailbox: { id: c.mailbox_id, address: c.mailbox_address },
     document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
     fileName: c.file_name, fileType: c.file_type,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
-  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject
-    FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id LEFT JOIN mail_documents d ON d.id = c.document_id`;
+  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address,
+      (SELECT name FROM users WHERE id = c.released_by) AS released_by_name
+    FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id`;
 
   /**
    * What is waiting for the connector, grouped by sender so a whole sender can be confirmed or turned away in one action (MI-36). An owner reading
@@ -419,6 +440,23 @@ export function createMail(ctx: MailCtx) {
       if (c.state !== 'released') auditOwnerRead(u, m, 'document_file', { captureId: c.id });
       const d = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
       return { filename: d.filename as string, contentType: d.content_type as string, data: d.data as Buffer };
+    });
+  }
+
+  /** A person has dealt with what a flag was about (they fetched the file, followed the link): it leaves the "needs a person" list, and stays on record. */
+  function resolveFlag(captureId: string) {
+    const u = me();
+    const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
+    const m = c ? mailboxRow(c.mailbox_id) : undefined;
+    const may = u.role === 'owner' || u.role === 'bookkeeper' || (!!m && m.connector_id === u.id);
+    if (!may) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
+    if (c.flag === 'none') throw new ApiError(409, 'no_flag', 'That item has nothing to deal with.');
+    if (c.flag_resolved_at) throw new ApiError(409, 'already_done', 'That item was already marked done.');
+    return tx(() => {
+      db.prepare('UPDATE mail_captures SET flag_resolved_at = ?, flag_resolved_by = ? WHERE id = ?').run(now(), u.id, c.id);
+      log('mailboxes', c.mailbox_id, 'mail_flag_resolved', { captureId: c.id, flag: c.flag });
+      return { resolved: true };
     });
   }
 
@@ -524,9 +562,9 @@ export function createMail(ctx: MailCtx) {
   }
 
   const api = {
-    requestMailbox, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailboxes,
+    requestMailbox, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, releaseDue,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, releaseDue,
   };
   return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems };
 }

@@ -387,3 +387,41 @@ test('P1 the books check covers mail: healthy when the rules held, and it says s
   w.svc.releaseDue();
   assert.equal(mailChecks().find((c: any) => c.id === 'mail_hold')!.ok, true);
 });
+
+test('P1 a connector may hand their own mailbox to the owner; the owner cannot, and nobody hands over another person\'s', () => {
+  const w = world();
+  const id = w.approved(w.ann);
+  const held = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
+  w.advanceDays(5);
+  refused(() => w.as(w.vc, () => w.svc.handOverMailbox(id)), 404, 'not_found');
+  refused(() => w.as(w.bo, () => w.svc.handOverMailbox(id)), 403);
+  refused(() => w.as(w.OWNER, () => w.svc.handOverMailbox(id)), 409, 'already_owner');
+  assert.deepEqual(w.as(w.ann, () => w.svc.handOverMailbox(id)), { handedTo: w.OWNER });
+  const box = w.as(w.OWNER, () => w.svc.listMailboxes())[0];
+  assert.equal(box.connectorId, w.OWNER);
+  assert.equal(box.status, 'approved', 'capture goes on');
+  assert.equal(w.as(w.ann, () => w.svc.listMailboxes()).length, 0, 'it is no longer theirs');
+  const releaseAt = (w.db.prepare('SELECT release_at FROM mail_captures WHERE id = ?').get(held.id) as any).release_at;
+  assert.equal(new Date(releaseAt).getTime() - Date.parse(w.nowIso()), HOLD_DAYS * 24 * 3600 * 1000, 'the 7 days start again');
+  refused(() => w.as(w.ann, () => w.svc.handOverMailbox(id)), 404, 'not_found');
+});
+
+test('P1 a flag is marked done once, by people who may see documents, and stays on record', () => {
+  const w = world();
+  const id = w.approved(w.ann);
+  const link = w.capture(id, [{ flag: 'link_only', kind: 'unknown' }]).captures[0];
+  const plain = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
+  refused(() => w.as(w.bo, () => w.svc.resolveFlag(link.id)), 404, 'not_found'); // still held
+  w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [link.id, plain.id] }));
+  refused(() => w.as(w.vi, () => w.svc.resolveFlag(link.id)), 403);
+  refused(() => w.as(w.bo, () => w.svc.resolveFlag(plain.id)), 409, 'no_flag');
+  assert.deepEqual(w.as(w.bo, () => w.svc.resolveFlag(link.id)), { resolved: true });
+  refused(() => w.as(w.bo, () => w.svc.resolveFlag(link.id)), 409, 'already_done');
+  const row = w.db.prepare('SELECT flag_resolved_by, flag_resolved_at FROM mail_captures WHERE id = ?').get(link.id) as any;
+  assert.equal(row.flag_resolved_by, w.bo);
+  assert.ok(row.flag_resolved_at);
+  assert.equal(count(w.db, "SELECT COUNT(*) n FROM change_log WHERE action = 'mail_flag_resolved'"), 1);
+  const docs = w.as(w.bo, () => w.svc.listDocuments()) as any[];
+  assert.equal(docs.find((d) => d.id === link.id).releasedByName.length > 0, true, 'who released it is named');
+  assert.equal(docs.find((d) => d.id === link.id).mailbox.address, 'ap@example.com');
+});

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { FitCard } from './FitCard.tsx';
 import { Field } from './Field.tsx';
+import { Toggle } from './Toggle.tsx';
 import { Combobox } from './Combobox.tsx';
 import { ListBar, matches, useSearch } from './ListBar.tsx';
 import { Avatar } from './Avatar.tsx';
@@ -103,12 +104,13 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
       {adding && <NewUserModal onClose={() => setAdding(false)} onAdded={async (name) => { setAdding(false); toast(`Added ${name}.`); await load(); onChanged(); }} />}
       <FitCard>
         <div className="scrolltable"><table>
-          <thead><tr><th>Name</th><th>Role</th><th>Status</th></tr></thead>
+          <thead><tr><th>Name</th><th>Role</th><th>Mailbox connector</th><th>Status</th></tr></thead>
           <tbody>
             {users.filter((u) => matches(q, u.name, u.username, u.role, u.active ? 'active' : 'inactive')).map((u) => (
               <tr key={u.id} className={'click' + (view === u.id ? ' selected' : '')} aria-selected={view === u.id} onClick={() => openUser(u.id)}>
                 <td><span className="who-cell"><Avatar user={u} size={26} /><span className="who-text"><span>{u.name}</span><span className="muted who-user">{u.username}</span></span></span></td>
                 <td>{u.role}</td>
+                <td>{u.role === 'owner' || u.connector ? <span className="chip posted">{u.role === 'owner' ? 'Always may' : 'May connect'}</span> : <span className="muted">No</span>}</td>
                 <td>
                   {!u.active ? <span className="chip draft">inactive</span> : u.autoSignIn ? <span className="chip posted">signs in automatically</span> : u.hasPassword ? <span className="muted">active</span> : <span className="muted">active · no password yet</span>}
                 </td>
@@ -146,7 +148,7 @@ export type { SessionInfo };
 
 /** Adds a person. Problems the engine finds are shown beside the box they belong to, and the dialog stays open until it works or is cancelled. */
 function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => void }) {
-  const [form, setForm] = useState({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '' });
+  const [form, setForm] = useState({ username: '', firstName: '', lastName: '', role: 'bookkeeper', password: '', connector: false });
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [busy, setBusy] = useState(false);
@@ -172,6 +174,7 @@ function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (nam
         </div>
         <div style={{ marginTop: 10 }}><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? weak ?? undefined}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
+        {form.role !== 'owner' && <div style={{ marginTop: 10 }}><Toggle checked={form.connector} onChange={(v) => setForm({ ...form, connector: v })} label="May connect a mailbox" /></div>}
         <ModalActions>
           <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
           <span className="spacer" />
@@ -203,6 +206,14 @@ function UserView({ user: u, me, tab, whyNot, run, onProfile }: { user: PublicUs
           <div><div className="muted">Status</div><b>{!u.active ? 'Inactive' : u.autoSignIn ? 'Signs in automatically' : u.hasPassword ? 'Active' : 'Active, no password yet'}</b>{mine && <span className="muted"> (this is you)</span>}</div>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[u.role]}</p>
+        <div style={{ marginTop: 16 }}>
+          {u.role === 'owner' ? <p className="muted" style={{ margin: 0 }}>Owners may always connect a mailbox.</p> : (
+            <>
+              <Toggle checked={u.connector} label="May connect a mailbox" onChange={(v) => run(() => api('PUT', `/api/users/${u.id}`, { connector: v }), v ? `${u.name} may now connect a mailbox.` : `${u.name} may no longer connect a mailbox. Any mailbox they looked after went to the owner.`)} />
+              <p className="muted" style={{ margin: '4px 0 0' }}>Lets this person connect a Microsoft mailbox and review what it captures. It does not change what else they can see. Turning it off, or deactivating them, hands any mailbox they look after to the owner first, and capture keeps running.</p>
+            </>
+          )}
+        </div>
       </div>
       <div hidden={tab !== 'password'}><UserPassword key={u.id} user={u} mine={mine} run={run} /></div>
     </>

@@ -502,3 +502,49 @@ td.inline-ledger table { font-size: 13px; }
 .companyitem:disabled { opacity: .55; cursor: not-allowed; }
 .companyask { display: flex; gap: 8px; padding: 4px 10px 8px; }
 .companyask .pwbox { flex: 1; }
+
+/* ---- Mail intake screens: the approved design has square corners and icon-only secondary buttons that show a border only on hover. Scoped here so the rest of the app is unchanged. */
+.mail, .modal.sharp { --radius: 0px; }
+.mail .card, .mail .btn, .mail .chip, .mail .banner, .mail input, .mail select, .modal.sharp, .modal.sharp .modal-foot, .modal.sharp .banner, .modal.sharp input, .modal.sharp .btn, .modal.sharp .accessopt { border-radius: 0; }
+.mail .chip { white-space: nowrap; background: var(--line); color: var(--ink); }
+.mail .chip.ok { background: var(--ok-bg); color: var(--ok); } .mail .chip.warn { background: var(--warn-bg); color: var(--warn); }
+.mail .chip.bad { background: var(--bad-bg); color: var(--bad); } .mail .chip.info { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.mail h1 { font-size: 20px; margin: 0; }
+.mailhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 14px 0 4px; }
+.mailsub { margin: 2px 0 12px; max-width: 900px; }
+.mailpagetabs, .mailtabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.mailtabs { margin-bottom: 12px; }
+.mailtabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 4px 0 6px; margin: 0 0 -1px; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; display: inline-flex; gap: 8px; align-items: center; }
+.mailtabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+.mailpagetabs { display: flex; } .mailpagetabs button { display: inline-flex; gap: 8px; align-items: center; margin-bottom: -1px; }
+.mailbox { display: flex; flex-direction: column; gap: 10px; }
+.mailaddr { font-size: 15px; }
+.mailmeta { display: flex; gap: 18px; flex-wrap: wrap; }
+.mailempty, .mailnote, .mailform { margin-top: 0; }
+.mailpane { display: flex; flex-direction: column; gap: 12px; min-height: 320px; }
+.mailscroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
+.mailscroll.flat { display: block; padding: 0; }
+.mailfill { display: flex; flex-direction: column; min-height: 0; margin-bottom: 0; padding: 0; overflow: hidden; }
+.mailgroup { margin-bottom: 0; padding: 0; flex: none; }
+.mailgrouphead { padding: 12px 16px; }
+.mailtable { width: 100%; border-collapse: separate; border-spacing: 0; }
+.mailtable th { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.mailtable td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.mailtable tbody tr:last-child td { border-bottom: 0; }
+.stickyhead th { position: sticky; top: 0; z-index: 1; }
+.mailbar { position: sticky; bottom: 0; margin-bottom: 0; flex: none; }
+.mailform input { height: 36px; box-sizing: border-box; }
+.addbtn { display: inline-flex; align-items: center; gap: 6px; }
+.accesschoice { display: flex; flex-direction: column; gap: 8px; }
+.accessopt { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); padding: 10px 12px; cursor: pointer; }
+.accessopt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.accessopt > span { display: flex; flex-direction: column; }
+/* icon-only buttons: bare until hovered, with a small label that appears above them */
+.ib { position: relative; width: 36px; height: 36px; padding: 0 !important; display: inline-flex; align-items: center; justify-content: center; }
+.ib:not(.primary) { border-color: transparent !important; background: transparent !important; }
+.ib:not(.primary):hover:not(:disabled), .ib.pressed:not(.primary) { border-color: var(--line) !important; background: var(--bg) !important; }
+.ib.danger:not(.primary) { color: var(--bad); } .ib.danger:not(.primary):hover:not(:disabled) { border-color: color-mix(in srgb, var(--bad) 40%, transparent) !important; background: var(--bad-bg) !important; }
+.ib::after { content: attr(data-tip); display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); font-size: 12px; font-weight: 500; padding: 4px 8px; white-space: nowrap; z-index: 30; pointer-events: none; }
+.ib:hover::after, .ib:focus-visible::after { display: block; }
+.mailtable .ib::after { left: auto; right: 0; transform: none; }
+.mail .listbar { margin-bottom: 8px; }

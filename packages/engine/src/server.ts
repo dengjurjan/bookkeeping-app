@@ -473,6 +473,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/approve`))) return service.approveMailbox(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/access`))) return service.changeMailboxAccess(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/disconnect`))) return service.disconnectMailbox(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/hand-over`))) return service.handOverMailbox(m[1]);
     if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/senders`))) return service.listSenders(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/senders`))) return service.setSenderRule(m[1], body);
     if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/held`))) return service.listHeld(m[1]);
@@ -484,6 +485,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/confirm`))) return service.confirmCaptures(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/reject`))) return service.rejectCaptures(m[1], body);
     if (method === 'GET' && path === '/api/mail/documents') return service.listDocuments();
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/resolve`))) return service.resolveFlag(m[1]);
     if (method === 'GET' && (m = at(`/api/mail/captures/${ID}/file`))) { const f = service.getCaptureFile(m[1]); return { binary: f.data, filename: f.filename, contentType: f.contentType, download: true } satisfies Binary; }
     // ---- M7: attachments, recurring templates, data in and out
     if (method === 'POST' && path === '/api/attachments') return service.addAttachment(body);
