@@ -1,7 +1,7 @@
 import { confirmWithOthers } from './Live.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { api, ApiFailure, type CompanyFile } from './api.ts';
+import { api, ApiFailure, type CompanyFile, rememberSignIn, prepareSwitchTo } from './api.ts';
 import { PasswordInput } from './PasswordInput.tsx';
 import { toast } from './Toast.tsx';
 
@@ -26,7 +26,7 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
   useEffect(() => {
     if (!open) return;
     setFiles(null); setAsking(null); setPw(''); setError(null);
-    if (canSwitch) api<CompanyFile[]>('GET', '/api/company/files').then(setFiles).catch((e) => setError(e instanceof ApiFailure ? e.message : 'Unexpected error'));
+    if (canSwitch) api<CompanyFile[]>('GET', '/api/company/files').then((list) => { const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); }).catch((e) => setError(e instanceof ApiFailure ? e.message : 'Unexpected error'));
     const away = (e: MouseEvent) => { const t = e.target as Node; if (!pop.current?.contains(t) && !btn.current?.contains(t)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away); document.addEventListener('keydown', esc); window.addEventListener('resize', place);
@@ -37,8 +37,8 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
   const choose = async (f: CompanyFile, password?: string) => {
     setError(null); setBusy(true);
     try {
-      if (!password && !(await confirmWithOthers(`Switching to ${f.name ?? f.file} signs everyone out of this company.`, { label: 'Switch' }))) { setBusy(false); return; }
-      await api('POST', '/api/company/open', { file: f.file, password }); setOpen(false); onOpened();
+      if (!password && !(await confirmWithOthers(`Switching to ${f.name ?? f.file} signs everyone out of this company. It stays open in the background.`, { label: 'Switch' }))) { setBusy(false); return; }
+      await api('POST', '/api/company/open', { file: f.file, password }); prepareSwitchTo(f.file); setOpen(false); onOpened();
     }
     catch (e) {
       if (e instanceof ApiFailure && e.code === 'password_required') { setAsking(f.file); setPw(''); }
@@ -63,7 +63,7 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
               <button role="menuitem" className="newmenu-item companyitem" aria-current={f.current ? 'true' : undefined} disabled={busy || f.missing} onClick={() => (f.current ? setOpen(false) : void choose(f))}
                 title={f.missing ? 'Its folder cannot be reached right now. Connect the drive.' : f.folder}>
                 <span className="cname">{f.name ?? f.file}{f.encrypted && <span aria-label="encrypted" title="Encrypted with a password"> 🔒</span>}</span>
-                <span className="muted cmeta">{f.current ? 'open now' : f.missing ? 'not reachable right now' : f.name === null ? 'locked: needs its password' : f.folder}</span>
+                <span className="muted cmeta">{f.current ? 'open now' : f.open ? 'open in the background · watching its mailboxes' : f.missing ? 'not reachable right now' : f.name === null ? 'locked: needs its password' : f.folder}</span>
               </button>
               {asking === f.file && (
                 <form className="companyask" onSubmit={(e) => { e.preventDefault(); void choose(f, pw); }}>

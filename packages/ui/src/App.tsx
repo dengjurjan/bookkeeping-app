@@ -14,7 +14,7 @@ import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
 import { formatAmount, formatCompact } from '@shared';
 import {
-  api, ApiFailure, getToken, setToken, SHOW_DEV_PANEL,
+  api, ApiFailure, getToken, setToken, takePendingSignIn, SHOW_DEV_PANEL,
   type Account, type AuditRow, type BalanceSheet, type BookCheck, type CompanyInfo, type DevLog, type Entry, type GeneralLedger, type IncomeStatement, type Issue,
   type PeriodsResult, type PublicUser, type Preview, type ReversalCheck, type SessionInfo, type Settings, type TrialBalance, type YearClose,
 } from './api.ts';
@@ -133,7 +133,7 @@ export function App() {
       <LiveProvider meId={boot.session.user!.id}><Main key={epoch} session={boot.session} spoke={spoke}
         onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
         onSignedOut={() => { setToken(null); void start(); }}
-        onReboot={() => { forceLogin.current = false; setToken(null); void start(); }} /></LiveProvider>
+        onReboot={() => { forceLogin.current = false; setToken(takePendingSignIn()); void start(); }} /></LiveProvider>
       {reauth && (
         <div role="dialog" aria-modal="true" aria-label="Sign in again" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(255,255,255,0.97)', overflow: 'auto' }}>
           <Login companyName={boot.session.companyName} onDone={() => { setReauth(false); toast('You were signed out while the server was away. Anything that was not saved was not kept.', 'warn'); }} onContinueAuto={() => {}} />

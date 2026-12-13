@@ -1,9 +1,10 @@
 import { confirmWithOthers } from './Live.tsx';
+import { fd } from './dates.tsx';
 import { AddBtn } from './AddBtn.tsx';
 import { AutoBackups } from './AutoBackups.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue } from './api.ts';
+import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue, rememberSignIn, forgetSignIn, prepareSwitchTo } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
 import { Field } from './Field.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -12,7 +13,7 @@ import { companyFolderName, passwordIssue } from '@shared';
 import { PasswordInput } from './PasswordInput.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
-const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+const when = (iso: string) => `${fd(iso.slice(0, 10))} ${iso.slice(11, 16)}`; // the company's date format, then the time
 const KIND: Record<BackupFile['kind'], string> = { automatic: 'Automatic', safety: 'Safety copy', manual: 'Manual', imported: 'Imported', company_deleted: 'Before delete' };
 const KIND_HINT: Record<BackupFile['kind'], string> = { automatic: 'Made by the program and removed by itself when it is no longer needed', safety: 'Made before something that cannot be undone; kept until it is proved unnecessary', manual: 'Made by you: never removed by the program', imported: 'Added from a file: never removed by the program', company_deleted: 'Kept when a company was deleted: never removed by the program' };
 const REASON: Record<NonNullable<BackupFile['reason']>, string> = { period_close: 'a period close', year_close: 'a fiscal-year close', restore: 'a restore' };
@@ -158,15 +159,19 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
-    try { setFiles(await api<CompanyFile[]>('GET', '/api/company/files')); } catch (e) { fail(e, setError); }
+    try { const list = await api<CompanyFile[]>('GET', '/api/company/files'); const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); } catch (e) { fail(e, setError); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
+  const closeFile = async (f: CompanyFile) => {
+    setError(null);
+    try { await api('POST', '/api/company/close', { file: f.file }); forgetSignIn(f.file); await load(); } catch (e) { fail(e, setError); }
+  };
   const open = async (f: CompanyFile, password?: string) => {
     setError(null);
     try {
-      if (!password && !(await confirmWithOthers(`Opening ${f.name ?? f.file} signs everyone out of the company that is open now.`, { label: 'Open' }))) return;
-      await api('POST', '/api/company/open', { file: f.file, password }); setPw(''); onOpened();
+      if (!password && !(await confirmWithOthers(f.open ? `Switching to ${f.name ?? f.file} changes the company everyone connected to this computer sees.` : `Opening ${f.name ?? f.file} changes the company everyone connected to this computer sees. The company that is open now stays open in the background.`, { label: 'Open' }))) return;
+      await api('POST', '/api/company/open', { file: f.file, password }); setPw(''); prepareSwitchTo(f.file); onOpened();
     }
     catch (e) {
       if (e instanceof ApiFailure && e.code === 'password_required') { setUnlocking(f.file); }
@@ -187,13 +192,17 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
                   <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
                   <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
                   <td className="num">
-                    {f.current ? <span className="chip posted">open</span> : unlocking === f.file ? (
+                    {f.current ? <span className="chip posted" title="The company you are working in">active</span> : unlocking === f.file ? (
                       <span className="row" style={{ justifyContent: 'flex-end' }}>
                         <PasswordInput autoFocus placeholder="Password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void open(f, pw); }} />
                         <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
                       </span>
-                    ) : <button className="btn" disabled={f.missing} onClick={() => open(f)}>Open</button>}
-                    {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
+                    ) : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                      {f.open && <span className="chip draft" title="Open and watching its mailboxes. Switch to it to work in it.">open in background</span>}{' '}
+                      <button className="btn" disabled={f.missing} onClick={() => open(f)}>{f.open ? 'Switch to' : 'Open'}</button>
+                      {f.open && <button type="button" data-icon="x" className="btn" title="Close this company: it stops watching its mailboxes and its file password is asked again" aria-label={`Close ${f.name ?? f.file}`} onClick={() => void closeFile(f)}>Close</button>}
+                    </span>}
+                    {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current || f.open} title={f.current ? 'Open another company first, then delete this one' : f.open ? 'Close this company first, then delete it' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
                   </td>
                 </tr>
               ))}

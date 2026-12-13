@@ -1,12 +1,13 @@
 // The owner's side of automatic backups (stage 8): what is kept, a second place, and what is wrong, if anything. The rules themselves live in the
 // engine (backup-plan.ts and auto-backup.ts); this only asks and shows.
+import { fd } from './dates.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, type AutoBackupStatus, type Tiers } from './api.ts';
 import { confirmBox } from './Confirm.tsx';
 import { toast } from './Toast.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : n < 1024 ** 3 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`);
-const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+const when = (iso: string) => `${fd(iso.slice(0, 10))} ${iso.slice(11, 16)}`; // the company's date format, then the time
 const LABELS: [keyof Tiers, string, string][] = [['daily', 'Daily', 'days'], ['weekly', 'Weekly', 'weeks'], ['quarterly', 'Quarterly', 'quarters'], ['annual', 'Yearly', 'years']];
 
 export function AutoBackups({ reloadKey, onChanged }: { reloadKey: unknown; onChanged: () => void }) {

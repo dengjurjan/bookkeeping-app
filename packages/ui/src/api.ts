@@ -22,6 +22,20 @@ const TOKEN_KEY = 'books.session';
 export const getToken = (): string | null => { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } };
 export const setToken = (t: string | null) => { try { if (t) sessionStorage.setItem(TOKEN_KEY, t); else sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } };
 
+// Several companies stay open at once, and each keeps its own sign-in. So that switching to one that is already open does not ask
+// for the password again, the sign-in of the company you are leaving is remembered (for this browser tab only, like the sign-in itself).
+// The engine still decides: an idle or ended sign-in is refused and the sign-in screen comes up as usual.
+const SAVED_KEY = 'books.company-sign-ins';
+const readSaved = (): Record<string, string> => { try { const v = JSON.parse(sessionStorage.getItem(SAVED_KEY) ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+const writeSaved = (m: Record<string, string>) => { try { sessionStorage.setItem(SAVED_KEY, JSON.stringify(m)); } catch { /* ignore */ } };
+/** Remembers the current sign-in as belonging to the company `file` that is active right now. */
+export const rememberSignIn = (file: string) => { const t = getToken(); if (!t) return; writeSaved({ ...readSaved(), [file]: t }); };
+export const forgetSignIn = (file: string) => { const m = readSaved(); delete m[file]; writeSaved(m); };
+let pendingSignIn: string | null = null;
+/** Called once switching to `file` has worked: the next restart of the app uses that company's remembered sign-in, if there is one. */
+export const prepareSwitchTo = (file: string) => { pendingSignIn = readSaved()[file] ?? null; };
+export const takePendingSignIn = (): string | null => { const t = pendingSignIn; pendingSignIn = null; return t; };
+
 /** Tells the app that sign-in or the open company changed under it, so it can show the right screen. */
 const notify = (kind: 'auth' | 'company') => window.dispatchEvent(new Event(`books:${kind}`));
 
@@ -78,7 +92,7 @@ export async function downloadFilePost(path: string, body: unknown, fallbackName
 export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean; /** may connect a mailbox (an owner always may) */ connector: boolean };
 export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
 export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
-export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; name: string | null; folder: string; missing: boolean };
+export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; /** open in the background, watching */ open: boolean; name: string | null; folder: string; missing: boolean };
 export type BackupKind = 'automatic' | 'safety' | 'manual' | 'imported' | 'company_deleted';
 export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; kind: BackupKind; reason?: 'period_close' | 'year_close' | 'restore'; healthOk?: boolean | null };
 export type Tiers = { daily: number; weekly: number; quarterly: number; annual: number };

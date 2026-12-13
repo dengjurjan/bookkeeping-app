@@ -198,6 +198,9 @@ test('in hub mode a company that is not fit cannot be opened, and the one alread
   const solo = ws.create({ name: 'Solo Co' }).file as string; // owner has no password
   const fit = ws.create({ name: 'Fit Co' }).file as string;
   ws.service!.as('user-owner', () => ws.service!.setPassword('user-owner', { newPassword: PW }));
+  assert.equal(code(() => ws.setHubMode(true)), 'hub_needs_passwords', 'a company left open in the background that is not fit also stops the network listener');
+  assert.equal(ws.hubMode, false, 'and nothing changed');
+  ws.closeBackground({ file: solo });
   ws.setHubMode(true);
   assert.equal(code(() => ws.open({ file: solo })), 'hub_needs_passwords');
   assert.equal(ws.info().open && ws.info().file, fit, 'the open company is undisturbed');

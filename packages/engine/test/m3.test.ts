@@ -430,7 +430,8 @@ test('encryption: enable, reopen with the password, change it, remove it', (t) =
   assert.equal(ws.setPassword({ newPassword: PW }).encrypted, true);
   assert.equal(ws.info().open && ws.info().encrypted, true);
   const plainBackupBefore = ws.listBackups().length;
-  ws.create({ name: 'Other Co' }); // switch away (closes Secret Co)
+  ws.create({ name: 'Other Co' }); // switch away: Secret Co stays open in the background (MI-45)
+  ws.closeBackground({ file: 'secret-co.books' }); // and is closed by the person
   assert.equal(isEncryptedFile(join(dir, 'secret-co.books')), true);
   assert.equal(code(() => ws.open({ file: 'secret-co.books' })), 'password_required');
   assert.equal(code(() => ws.open({ file: 'secret-co.books', password: 'wrong wrong wrong' })), 'wrong_password');

@@ -74,6 +74,7 @@ test('a company on a drive that is not there is listed as unreachable, cannot be
   const ws = make();
   const r = ws.create({ name: 'Drive Co', folder: away }) as { file: string; folder: string };
   ws.create({ name: 'Other' }); // another company is open now
+  ws.closeBackground({ file: r.file }); // the drive company was left open in the background; close it, then the drive goes away
   removeDir(away);
   const f = ws.listFiles().find((x) => x.file === r.file)!;
   assert.equal(f.missing, true);
@@ -89,6 +90,7 @@ test('deleting a company kept elsewhere removes its file and its pointer, and ke
   const ws = make();
   const r = ws.create({ name: 'Delete Away', folder: away }) as { file: string; folder: string };
   ws.create({ name: 'Open One' });
+  ws.closeBackground({ file: r.file });
   const out = ws.remove({ file: r.file, confirm: 'Delete Away' });
   assert.ok(!existsSync(join(away, r.file)) && !existsSync(r.folder), 'the file and its now empty folder are gone');
   assert.ok(existsSync(away), 'the folder it was made in is left alone');

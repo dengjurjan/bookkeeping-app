@@ -40,6 +40,13 @@ export const BIG_BODY = 15_000_000;
 export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
 const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof|device.?code|user.?code/i;
 /** Answers that are secret as a whole, whatever their fields are called: the join code. */
+/** One round of the mail monitor over every open company, one after the other. A company that fails is reported and never stops the others (MI-45). */
+export async function tickEveryCompany(all: { file: string; service: { mailTick: () => Promise<unknown> } }[], onError: (file: string, message: string) => void) {
+  for (const { file, service } of all) {
+    try { await service.mailTick(); } catch (e: unknown) { onError(file, e instanceof Error ? e.message : 'unknown error'); }
+  }
+}
+
 /** How often the mail monitor looks (MI-13). */
 const MAIL_CHECK_MS = 15 * 60 * 1000;
 const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
@@ -718,7 +725,7 @@ export function createApp(workspace: Workspace, opts: {
     const isInfo = method === 'GET' && path === '/api/company';
     const isFiles = method === 'GET' && path === '/api/company/files';
     const isFolder = method === 'GET' && path === '/api/company/default-folder';
-    const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open');
+    const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open' || path === '/api/company/close');
     if (!isInfo && !isFiles && !isFolder && !isChange) return undefined;
     const service = workspace.service;
     let who: SessionUser | null = null;
@@ -739,6 +746,7 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (isFiles) return workspace.listFiles();
     if (isFolder) return { folder: workspace.dataDir };
+    if (path === '/api/company/close') return workspace.closeBackground(body);
     return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
   }
 
@@ -901,12 +909,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub, hubControl }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
-  // The mail monitor (MI-13): every 15 minutes, on the company that is open. One run at a time; a run that is still going when the next is due is simply not repeated.
+  // The mail monitor (MI-13, MI-45): every 15 minutes, on every company that is open, the active one first and the ones watching in the background after it.
+  // One run at a time; a run that is still going when the next is due is simply not repeated.
   let mailBusy = false;
   const mailTimer = setInterval(() => {
-    const open = workspace.service; if (!open || mailBusy) return;
+    const all = workspace.openServices(); if (all.length === 0 || mailBusy) return;
     mailBusy = true;
-    open.mailTick().catch((e: unknown) => console.error(`The mail check failed: ${e instanceof Error ? e.message : 'unknown error'}`)).finally(() => { mailBusy = false; });
+    tickEveryCompany(all, (file, message) => console.error(`The mail check failed for ${file}: ${message}`)).finally(() => { mailBusy = false; });
   }, MAIL_CHECK_MS);
   mailTimer.unref();
   // The second listener: off unless the owner turned it on (<company folder>/private/hub.json remembers it; see network.ts).

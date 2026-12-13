@@ -41,6 +41,9 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const secrets = opts.secrets ?? createSecretStore(join(dataDir, 'private'));
   const backupDir = join(dataDir, 'backups');
   mkdirSync(backupDir, { recursive: true });
+  /** Every company that is open (MI-45): the active one and the ones watching in the background. Each holds its file, its lock and, when encrypted, its key. */
+  const opened = new Map<string, Current>();
+  /** The active company: what the window and the connected computers see. Always one of `opened`, or null. */
   let cur: Current | null = null;
   /** True while this computer serves other computers: every company opened must be fit for it (see service.prepareForHub). */
   let hub = false;
@@ -143,25 +146,25 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       const folder = home.includes(file) ? dataDir : placed[file];
       const path = join(folder, file);
       // A company kept on a drive that is not connected right now is still listed, so it is not mistaken for lost.
-      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, name: null as string | null };
+      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, open: false, name: null as string | null };
       const st = statSync(path);
       const encrypted = isEncryptedFile(path);
       const isCurrent = cur?.file === file;
+      const isOpen = opened.has(file);
       return {
-        file, folder, missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent,
-        name: isCurrent ? cur!.service.getSettings().name : encrypted ? null : peekCompanyName(path),
+        file, folder, missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent, open: isOpen,
+        name: isOpen ? opened.get(file)!.service.getSettings().name : encrypted ? null : peekCompanyName(path),
       };
     });
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, lock: HeldLock, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, isEncrypted: () => !!cur && cur.service === service && !!cur.key, ...(init as object) });
+    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, isEncrypted: () => !!opened.get(file) && opened.get(file)!.service === service && !!opened.get(file)!.key, ...(init as object) });
     if (hub) service.prepareForHub();
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
-    const previous = cur;
+    // The company that was active stays open and keeps watching (MI-45); it is only closed by the person, or if its lock is lost.
     cur = { file, path: filePath(file), folder: folderOf(file), db, service, key, lock };
-    try { previous?.db.close(); } catch { /* ignore */ }
-    previous?.lock.release();
+    opened.set(file, cur);
     return info();
   }
 
@@ -182,7 +185,19 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
 
   function open(input: unknown) {
     const { file, password } = validate(openCompanyInput, input);
-    if (cur?.file === file) return info();
+    const already = opened.get(file);
+    if (already) {
+      // A company that is already open becomes the active one. An encrypted file asks for its password again, so a company left open in the
+      // background is not a way round the file password for whoever sits down at the screen.
+      if (already.key) {
+        if (!password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
+        refuseWhileLocked(file, 'file');
+        if (!sameSecret(password, already.key)) { recordWrongPassword(file); throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.'); }
+        tries.delete(file);
+      }
+      cur = already;
+      return info();
+    }
     const path = filePath(file);
     if (!existsSync(path)) throw new ApiError(404, 'not_found', folderOf(file) === dataDir ? 'That company file does not exist' : `That company file is not at ${folderOf(file)} right now. If it is on a drive, connect the drive and try again.`);
     const encrypted = isEncryptedFile(path);
@@ -349,7 +364,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
    */
   function remove(input: unknown) {
     const r = validate(deleteCompanyInput, input);
-    if (cur?.file === r.file) throw new ApiError(409, 'company_open', 'This company is open. Open another company first, then delete this one.');
+    if (opened.has(r.file)) throw new ApiError(409, 'company_open', cur?.file === r.file ? 'This company is open. Open another company first, then close this one and delete it.' : 'This company is open in the background. Close it first, then delete it.');
     const path = filePath(r.file);
     if (!existsSync(path)) {
       // A company on a drive that is gone can be taken off the list (typing its file name); there is no file to delete.
@@ -407,14 +422,29 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   /** Takes the lock on a company file. If it is later found taken over (see lock.ts), this company is closed at once rather than written to. */
   function takeLock(path: string): HeldLock {
     const mine: { lock?: HeldLock } = {};
-    mine.lock = acquireLock(path, { ...opts.lock, onLost: () => { opts.lock?.onLost?.(); if (cur && cur.lock === mine.lock) close(); } });
+    mine.lock = acquireLock(path, { ...opts.lock, onLost: () => { opts.lock?.onLost?.(); for (const c of opened.values()) if (c.lock === mine.lock) closeFile(c.file); } });
     return mine.lock;
   }
 
-  function close() {
-    try { cur?.db.close(); } catch { /* ignore */ }
-    cur?.lock.release();
-    cur = null;
+  /** Closes one open company: its database, its lock and its key. If it was the active one, no company is active until one is chosen. */
+  function closeFile(file: string) {
+    const c = opened.get(file); if (!c) return;
+    try { c.db.close(); } catch { /* ignore */ }
+    c.lock.release();
+    opened.delete(file);
+    if (cur === c) cur = null;
+  }
+
+  /** Closes the active company (kept for callers that mean "the one that is open"). */
+  function close() { if (cur) closeFile(cur.file); }
+
+  /** Closes a company that is only watching. The active company is never closed this way: switch to another first. */
+  function closeBackground(input: unknown) {
+    const file = validate(companyFileName, (input as { file?: unknown } | null)?.file);
+    if (!opened.has(file)) throw new ApiError(404, 'not_open', 'That company is not open.');
+    if (cur?.file === file) throw new ApiError(409, 'company_active', 'This is the company you are working in. Open another company first, then close this one.');
+    closeFile(file);
+    return { file };
   }
 
   return {
@@ -423,9 +453,11 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     approveFolder(path: string) { approvedFolders.add(path); },
     approveBackupFolder(path: string) { approvedBackupFolders.add(path); },
     /** Turns hub mode on or off. Turning it on refuses (and changes nothing) when the open company is not fit for it. */
-    setHubMode(on: boolean) { if (on && cur) cur.service.prepareForHub(); hub = on; },
+    setHubMode(on: boolean) { if (on) for (const c of opened.values()) c.service.prepareForHub(); hub = on; },
+    /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
+    openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close,
+    dataDir, secrets, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

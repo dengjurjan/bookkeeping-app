@@ -44,13 +44,16 @@ test('a second engine cannot open a file that is open: it is told who has it, an
   removeDir(dir);
 });
 
-test('switching to another company releases the first one', () => {
+test('switching to another company keeps the first one locked while it watches; closing it releases it', () => {
   const dir = temp();
   const ws = createWorkspace({ dataDir: dir });
   const a = ws.create({ name: 'First Co' }).file as string;
   const b = ws.create({ name: 'Second Co' }).file as string;
-  assert.ok(!existsSync(lockPathOf(join(dir, a))), 'the first is free again');
+  assert.ok(existsSync(lockPathOf(join(dir, a))), 'the first is still held: it is open in the background');
   assert.ok(existsSync(lockPathOf(join(dir, b))));
+  assert.equal(code(() => createWorkspace({ dataDir: dir }).open({ file: a })), 'file_in_use', 'no other engine can take it meanwhile');
+  ws.closeBackground({ file: a });
+  assert.ok(!existsSync(lockPathOf(join(dir, a))), 'closing it frees it');
   const other = createWorkspace({ dataDir: dir });
   other.open({ file: a });
   assert.equal(code(() => ws.open({ file: a })), 'file_in_use', 'and the other engine now has it');

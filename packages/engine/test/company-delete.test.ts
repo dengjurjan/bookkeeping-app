@@ -15,7 +15,8 @@ const world = () => {
   const dir = mkdtempSync(join(tmpdir(), 'books-del-'));
   const ws = createWorkspace({ dataDir: dir });
   const a = ws.create({ name: 'Keep Me Co' });
-  const b = ws.create({ name: 'Delete Me Co' }); // b is open now
+  const b = ws.create({ name: 'Delete Me Co' }); // b is active now
+  ws.closeBackground({ file: a.file as string }); // a was left open in the background; close it so it can be deleted
   return { dir, ws, a: a.file as string, b: b.file as string, done: () => { ws.close(); removeDir(dir); } };
 };
 
@@ -44,6 +45,7 @@ test('deleting keeps a safety copy by default, which restores into a working com
   assert.equal(ws.info().open && ws.info().name, 'Keep Me Co', 'the books inside are the ones that were deleted');
   // now delete a company with no safety copy
   const second = ws.listFiles().find((f) => f.name === 'Delete Me Co')!;
+  ws.closeBackground({ file: second.file }); // it was left open in the background
   const gone = ws.remove({ file: second.file, confirm: 'Delete Me Co', keepBackup: false });
   assert.equal(gone.backup, null);
   assert.ok(!existsSync(join(dir, second.file)));
