@@ -20,7 +20,7 @@ import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
-import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
+import { GraphError, type GraphClient, type GraphFolder, type GraphMessage } from './mail-graph.ts';
 import { askAboutBill, buildLines, checkModelFacts, fileKind, nameForKind, readFileTextAsync, type AfterDraft, type ModelBill } from './bill-scan.ts';
 import { bodyToText, looksLikeReceipt } from './mail-schema.ts';
 import { FRAME_POLICY, sanitizeEmailHtml } from './mail-reader.ts';
@@ -803,7 +803,7 @@ export function createMail(ctx: MailCtx) {
     if (!token) throw new ApiError(409, 'sign_in_needed', 'This mailbox needs to be signed in again.');
     try { return await fn(token, m); } catch (e) { return graphProblem(e); }
   }
-  const browseFolders = (mailboxId: string) => browse(mailboxId, 'browse_folders', {}, async (token, m) => ({ mailboxId: m.id as string, access: m.signed_in_access as string, folders: await graph.allFolders(token) }));
+  const browseFolders = (mailboxId: string) => browse(mailboxId, 'browse_folders', {}, async (token, m) => ({ mailboxId: m.id as string, access: m.signed_in_access as string, canOrganize: m.access === 'full' && m.signed_in_access === 'full', folders: await graph.allFolders(token) }));
   async function browseMessages(mailboxId: string, input: unknown) {
     const o = (input ?? {}) as { folderId?: unknown; skip?: unknown };
     requireConnecting();
@@ -833,6 +833,164 @@ export function createMail(ctx: MailCtx) {
       const data = await graph.attachmentBytes(token, mid, aid, MAX_ATTACHMENT_DOWNLOAD);
       if (!data) throw new ApiError(413, 'too_large', 'That file is larger than 25 MB.');
       return { filename: cleanFileName(meta.name), data };
+    });
+  }
+
+  // ---------------------------------------------------------------- the mail client: organizing a mailbox (Phase 4b, full access only)
+  // Move emails (also to Deleted Items: Books never deletes for good), make folders, rename folders, undo. Every act is written to mail_actions first (pending),
+  // then settled, so it can be undone and is on record. Only the mailbox's connector or an owner, only a mailbox approved with full access and signed in with it.
+  const organizing = new Set<string>();
+  const BOOKS_FOLDER_NAMES = new Set(['invoices', 'receipts', 'statements', 'needs attention']);
+  const folderName = (v: unknown, path = 'name'): string => {
+    const t = typeof v === 'string' ? v.trim() : '';
+    if (t.length < 1 || t.length > 255 || /[\u0000-\u001f\u007f]/.test(t) || /^\.+$/.test(t)) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path, message: 'A folder name is 1 to 255 characters, on one line' }]);
+    return t;
+  };
+  const ACTION_COLUMNS = 'id, kind, state, message_id, subject, from_folder_id, from_folder_name, to_folder_id, to_folder_name, folder_id, parent_id, old_name, new_name, last_error, at, undone_at, actor_id';
+  async function organize<T>(mailboxId: string, what: string, detail: Record<string, unknown>, fn: (token: string, m: Row, actor: string, folders: GraphFolder[]) => Promise<T>): Promise<T> {
+    const u = requireConnecting(); const actor = u.id;
+    const m = ownMailbox(u, mailboxId);
+    if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'This mailbox is not approved, so it cannot be changed.');
+    if (m.access !== 'full' || m.signed_in_access !== 'full') throw new ApiError(409, 'read_only', 'This mailbox was connected read only, so Books will not change it. Sign in again with full access to organize it.');
+    if (organizing.has(m.id as string)) throw new ApiError(409, 'busy', 'Another change to this mailbox is still running. Try again in a moment.');
+    organizing.add(m.id as string);
+    try {
+      tx(() => auditOwnerRead(u, m, what, detail));
+      const token = await accessToken(m.id as string);
+      if (!token) throw new ApiError(409, 'sign_in_needed', 'This mailbox needs to be signed in again.');
+      try { return await fn(token, m, actor, await graph.allFolders(token)); } catch (e) { return graphProblem(e); }
+    } finally { organizing.delete(m.id as string); }
+  }
+  const settle = (id: string, state: 'done' | 'failed', extra: { folderId?: string; error?: string } = {}) => db.prepare('UPDATE mail_actions SET state = ?, folder_id = COALESCE(?, folder_id), last_error = ? WHERE id = ?').run(state, extra.folderId ?? null, extra.error ?? null, id);
+  const errCode = (e: unknown) => (e instanceof GraphError ? e.kind : 'failed').replace(/[^a-z0-9_]/g, '_').slice(0, 60) || 'failed';
+  const placeName = (folders: GraphFolder[], id: string) => cleanText(folders.find((f) => f.id === id)?.name ?? '').slice(0, 255) || 'Folder';
+  const isBooksFolder = (folders: GraphFolder[], f: GraphFolder) => f.wellKnown !== null || (BOOKS_FOLDER_NAMES.has(f.name.toLowerCase()) && folders.find((p) => p.id === f.parentId)?.wellKnown === 'inbox');
+
+  async function moveMessages(mailboxId: string, input: unknown) {
+    const o = (input ?? {}) as { messageIds?: unknown; toFolderId?: unknown };
+    requireConnecting();
+    if (!Array.isArray(o.messageIds) || o.messageIds.length < 1 || o.messageIds.length > 50) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'messageIds', message: 'Choose 1 to 50 emails' }]);
+    const ids = [...new Set(o.messageIds.map((v, i) => browseId(v, `messageIds.${i}`)))];
+    const to = browseId(o.toFolderId, 'toFolderId');
+    return organize(mailboxId, 'move_messages', { count: ids.length, to }, async (token, m, actor, folders) => {
+      const dest = folders.find((f) => f.id === to);
+      if (!dest) throw new ApiError(404, 'folder_not_found', 'That folder does not exist in this mailbox.');
+      const results: { messageId: string; state: 'done' | 'skipped' | 'failed'; why?: string; actionId?: string }[] = [];
+      let stop: string | null = null;
+      for (const id of ids) {
+        if (stop) { results.push({ messageId: id, state: 'failed', why: stop }); continue; }
+        let full: Awaited<ReturnType<GraphClient['getMessage']>>;
+        try { full = await graph.getMessage(token, id); } catch (e) { const why = errCode(e); if (why === 'throttled' || why === 'unauthorized') stop = why; results.push({ messageId: id, state: 'failed', why }); continue; }
+        if (!full) { results.push({ messageId: id, state: 'failed', why: 'gone' }); continue; }
+        if (full.folderId === to) { results.push({ messageId: id, state: 'skipped', why: 'same_folder' }); continue; }
+        const actionId = randomUUID();
+        tx(() => db.prepare(`INSERT INTO mail_actions(id, mailbox_id, actor_id, kind, state, message_id, subject, from_folder_id, from_folder_name, to_folder_id, to_folder_name, at) VALUES (?,?,?, 'move', 'pending', ?,?,?,?,?,?,?)`)
+          .run(actionId, m.id, actor, id, cleanText(full.subject).slice(0, 300), full.folderId, placeName(folders, full.folderId), to, placeName(folders, to), now()));
+        try {
+          await graph.moveMessage(token, id, to);
+          tx(() => { settle(actionId, 'done'); log('mailboxes', m.id as string, 'mail_moved', { actionId, from: placeName(folders, full.folderId), to: dest.name }); });
+          results.push({ messageId: id, state: 'done', actionId });
+        } catch (e) {
+          const why = errCode(e); tx(() => settle(actionId, 'failed', { error: why }));
+          if (why === 'throttled' || why === 'unauthorized') stop = why;
+          results.push({ messageId: id, state: 'failed', why });
+        }
+      }
+      return { results };
+    });
+  }
+
+  async function createFolder(mailboxId: string, input: unknown) {
+    const o = (input ?? {}) as { parentId?: unknown; name?: unknown };
+    requireConnecting();
+    const name = folderName(o.name);
+    const parentId = o.parentId === null || o.parentId === undefined ? null : browseId(o.parentId, 'parentId');
+    return organize(mailboxId, 'create_folder', { parentId }, async (token, m, actor, folders) => {
+      const parent = parentId === null ? null : folders.find((f) => f.id === parentId);
+      if (parentId !== null && !parent) throw new ApiError(404, 'folder_not_found', 'The folder to put it in does not exist.');
+      if (folders.some((f) => f.parentId === parentId && f.name.toLowerCase() === name.toLowerCase())) throw new ApiError(409, 'name_taken', 'There is already a folder with that name there.');
+      if (parent?.wellKnown === 'inbox' && BOOKS_FOLDER_NAMES.has(name.toLowerCase())) throw new ApiError(409, 'reserved_name', 'Books makes the Invoices, Receipts, Statements and Needs attention folders itself, and keeps those names for them.');
+      const actionId = randomUUID();
+      tx(() => db.prepare(`INSERT INTO mail_actions(id, mailbox_id, actor_id, kind, state, parent_id, new_name, at) VALUES (?,?,?, 'create_folder', 'pending', ?,?,?)`).run(actionId, m.id, actor, parentId, name, now()));
+      try {
+        const made = await graph.createFolder(token, parentId, name);
+        tx(() => { settle(actionId, 'done', { folderId: made.id }); log('mailboxes', m.id as string, 'mail_folder_created', { actionId, name, parent: parent?.name ?? null }); });
+        return { actionId, folder: { id: made.id, name: made.name, parentId } };
+      } catch (e) { tx(() => settle(actionId, 'failed', { error: errCode(e) })); throw e; }
+    });
+  }
+
+  async function renameFolder(mailboxId: string, input: unknown) {
+    const o = (input ?? {}) as { folderId?: unknown; name?: unknown };
+    requireConnecting();
+    const id = browseId(o.folderId, 'folderId'); const name = folderName(o.name);
+    return organize(mailboxId, 'rename_folder', { folderId: id }, async (token, m, actor, folders) => {
+      const f = folders.find((x) => x.id === id);
+      if (!f) throw new ApiError(404, 'folder_not_found', 'That folder does not exist in this mailbox.');
+      if (isBooksFolder(folders, f)) throw new ApiError(409, 'folder_kept', 'Microsoft\u2019s own folders and the folders Books files mail into keep their names.');
+      if (f.name === name) throw new ApiError(409, 'same_name', 'That is already its name.');
+      const parent = folders.find((p) => p.id === f.parentId);
+      if (folders.some((x) => x.id !== f.id && x.parentId === f.parentId && x.name.toLowerCase() === name.toLowerCase())) throw new ApiError(409, 'name_taken', 'There is already a folder with that name there.');
+      if (parent?.wellKnown === 'inbox' && BOOKS_FOLDER_NAMES.has(name.toLowerCase())) throw new ApiError(409, 'reserved_name', 'Books keeps the Invoices, Receipts, Statements and Needs attention names for its own folders.');
+      const actionId = randomUUID();
+      tx(() => db.prepare(`INSERT INTO mail_actions(id, mailbox_id, actor_id, kind, state, folder_id, old_name, new_name, at) VALUES (?,?,?, 'rename_folder', 'pending', ?,?,?,?)`).run(actionId, m.id, actor, id, f.name, name, now()));
+      try {
+        await graph.renameFolder(token, id, name);
+        tx(() => { settle(actionId, 'done'); log('mailboxes', m.id as string, 'mail_folder_renamed', { actionId, from: f.name, to: name }); });
+        return { actionId };
+      } catch (e) { tx(() => settle(actionId, 'failed', { error: errCode(e) })); throw e; }
+    });
+  }
+
+  /** What was done lately in this mailbox, newest first, and whether each can still be undone. Reading the record is reading the mailbox: same people, same audit. */
+  async function listActions(mailboxId: string) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    tx(() => auditOwnerRead(u, m, 'list_actions'));
+    const rows = db.prepare(`SELECT ${ACTION_COLUMNS}, rowid AS seq FROM mail_actions WHERE mailbox_id = ? ORDER BY rowid DESC LIMIT 50`).all(m.id) as Row[];
+    return {
+      mailboxId: m.id as string,
+      actions: rows.map((r) => {
+        const later = r.state === 'done' && (r.kind === 'move'
+          ? db.prepare(`SELECT 1 FROM mail_actions WHERE mailbox_id = ? AND message_id = ? AND rowid > ? AND state IN ('pending','done')`).get(m.id, r.message_id, r.seq)
+          : r.kind === 'rename_folder' ? db.prepare(`SELECT 1 FROM mail_actions WHERE mailbox_id = ? AND folder_id = ? AND kind = 'rename_folder' AND rowid > ? AND state IN ('pending','done')`).get(m.id, r.folder_id, r.seq) : true);
+        const { seq: _seq, actor_id: _actor, ...rest } = r;
+        return { id: rest.id, kind: rest.kind, state: rest.state, subject: rest.subject ?? null, from: rest.from_folder_name ?? null, to: rest.to_folder_name ?? null, oldName: rest.old_name ?? null, newName: rest.new_name ?? null, error: rest.last_error ?? null, at: rest.at, undoneAt: rest.undone_at ?? null, mine: _actor === u.id, undoable: r.state === 'done' && !later };
+      }),
+    };
+  }
+
+  async function undoAction(mailboxId: string, actionId: unknown) {
+    requireConnecting();
+    const aid = browseId(actionId, 'actionId');
+    return organize(mailboxId, 'undo', { actionId: aid }, async (token, m, actor, folders) => {
+      const a = db.prepare('SELECT * FROM mail_actions WHERE id = ? AND mailbox_id = ?').get(aid, m.id) as Row | undefined;
+      if (!a) throw new ApiError(404, 'not_found', 'That action is not known.');
+      if (a.state === 'undone') throw new ApiError(409, 'already_undone', 'That was already undone.');
+      if (a.state !== 'done') throw new ApiError(409, 'not_done', 'That did not happen, so there is nothing to undo.');
+      if (a.kind === 'create_folder') throw new ApiError(409, 'not_undoable', 'Books never deletes a folder. Delete it in Outlook if you do not want it.');
+      const rowid = (db.prepare('SELECT rowid AS r FROM mail_actions WHERE id = ?').get(aid) as Row).r;
+      const later = a.kind === 'move'
+        ? db.prepare(`SELECT 1 FROM mail_actions WHERE mailbox_id = ? AND message_id = ? AND rowid > ? AND state IN ('pending','done')`).get(m.id, a.message_id, rowid)
+        : db.prepare(`SELECT 1 FROM mail_actions WHERE mailbox_id = ? AND folder_id = ? AND kind = 'rename_folder' AND rowid > ? AND state IN ('pending','done')`).get(m.id, a.folder_id, rowid);
+      if (later) throw new ApiError(409, 'changed_since', 'Something else was done to it since. Undo that first.');
+      if (a.kind === 'move') {
+        const now_ = await graph.getMessage(token, a.message_id as string);
+        if (!now_) throw new ApiError(409, 'changed_since', 'That email is no longer there.');
+        if (now_.folderId !== a.to_folder_id) throw new ApiError(409, 'changed_since', 'That email was moved again outside Books, so it is left where it is.');
+        if (!folders.some((f) => f.id === a.from_folder_id)) throw new ApiError(409, 'folder_gone', 'The folder it came from no longer exists.');
+        await graph.moveMessage(token, a.message_id as string, a.from_folder_id as string);
+      } else {
+        const f = folders.find((x) => x.id === a.folder_id);
+        if (!f) throw new ApiError(409, 'folder_gone', 'That folder no longer exists.');
+        if (f.name !== a.new_name) throw new ApiError(409, 'changed_since', 'That folder was renamed again outside Books, so it is left as it is.');
+        await graph.renameFolder(token, a.folder_id as string, a.old_name as string);
+      }
+      tx(() => {
+        db.prepare("UPDATE mail_actions SET state = 'undone', undone_at = ?, undone_by = ? WHERE id = ?").run(now(), actor, aid);
+        log('mailboxes', m.id as string, 'mail_action_undone', { actionId: aid, kind: a.kind });
+      });
+      return { actionId: aid };
     });
   }
 
@@ -1273,7 +1431,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, browseMessage, browseAttachment, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
   };
   return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

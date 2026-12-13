@@ -65,6 +65,10 @@ export type GraphClient = {
   inboxFolders(accessToken: string): Promise<{ id: string; name: string }[]>;
   /** Creates a folder under the Inbox. Needs full access. */
   createInboxFolder(accessToken: string, name: string): Promise<{ id: string; name: string }>;
+  /** Makes a folder under another folder (an id), or at the top level when `parentId` is null. Needs full access. */
+  createFolder(accessToken: string, parentId: string | null, name: string): Promise<{ id: string; name: string }>;
+  /** Renames a folder. Needs full access. The id does not change. */
+  renameFolder(accessToken: string, folderId: string, name: string): Promise<void>;
   /** Moves one email to a folder (an id, or the well-known name "inbox"). Needs full access. Ids are immutable (see below), so the email keeps its id. */
   moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void>;
   /** Every folder of the mailbox (a tree, flattened with parent ids), with unread and total counts and which ones are Microsoft's well-known folders. Read only. */
@@ -93,7 +97,7 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
   const fetchFn = opts.fetch ?? fetch;
 
   /** Every request asks for immutable ids, so an email keeps the same id when it is moved between folders and a move can never look like new mail. */
-  async function call(accessToken: string, url: string, o: { method?: 'GET' | 'POST'; body?: unknown; prefer?: string; accept?: string } = {}): Promise<Response> {
+  async function call(accessToken: string, url: string, o: { method?: 'GET' | 'POST' | 'PATCH'; body?: unknown; prefer?: string; accept?: string } = {}): Promise<Response> {
     if (!url.startsWith(GRAPH + '/')) throw new GraphError('failed');
     const prefer = [o.prefer, 'IdType="ImmutableId"'].filter(Boolean).join(', ');
     let res: Response;
@@ -178,6 +182,16 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
       return { id, name: str(body.displayName, 255) || name };
     },
 
+    async createFolder(accessToken, parentId, name) {
+      const url = parentId === null ? `${GRAPH}/v1.0/me/mailFolders` : `${GRAPH}/v1.0/me/mailFolders/${encodeURIComponent(parentId)}/childFolders`;
+      const body = await json(await call(accessToken, url, { method: 'POST', body: { displayName: name } }));
+      const id = str(body.id, 512); if (!id) throw new GraphError('failed');
+      return { id, name: str(body.displayName, 255) || name };
+    },
+    async renameFolder(accessToken, folderId, name) {
+      const res = await call(accessToken, `${GRAPH}/v1.0/me/mailFolders/${encodeURIComponent(folderId)}`, { method: 'PATCH', body: { displayName: name } });
+      try { await res.body?.cancel(); } catch { /* the answer is not needed */ }
+    },
     async moveMessage(accessToken, messageId, destinationId) {
       const res = await call(accessToken, `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/move`, { method: 'POST', body: { destinationId } });
       try { await res.body?.cancel(); } catch { /* the answer is not needed: the id does not change */ }

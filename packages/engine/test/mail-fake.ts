@@ -71,7 +71,7 @@ export function fakeGraph() {
     /** The Inbox leaves out nothing for the day asked; set to true to prove the program's own guard also holds. */
     ignoreSince: false,
     /** Every call, in order, with the token it was made with. */
-    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move' | 'all_folders' | 'list' | 'get'; token: string; link?: string | null; since?: string; messageId?: string }[],
+    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move' | 'all_folders' | 'list' | 'get' | 'create_folder' | 'rename'; token: string; link?: string | null; since?: string; messageId?: string }[],
     /** Fails the next N page calls (or all, when -1) with this error. */
     failPages: null as { error: GraphError; times: number } | null,
     failAttachmentsFor: new Map<string, GraphError>(),
@@ -81,6 +81,9 @@ export function fakeGraph() {
     /** The folders under the Inbox, and other folders that exist (where mail was filed by hand). */
     folders: new Map<string, string>(),
     otherFolders: new Set<string>(['archive-id']),
+    /** Folders made anywhere else than under the Inbox (by the mail client). */
+    extra: new Map<string, { name: string; parentId: string | null }>(),
+    failRename: null as { error: GraphError; times: number } | null,
     moves: [] as { messageId: string; to: string }[],
     /** Fails moves of these emails with this error, this many times (-1: always). */
     failMove: new Map<string, { error: GraphError; times: number }>(),
@@ -147,14 +150,14 @@ export function fakeGraph() {
       if (fail && fail.times !== 0) { if (fail.times > 0) fail.times--; throw fail.error; }
       const m = f.messages.find((x) => x.id === messageId); if (!m) throw new GraphError('gone');
       const dest = destinationId === 'inbox' ? 'inbox-id' : destinationId;
-      if (dest !== 'inbox-id' && !f.folders.has(dest) && !f.otherFolders.has(dest)) throw new GraphError('gone'); // the folder does not exist
+      if (!['inbox-id', 'deleted-id', 'sent-id'].includes(dest) && !f.folders.has(dest) && !f.otherFolders.has(dest) && !f.extra.has(dest)) throw new GraphError('gone'); // the folder does not exist
       m.folderId = dest;
       f.moves.push({ messageId, to: f.where(messageId) });
     },
     async allFolders(accessToken) {
       f.calls.push({ what: 'all_folders', token: accessToken });
       const own = [{ id: 'inbox-id', name: 'Inbox', parentId: null, wellKnown: 'inbox' }, { id: 'sent-id', name: 'Sent Items', parentId: null, wellKnown: 'sentitems' }, { id: 'deleted-id', name: 'Deleted Items', parentId: null, wellKnown: 'deleteditems' },
-        ...[...f.folders].map(([id, name]) => ({ id, name, parentId: 'inbox-id', wellKnown: null as string | null })), ...[...f.otherFolders].map((id) => ({ id, name: id === 'archive-id' ? 'Archive' : id, parentId: null, wellKnown: id === 'archive-id' ? 'archive' : null }))];
+        ...[...f.folders].map(([id, name]) => ({ id, name, parentId: 'inbox-id', wellKnown: null as string | null })), ...[...f.extra].map(([id, x]) => ({ id, name: x.name, parentId: x.parentId, wellKnown: null as string | null })), ...[...f.otherFolders].map((id) => ({ id, name: id === 'archive-id' ? 'Archive' : id, parentId: null, wellKnown: id === 'archive-id' ? 'archive' : null }))];
       return own.map((x) => { const inFolder = f.messages.filter((m) => (m.folderId ?? m.parentFolderId) === x.id); return { ...x, unread: inFolder.filter((m) => !m.isRead).length, total: inFolder.length }; });
     },
     async listMessages(accessToken, folderId, skip, top) {
@@ -168,6 +171,20 @@ export function fakeGraph() {
       const m = f.messages.find((x) => x.id === messageId); if (!m) return null;
       return { id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isRead: m.isRead ?? false, isDraft: m.isDraft, preview: '', folderId: m.folderId ?? m.parentFolderId,
         to: m.to ?? [], cc: [], bodyType: m.bodyType ?? 'text', body: m.body ?? '' };
+    },
+    async createFolder(accessToken, parentId, name) {
+      f.calls.push({ what: 'create_folder', token: accessToken });
+      if (f.failCreate && f.failCreate.times !== 0) { if (f.failCreate.times > 0) f.failCreate.times--; throw f.failCreate.error; }
+      const id = `fx-${f.folders.size + f.extra.size + 1}-${name.replace(/\W/g, '')}`;
+      if (parentId === 'inbox-id') f.folders.set(id, name); else f.extra.set(id, { name, parentId });
+      return { id, name };
+    },
+    async renameFolder(accessToken, folderId, name) {
+      f.calls.push({ what: 'rename', token: accessToken });
+      if (f.failRename && f.failRename.times !== 0) { if (f.failRename.times > 0) f.failRename.times--; throw f.failRename.error; }
+      if (f.folders.has(folderId)) f.folders.set(folderId, name);
+      else if (f.extra.has(folderId)) f.extra.get(folderId)!.name = name;
+      else throw new GraphError('gone');
     },
     async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {
       f.calls.push({ what: 'bytes', token: accessToken, messageId });

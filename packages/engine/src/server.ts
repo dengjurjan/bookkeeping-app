@@ -493,6 +493,11 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/type`))) return service.setType(m[1], body);
     if (method === 'GET' && path === '/api/mail/outside-ai') return service.outsideAiStatus();
     if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/folders`))) return service.browseFolders(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/move`))) return service.moveMessages(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/folders`))) return service.createFolder(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/folders/rename`))) return service.renameFolder(m[1], body);
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/actions`))) return service.listActions(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/undo`))) return service.undoAction(m[1], (body as { actionId?: unknown } | null)?.actionId);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/messages`))) return service.browseMessages(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/message`))) return service.browseMessage(m[1], (body as { messageId?: unknown } | null)?.messageId);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/attachment`))) return service.browseAttachment(m[1], (body as { messageId?: unknown } | null)?.messageId, (body as { attachmentId?: unknown } | null)?.attachmentId).then((f) => ({ binary: f.data, filename: f.filename, contentType: 'application/octet-stream', download: true }) satisfies Binary);

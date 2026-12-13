@@ -551,3 +551,67 @@ const MONEY = /(?:[$€£]\s?\d[\d,]*\.\d{2}\b|\b\d[\d,]*\.\d{2}\s?(?:USD|EUR|GB
 export function looksLikeReceipt(subject: string, text: string): boolean {
   return (RECEIPT_WORDS.test(subject) || RECEIPT_WORDS.test(text.slice(0, 20000))) && MONEY.test(text.slice(0, 50000));
 }
+
+// Migration 31: the record of what a person did to a mailbox from the mail client (PLAN.md MI-62, Phase 4b): emails moved (to another folder, or to Deleted Items),
+// folders made, folders renamed. It is the journal behind Undo and a trail of its own. Only a mailbox that is approved with full access is ever changed, and only by
+// the person who looks after it or an owner. A row is written first as "pending", then settled; it is never edited otherwise and never deleted. A move can be undone
+// only while it is still the latest thing done to that email, a rename only while it is still the latest rename of that folder; making a folder is not undone
+// (Books never deletes a folder).
+export const MAIL_ACTION_MIGRATION = `
+CREATE TABLE mail_actions(
+  id TEXT PRIMARY KEY,
+  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK(kind IN ('move','create_folder','rename_folder')),
+  state TEXT NOT NULL CHECK(state IN ('pending','done','failed','undone')),
+  message_id TEXT CHECK(message_id IS NULL OR (length(message_id) BETWEEN 1 AND 512 AND ${clean('message_id')})),
+  subject TEXT CHECK(subject IS NULL OR (length(subject) <= 300 AND ${clean('subject')})),
+  from_folder_id TEXT CHECK(from_folder_id IS NULL OR (length(from_folder_id) BETWEEN 1 AND 512 AND ${clean('from_folder_id')})),
+  from_folder_name TEXT CHECK(from_folder_name IS NULL OR (length(from_folder_name) BETWEEN 1 AND 255 AND ${clean('from_folder_name')})),
+  to_folder_id TEXT CHECK(to_folder_id IS NULL OR (length(to_folder_id) BETWEEN 1 AND 512 AND ${clean('to_folder_id')})),
+  to_folder_name TEXT CHECK(to_folder_name IS NULL OR (length(to_folder_name) BETWEEN 1 AND 255 AND ${clean('to_folder_name')})),
+  folder_id TEXT CHECK(folder_id IS NULL OR (length(folder_id) BETWEEN 1 AND 512 AND ${clean('folder_id')})),
+  parent_id TEXT CHECK(parent_id IS NULL OR (length(parent_id) BETWEEN 1 AND 512 AND ${clean('parent_id')})),
+  old_name TEXT CHECK(old_name IS NULL OR (length(old_name) BETWEEN 1 AND 255 AND ${clean('old_name')})),
+  new_name TEXT CHECK(new_name IS NULL OR (length(new_name) BETWEEN 1 AND 255 AND ${clean('new_name')})),
+  last_error TEXT CHECK(last_error IS NULL OR (length(last_error) BETWEEN 1 AND 60 AND last_error NOT GLOB '*[^a-z0-9_]*')),
+  at TEXT NOT NULL CHECK(at GLOB ${ISO}),
+  undone_at TEXT CHECK(undone_at IS NULL OR undone_at GLOB ${ISO}),
+  undone_by TEXT REFERENCES users(id),
+  CHECK((state = 'undone') = (undone_at IS NOT NULL)),
+  CHECK((state = 'undone') = (undone_by IS NOT NULL)),
+  CHECK(kind <> 'move' OR (message_id IS NOT NULL AND from_folder_id IS NOT NULL AND from_folder_name IS NOT NULL AND to_folder_id IS NOT NULL AND to_folder_name IS NOT NULL AND from_folder_id <> to_folder_id)),
+  CHECK(kind <> 'rename_folder' OR (folder_id IS NOT NULL AND old_name IS NOT NULL AND new_name IS NOT NULL AND old_name <> new_name)),
+  CHECK(kind <> 'create_folder' OR (new_name IS NOT NULL AND (state NOT IN ('done') OR folder_id IS NOT NULL))),
+  CHECK(kind <> 'create_folder' OR state <> 'undone')
+);
+CREATE INDEX idx_mail_actions_mailbox ON mail_actions(mailbox_id, at);
+CREATE INDEX idx_mail_actions_message ON mail_actions(mailbox_id, message_id);
+CREATE TRIGGER mail_actions_full_mailbox_only BEFORE INSERT ON mail_actions
+WHEN NOT EXISTS (SELECT 1 FROM mailboxes WHERE id = NEW.mailbox_id AND access = 'full' AND signed_in_access = 'full' AND status = 'approved')
+BEGIN SELECT RAISE(ABORT, 'a mailbox is changed only when it is approved with full access; a read-only mailbox is never changed'); END;
+CREATE TRIGGER mail_actions_who_may BEFORE INSERT ON mail_actions
+WHEN NOT ${mayReview('NEW.actor_id', 'NEW.mailbox_id')}
+BEGIN SELECT RAISE(ABORT, 'a mailbox is organized only by the person who looks after it or an owner'); END;
+CREATE TRIGGER mail_actions_start_pending BEFORE INSERT ON mail_actions WHEN NEW.state <> 'pending'
+BEGIN SELECT RAISE(ABORT, 'an action is written as pending first, then settled'); END;
+CREATE TRIGGER mail_actions_keep_record BEFORE UPDATE ON mail_actions
+WHEN NEW.id IS NOT OLD.id OR NEW.mailbox_id IS NOT OLD.mailbox_id OR NEW.actor_id IS NOT OLD.actor_id OR NEW.kind IS NOT OLD.kind OR NEW.message_id IS NOT OLD.message_id
+  OR NEW.subject IS NOT OLD.subject OR NEW.from_folder_id IS NOT OLD.from_folder_id OR NEW.from_folder_name IS NOT OLD.from_folder_name OR NEW.to_folder_id IS NOT OLD.to_folder_id
+  OR NEW.to_folder_name IS NOT OLD.to_folder_name OR NEW.parent_id IS NOT OLD.parent_id OR NEW.old_name IS NOT OLD.old_name OR NEW.new_name IS NOT OLD.new_name OR NEW.at IS NOT OLD.at
+  OR (NEW.folder_id IS NOT OLD.folder_id AND NOT (OLD.kind = 'create_folder' AND OLD.folder_id IS NULL))
+BEGIN SELECT RAISE(ABORT, 'what was done to a mailbox is not edited afterwards'); END;
+CREATE TRIGGER mail_actions_states BEFORE UPDATE OF state ON mail_actions
+WHEN NEW.state <> OLD.state AND NOT ((OLD.state = 'pending' AND NEW.state IN ('done','failed')) OR (OLD.state = 'done' AND NEW.state = 'undone'))
+BEGIN SELECT RAISE(ABORT, 'an action moves from pending to done or failed, and from done to undone, and no other way'); END;
+CREATE TRIGGER mail_actions_undo_by BEFORE UPDATE OF state ON mail_actions
+WHEN NEW.state = 'undone' AND NOT ${mayReview('NEW.undone_by', 'NEW.mailbox_id')}
+BEGIN SELECT RAISE(ABORT, 'an action is undone only by the person who looks after the mailbox or an owner'); END;
+CREATE TRIGGER mail_actions_undo_latest BEFORE UPDATE OF state ON mail_actions
+WHEN NEW.state = 'undone' AND (
+  (OLD.kind = 'move' AND EXISTS (SELECT 1 FROM mail_actions a WHERE a.mailbox_id = OLD.mailbox_id AND a.message_id = OLD.message_id AND a.rowid > OLD.rowid AND a.state IN ('pending','done')))
+  OR (OLD.kind = 'rename_folder' AND EXISTS (SELECT 1 FROM mail_actions a WHERE a.mailbox_id = OLD.mailbox_id AND a.folder_id = OLD.folder_id AND a.kind = 'rename_folder' AND a.rowid > OLD.rowid AND a.state IN ('pending','done'))))
+BEGIN SELECT RAISE(ABORT, 'an action is undone only while it is still the latest thing done to that email or folder'); END;
+CREATE TRIGGER mail_actions_no_delete BEFORE DELETE ON mail_actions
+BEGIN SELECT RAISE(ABORT, 'the record of what was done to a mailbox is kept'); END;
+`;
