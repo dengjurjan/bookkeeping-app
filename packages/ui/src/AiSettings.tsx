@@ -245,7 +245,7 @@ function ConfigureModal({ s, replace = false, onClose, onSaved }: { s: Service; 
         {problem && <div className="banner err" role="alert" style={{ marginTop: 10 }}>{problem}</div>}
         {verified && <div className="banner ok" role="status" style={{ marginTop: 10 }}>Connected: {s.label} accepted the key (ending {trimmed.slice(-4)}). Save to keep it.</div>}
         <ModalActions>
-          <button type="button" className="btn cancel" disabled={busy === 'save'} onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" disabled={busy === 'save'} onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="button" className="btn" disabled={busy !== null || trimmed.length < 20 || verified} onClick={() => void verify()}>{busy === 'check' ? 'Checking…' : verified ? 'Verified' : 'Verify key'}</button>
           <button type="submit" form="ai-configure" className="btn primary" disabled={busy !== null || !verified}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
         </ModalActions>

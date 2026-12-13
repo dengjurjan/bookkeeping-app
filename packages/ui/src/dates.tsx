@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type InputHTMLAttributes } from 'react';
 import { readTypedDate, showDate } from '@shared';
 
-let current = 'YYYY-MM-DD';
+let current = 'MM/DD/YYYY';
 export const setDateFormat = (f: string) => { current = f; };
 export const dateFormat = () => current;
 /** An ISO date, written the way the company reads dates. */
@@ -46,7 +46,7 @@ export function DateInput({ value, onChange, className, disabled, invalid, descr
       {!disabled && <>
         <button type="button" tabIndex={-1} aria-label="Pick a date from the calendar" title="Pick from calendar" onClick={() => native.current?.showPicker?.()}
           style={{ position: 'absolute', right: 2, width: 24, height: 24, padding: 0, border: 0, background: 'none', color: 'var(--muted)', cursor: 'pointer' }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="0" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>
         </button>
         <input ref={native} type="date" tabIndex={-1} aria-hidden="true" value={value} onChange={(e) => { onChange({ target: { value: e.target.value } }); setText(fd(e.target.value)); }}
           style={{ position: 'absolute', right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />

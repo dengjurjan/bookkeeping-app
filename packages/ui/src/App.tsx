@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -116,7 +117,7 @@ export function App() {
   }, [boot, start]);
 
   if (boot.phase === 'loading') return <main className="muted">Loading…</main>;
-  if (boot.phase === 'error') return <main><div className="banner err">{boot.message}</div><button className="btn" onClick={() => { void start(); }}>Try again</button></main>;
+  if (boot.phase === 'error') return <main><div className="banner err">{boot.message}</div><button data-icon="refresh" title="Try again" aria-label="Try again" className="btn" onClick={() => { void start(); }}>Try again</button></main>;
   if (boot.phase === 'mode') return <ChooseMode onChosen={(m) => { if (m === 'standalone') void start(); else setBoot({ phase: 'connect' }); }} />;
   if (boot.phase === 'connect') return <ConnectScreen notice={boot.notice} onConnected={() => { setToken(null); void start(); }} onBack={() => setBoot({ phase: 'mode' })} />;
   if (boot.phase === 'link')
@@ -220,7 +221,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   }, [settings]);
 
   const [extraCrumbs, setExtraCrumbs] = useState<ExtraCrumbs | null>(null);
-  if (fatal) return <main><div className="banner err">{fatal}</div><button className="btn" onClick={reload}>Try again</button></main>;
+  if (fatal) return <main><div className="banner err">{fatal}</div><button data-icon="refresh" title="Try again" aria-label="Try again" className="btn" onClick={reload}>Try again</button></main>;
   if (!settings) return <main className="muted">Loading…</main>;
   setDateFormat(settings.dateFormat); // every screen below writes its dates the way the company chose
 
@@ -274,7 +275,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           <div className="navhead">
           {postmarkAllowed && <AppSwitcher app={appName} apps={['books', 'postmark']} onPick={pickApp} />}
           <button className="menutoggle" onClick={toggleMenu} aria-expanded={menuOpen} aria-controls="mainmenu" title={menuOpen ? 'Collapse menu' : 'Expand menu'} aria-label={menuOpen ? 'Collapse menu' : 'Expand menu'}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="0" /><path d="M9 4v16" /></svg>
           </button>
           </div>
           {groups.map((g) => {
@@ -312,10 +313,10 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
             </div>
             <span className="companyname" title={`${settings.name} · ${settings.currency}`}>
               {encrypted === false && <button className="nolock" title="This company file is not encrypted. Anyone who can open this computer's folders can read it. Click to protect it with a password." aria-label="Company file is not encrypted. Open encryption settings" onClick={() => go('company', { encryption: Date.now() })}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="0" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /></svg>
               </button>}
               {encrypted === true && <span className="yeslock" role="img" title="This company file is encrypted with a password." aria-label="Company file is encrypted">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="0" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
               </span>}
               <CompanySwitcher name={settings.name} currency={settings.currency} canSwitch={can('files.manage')} onOpened={onReboot} onAll={() => go('company', { switching: Date.now() })} />
             </span>
@@ -558,7 +559,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
           {postBlock && <span className="muted">{postBlock}</span>}
           <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
           <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
-          <button className="btn danger" disabled={busy} onClick={del}>Delete draft</button>
+          <button data-icon="trash" title="Delete draft" aria-label="Delete draft" className="btn danger" disabled={busy} onClick={del}>Delete draft</button>
         </>}
         {posted && (() => {
           const why = !canWrite ? 'Your role cannot correct entries' : entry.reversalOf ? 'This entry is itself a reversal, so it cannot be corrected' : entry.reversedBy !== null ? `This entry was reversed by entry ${entry.reversedBy}` : '';
@@ -567,7 +568,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
       </SlideoutActions>}
       {!locked && !entry && (
         <ModalActions>
-          <button type="button" className="btn cancel" disabled={busy} onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" disabled={busy} onClick={onClose}>Cancel</button><span className="spacer" />
           {postBlock && <span className="muted">{postBlock}</span>}
           <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
           <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
@@ -611,12 +612,12 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
                     onChange={(e) => setLine(i, { credit: e.target.value, debit: e.target.value ? '' : l.debit })} />
                 </Field></td>
                 <td><input placeholder="Memo (optional)" style={{ width: '100%' }} value={l.memo} maxLength={200} disabled={locked} onChange={(e) => setLine(i, { memo: e.target.value })} /></td>
-                <td>{!locked && lines.length > 2 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
+                <td>{!locked && lines.length > 2 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!locked && <div style={{ paddingTop: 10 }}><button className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>Add line</button></div>}
+        {!locked && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>Add line</button></div>}
         <div className="totals">
           {locked && entry ? (<><span>Debits<b>{fmt(entry.totalDebit)}</b></span><span>Credits<b>{fmt(entry.totalCredit)}</b></span></>) :
             preview?.valid ? (<>
@@ -633,7 +634,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
           <label className="f">Date of the reversal</label>
           <Field bare error={reversal && !reversal.ok ? reversal.message : undefined}><DateInput value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} /></Field>
           <ModalActions>
-            <button className="btn cancel" onClick={() => setCorrecting(false)}>Cancel</button><span className="spacer" />
+            <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={() => setCorrecting(false)}>Cancel</button><span className="spacer" />
             <button className="btn danger" disabled={busy || cannotReverse} onClick={reverse}>Reverse only</button>
             <button className="btn primary" disabled={busy || cannotReverse} onClick={reverseAndReenter}>Reverse and re-enter</button>
           </ModalActions>
@@ -681,11 +682,11 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
     <>
       <Notify kind="err" message={error} />
       <SlideoutActions>
-        <button className="btn danger" disabled={!w || a.hasHistory || a.isRetainedEarnings}
+        <button data-icon="trash" aria-label="Delete" className="btn danger" disabled={!w || a.hasHistory || a.isRetainedEarnings}
           title={a.isRetainedEarnings ? 'This is the retained earnings account. Choose another in Settings first.' : a.hasHistory ? 'An account with transactions cannot be deleted. Archive it once its balance is zero.' : ''} onClick={async () => { if (await confirmBox(`Delete account ${a.code} ${a.name}?`)) void act(() => api('DELETE', `/api/accounts/${a.id}`), onClosed); }}>Delete</button>
         {a.archived
-          ? <button className="btn" disabled={!w} onClick={() => act(() => api('POST', `/api/accounts/${a.id}/unarchive`))}>Restore</button>
-          : <button className="btn" disabled={!w || a.isRetainedEarnings || a.hasBalance}
+          ? <button data-icon="restore" title="Restore" aria-label="Restore" className="btn" disabled={!w} onClick={() => act(() => api('POST', `/api/accounts/${a.id}/unarchive`))}>Restore</button>
+          : <button data-icon="archive" aria-label="Archive" className="btn" disabled={!w || a.isRetainedEarnings || a.hasBalance}
               title={a.isRetainedEarnings ? 'This is the retained earnings account. Choose another in Settings first.' : a.hasBalance ? 'The balance must be zero before archiving' : ''}
               onClick={() => act(() => api('POST', `/api/accounts/${a.id}/archive`))}>Archive</button>}
       </SlideoutActions>
@@ -767,7 +768,7 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
             {suspectKind(form.type, form.name) && <div className="banner warn" style={{ marginTop: 12 }}>“{form.name.trim()}” sounds like an {suspectKind(form.type, form.name)} account. Entries against {form.type === 'asset' ? 'an' : 'a'} {form.type} account will not show up in {suspectKind(form.type, form.name) === 'income' ? 'revenue' : 'expenses'} on the dashboard or income statement. Choose {suspectKind(form.type, form.name) === 'income' ? 'Revenue' : 'Expense'} if that is what you mean; the type cannot be changed later.</div>}
             {!form.type && <p className="muted" style={{ fontSize: 12, margin: '10px 0 0' }}>Bank and cash accounts are assets. A credit card is a liability.</p>}
             <ModalActions>
-              <button type="button" className="btn cancel" onClick={() => { setAdding(false); setIssues([]); }}>Cancel</button><span className="spacer" />
+              <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={() => { setAdding(false); setIssues([]); }}>Cancel</button><span className="spacer" />
               <button type="submit" form="new-account-form" className="btn primary">Create account</button>
             </ModalActions>
           </form>
@@ -945,12 +946,14 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
     <FitCard>
       <div className="row">
         <b>Income statement</b>
-        <button className={'btn' + (!cash ? ' primary' : '')} onClick={() => setR({ ...r, basis: undefined })}>Accrual</button>
-        <button className={'btn' + (cash ? ' primary' : '')} onClick={() => setR({ ...r, basis: 'cash' })}>Cash basis</button>
+        <div className="tabs" role="tablist" aria-label="Basis">
+          <button type="button" role="tab" aria-selected={!cash} className={!cash ? 'on' : ''} onClick={() => setR({ ...r, basis: undefined })}>Accrual</button>
+          <button type="button" role="tab" aria-selected={cash} className={cash ? 'on' : ''} onClick={() => setR({ ...r, basis: 'cash' })}>Cash basis</button>
+        </div>
         <span className="spacer" />
         <label className="muted">From <DateInput value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
         <label className="muted">To <DateInput value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
-        <button className="btn" onClick={refresh}>Refresh</button>
+        <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
       {data && <div className="scrolltable"><table><tbody>
@@ -983,7 +986,7 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
       <div className="row">
         <b>Balance sheet</b><span className="spacer" />
         <label className="muted">As of <DateInput value={asOf ?? data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value)} /></label>
-        <button className="btn" onClick={refresh}>Refresh</button>
+        <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
       {data && <div className="scrolltable"><table><tbody>
@@ -1009,7 +1012,7 @@ function TrialBalanceView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
         <b>Trial balance</b><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={pre} onChange={(e) => setPre(e.target.checked)} /> Before year-end closing</label>
         <label className="muted">As of <DateInput value={asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>
-        <button className="btn" onClick={refresh}>Refresh</button>
+        <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
       {data && <div className="scrolltable"><table>
@@ -1039,7 +1042,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
         <Combobox value={accountId} onChange={(v) => setAccountId(v)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}{a.archived ? ' (archived)' : ''}</option>)}</Combobox>
         <label className="muted">From <DateInput value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
         <label className="muted">To <DateInput value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
-        <button className="btn" onClick={refresh}>Refresh</button>
+        <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
       {acc && <div className="scrolltable"><table>
@@ -1228,7 +1231,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
           <button key={id} role="tab" id={`settab-${id}`} aria-selected={section === id} aria-controls="settings-panel" className={section === id ? 'on' : ''} onClick={() => setSection(id)}>{label}</button>
         ))}
       </div>
-      <div id="settings-panel" role="tabpanel" aria-labelledby={`settab-${section}`}>
+      <FillPane id="settings-panel" role="tabpanel" aria-labelledby={`settab-${section}`}>
 
       {section === 'company' && <div className="card setlist">
         {text('name', 'Company name', 'Printed on every document you send and shown in the menu.')}
@@ -1297,7 +1300,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
       {section === 'tax' && <TaxRates accounts={accounts} />}
 
       {section === 'ai' && <AiSettings settings={form} canEdit={canEdit} onChange={commitMany} onRefresh={refreshAi} />}
-      </div>
+      </FillPane>
     </>
   );
 }
@@ -1379,7 +1382,7 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
   return (
     <>
       <div className="row"><h1 className="sronly">Periods</h1>
-        <button className="btn" onClick={() => setFy(year - 1)}>←</button><b>Fiscal year {data.label}</b><button className="btn" onClick={() => setFy(year + 1)}>→</button>
+        <button className="btn" data-icon="prev" title="Previous fiscal year" aria-label="Previous fiscal year" onClick={() => setFy(year - 1)}>←</button><b style={{ display: 'inline-block', minWidth: '24ch', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>Fiscal year {data.label}</b><button className="btn" data-icon="next" title="Next fiscal year" aria-label="Next fiscal year" onClick={() => setFy(year + 1)}>→</button>
         <button className="btn" disabled={currentFy === undefined || year === currentFy} title={year === currentFy ? 'This is the current fiscal year' : 'Go to the fiscal year that today falls in'} onClick={() => setFy(undefined)}>Current</button></div>
       <p className="sub">Closing a month locks it: nothing can be posted into it. Reopening needs a reason, which is written to the audit trail.</p>
       <Notify kind="err" message={error} />
@@ -1394,7 +1397,7 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
                 <td className="num">{p.posted}</td><td className="num">{p.drafts}</td>
                 <td className="num">
                   {p.status === 'open'
-                    ? <button className="btn" disabled={!p.ended || !m || p.drafts > 0}
+                    ? <button data-icon="lock" aria-label={`Close ${p.key}`} className="btn" disabled={!p.ended || !m || p.drafts > 0}
                       title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={async () => { if (await confirmWithOthers(`Closing ${p.key} stops everyone from posting into it.`, { label: 'Close period' })) void act(() => api('POST', `/api/periods/${p.key}/close`)); }}>Close</button>
                     : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening ${p.key} lets anyone post into it again.`, { label: 'Reopen' })) setReopening(p.key); }}>Reopen…</button>}
                 </td>
@@ -1474,7 +1477,7 @@ function Audit() {
   return (
     <>
       <h1 className="sronly">Audit trail</h1>
-      <ListBar query={q} onQuery={setQ} what="the audit trail" tip="Every change, newest first. This record is append-only: it cannot be edited or deleted."><button className="btn" onClick={load}>Refresh</button></ListBar>
+      <ListBar query={q} onQuery={setQ} what="the audit trail" tip="Every change, newest first. This record is append-only: it cannot be edited or deleted."><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={load}>Refresh</button></ListBar>
       <Notify kind="err" message={error} />
       <FitCard>
         <div className="scrolltable"><table>

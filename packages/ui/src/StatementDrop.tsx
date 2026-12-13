@@ -103,7 +103,7 @@ function AccountChoice({ file, d, canCreate, onClose, onPick }: { file: File; d:
           )}
         </div>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form="statement-account-form" className="btn primary" disabled={!choice}>Continue</button>
         </ModalActions>
       </form>

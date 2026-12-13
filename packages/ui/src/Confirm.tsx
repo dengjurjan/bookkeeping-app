@@ -15,7 +15,7 @@ function Box({ message, label, danger, done }: { message: string; label: string;
         <p style={{ margin: 0, lineHeight: 1.5 }}>{message}</p>
       </div>
       <div className="modal-foot">
-        <button type="button" className="btn cancel" autoFocus onClick={() => done(false)}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" autoFocus onClick={() => done(false)}>Cancel</button><span className="spacer" />
         <button type="button" className={danger ? 'btn danger' : 'btn primary'} onClick={() => done(true)}>{label}</button>
       </div>
     </dialog>

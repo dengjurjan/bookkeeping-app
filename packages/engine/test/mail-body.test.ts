@@ -97,7 +97,7 @@ test('a confirmed body receipt is read into a draft entry that keeps the text, a
     assert.ok((w.caps('r1')[0] as any).flag_resolved_at, 'the flag is dealt with');
     await rejects(w.as(w.bo, () => w.svc.readReceipt(c.id, { chargeAccountId: a.meals, paidFromAccountId: a.bank })), 409, 'already_read');
     const list = w.as(w.bo, () => w.svc.listDocuments()) as any[];
-    assert.deepEqual(list.find((x) => x.id === c.id).entryDraft, { entryId: r.entryId });
+    assert.deepEqual(list.find((x) => x.id === c.id).entryDraft, { entryId: r.entryId, statementLine: null });
   } finally { done(); }
 });
 

@@ -19,9 +19,7 @@ const PERIODS: { key: PeriodKey; label: string; group: string; noun: string }[] 
   { key: 'this_month', label: 'Month', group: 'Current', noun: 'this month' }, { key: 'this_quarter', label: 'Quarter', group: 'Current', noun: 'this quarter' }, { key: 'this_year', label: 'Year to date', group: 'Current', noun: 'this year' },
   { key: 'last_month', label: 'Month', group: 'Previous', noun: 'last month' }, { key: 'last_quarter', label: 'Quarter', group: 'Previous', noun: 'last quarter' }, { key: 'last_year', label: 'Year', group: 'Previous', noun: 'last year' }];
 const PERIOD_OPTIONS = PERIODS.map((p) => ({ value: p.key, label: p.label, group: p.group, display: `${p.group} · ${p.label}` })); // the box is as wide as what it says now, so Refresh sits right beside it
-let measure: CanvasRenderingContext2D | null | undefined;
-/** The pixel width of text in the period box's own font (13px, semibold), so the box hugs what it says. */
-const textWidth = (t: string) => { measure ??= document.createElement('canvas').getContext('2d'); if (!measure) return t.length * 8; measure.font = '600 13px system-ui, sans-serif'; return Math.ceil(measure.measureText(t).width); };
+import { textWidth } from './textWidth.ts';
 type Fmt = (v: string) => string;
 type Go = (t: string, p?: unknown) => void;
 

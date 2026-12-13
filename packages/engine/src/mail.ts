@@ -1224,6 +1224,14 @@ export function createMail(ctx: MailCtx) {
       log('mailboxes', c.mailbox_id as string, 'mail_entry_draft_made', { captureId: c.id, entryId: entry.id });
       return entry;
     }));
+    // The statement is the source of truth: say at once if the money already has a line, so it is entered once.
+    const onStatement = db.prepare(`SELECT l.date, l.state, e.number AS entry_number FROM bank_lines l LEFT JOIN journal_entries e ON e.id = l.entry_id
+      WHERE l.account_id = ? AND l.amount = ? AND abs(julianday(l.date) - julianday(?)) <= 30 AND (l.entry_id IS NULL OR l.entry_id <> ?) ORDER BY abs(julianday(l.date) - julianday(?)) LIMIT 3`)
+      .all(o.paidFromAccountId, (db.prepare('SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS n FROM journal_lines WHERE entry_id = ? AND account_id = ?').get(made.id, o.paidFromAccountId) as Row).n, date, made.id, date) as Row[];
+    for (const l of onStatement) {
+      if (l.state === 'new') warnings.push(`A statement line for this amount on ${l.date} is waiting on the Bank screen. Link this receipt to it there, so the money is entered once.`);
+      else if (l.state === 'drafted' || l.state === 'matched') warnings.push(`A statement line for this amount on ${l.date} already has its own ${l.state === 'matched' ? 'payment' : `entry${l.entry_number ? ` (#${l.entry_number})` : ''}`}. Posting this receipt as well would count it twice.`);
+    }
     if (!c.document_id) kickFiling(c.mailbox_id as string);
     return { entryId: made.id, vendor: facts.vendor, date, total, warnings };
   }
@@ -1272,12 +1280,12 @@ export function createMail(ctx: MailCtx) {
     // a statement is imported on the Bank screen: this is true when a statement holding this very file exists (derived, so it cannot drift)
     bankFlag: c.bank_reason ? { reason: c.bank_reason as 'new_bank_details' | 'changed_bank_details', found: (JSON.parse(c.bank_found as string) as { shown: string }[]).map((f) => f.shown), confirmedAt: c.bank_confirmed_at ?? null } : null,
     statementId: (c.statement_id as string | null) ?? null,
-    entryDraft: c.draft_entry_id ? { entryId: c.draft_entry_id as string } : null,
+    entryDraft: c.draft_entry_id ? { entryId: c.draft_entry_id as string, statementLine: c.draft_line_id ? { id: c.draft_line_id as string, date: c.draft_line_date as string } : null } : null,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
   const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
-      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, mb.reason AS bank_reason, mb.found AS bank_found, mb.confirmed_at AS bank_confirmed_at, ed.entry_id AS draft_entry_id,
+      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, mb.reason AS bank_reason, mb.found AS bank_found, mb.confirmed_at AS bank_confirmed_at, ed.entry_id AS draft_entry_id, (SELECT bl.id FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_id, (SELECT bl.date FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_date,
       (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id
     FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id
     LEFT JOIN mail_drafts md ON md.capture_id = c.id LEFT JOIN mail_draft_bank mb ON mb.capture_id = c.id LEFT JOIN mail_entry_drafts ed ON ed.capture_id = c.id`;

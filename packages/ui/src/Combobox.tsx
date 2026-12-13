@@ -82,7 +82,10 @@ export function Combobox(props: ComboboxProps) {
   const place = () => {
     const r = input.current?.getBoundingClientRect(); if (!r) return;
     const below = window.innerHeight - r.bottom, up = below < 220 && r.top > below;
-    setBox({ left: r.left, top: up ? r.top : r.bottom, width: Math.max(r.width, 260), up });
+    const width = Math.min(Math.max(r.width, 260), window.innerWidth - 16);
+    // a picker near the right edge opens with its right edge under the picker's, so the list is never cut off by the window
+    const left = r.left + width <= window.innerWidth - 8 ? r.left : Math.max(8, Math.min(r.right - width, window.innerWidth - 8 - width));
+    setBox({ left, top: up ? r.top : r.bottom, width, up });
   };
   useLayoutEffect(() => { if (open) place(); }, [open, query]);
   useEffect(() => {

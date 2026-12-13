@@ -137,7 +137,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
                   <button className="btn" onClick={() => { setOnlyWaiting(false); setOpen(s.id); }}>Lines</button>
                   <button className="btn" onClick={() => downloadFile(`/api/bank/statements/${s.id}/file`, s.filename).catch((e) => fail(e, setError))}>Original</button>
-                  <button className="btn" disabled={!can('bank.write') || !s.removable} title={!s.removable ? 'Undo the decisions on its lines first' : can('bank.write') ? '' : 'Your role cannot remove statements'} onClick={() => void remove(s)}>Remove</button>
+                  <button data-icon="trash" aria-label="Remove" className="btn" disabled={!can('bank.write') || !s.removable} title={!s.removable ? 'Undo the decisions on its lines first' : can('bank.write') ? '' : 'Your role cannot remove statements'} onClick={() => void remove(s)}>Remove</button>
                 </div></td></tr>))}
           </tbody></table></div>}
       </FitCard>
@@ -157,7 +157,7 @@ function LinesPage({ statement, fmt, accounts, go, onChanged, onAccountsChanged,
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', gap: 12, marginTop: 12, marginBottom: 12 }}>
-        <div><button className="btn" onClick={onBack}>← Back</button></div>
+        <div><button data-icon="back" title="Back" aria-label="Back" className="btn" onClick={onBack}>← Back</button></div>
         <span /><h1 className="sronly" title={statement?.filename}>{statement ? `Lines of ${statement.filename}` : 'Lines waiting for a decision'}</h1>
         <div style={{ textAlign: 'right' }}>
           {!suggesting && <button className="btn primary" style={{ whiteSpace: 'nowrap' }} disabled={!can || waiting === 0} title={!can ? 'Your role cannot decide bank lines' : waiting === 0 ? 'No lines are waiting' : 'Propose an account for every waiting line'} onClick={() => setSuggesting(true)}>Suggest entries</button>}
@@ -193,17 +193,17 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
                 <td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{stateChip(l.state)}{' '}
                   {l.match && <span className="muted">{l.match.kind === 'payment' ? 'payment' : 'bill payment'} #{l.match.number} · {l.match.party}</span>}
-                  {l.entry && <button className="btn" style={{ marginLeft: 4 }} onClick={() => go('journal', { entryId: l.entry!.id })}>{l.entry.number ? `Entry #${l.entry.number} (${l.entry.status})` : 'Draft entry'}</button>}
+                  {l.entry && <button className="btn" style={{ marginLeft: 4 }} onClick={() => go('journal', { entryId: l.entry!.id })}>{l.entry.fromReceipt ? 'Receipt: ' : ''}{l.entry.number ? `Entry #${l.entry.number} (${l.entry.status})` : 'Draft entry'}</button>}
                   {l.note && <span className="muted"> {l.note}</span>}</td>
                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
                   {l.state === 'new' && <>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'match' })}>Match</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'code' })}>Make entry</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'ignore' })}>Ignore</button></>}
-                  {l.state !== 'new' && <button className="btn" disabled={!can || l.entry?.status === 'posted'} title={l.entry?.status === 'posted' ? 'The entry is posted; reverse it in the journal instead' : ''} onClick={() => void undo(l)}>Undo</button>}
+                  {l.state !== 'new' && <button data-icon="undo" aria-label="Undo" className="btn" disabled={!can || (l.entry?.status === 'posted' && !l.entry.fromReceipt)} title={l.entry?.status === 'posted' && !l.entry.fromReceipt ? 'The entry is posted; reverse it in the journal instead' : l.entry?.fromReceipt ? 'Lets go of the receipt. The receipt’s entry stays as it is.' : ''} onClick={() => void undo(l)}>Undo</button>}
                 </div></td></tr>
               {active?.id === l.id && <tr><td colSpan={5}>
-                {active.how === 'match' && <MatchPanel line={l} fmt={fmt} onDone={done} onCancel={() => setActive(null)} />}
+                {active.how === 'match' && <MatchPanel line={l} fmt={fmt} go={go} onDone={done} onCancel={() => setActive(null)} />}
                 {active.how === 'code' && <CodePanel line={l} accounts={accounts} onDone={done} onCancel={() => setActive(null)} />}
                 {active.how === 'ignore' && <IgnorePanel line={l} onDone={done} onCancel={() => setActive(null)} />}
               </td></tr>}
@@ -242,7 +242,7 @@ function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description:
             </Combobox></div>
         </div>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form="add-account-form" className="btn primary" disabled={!!problem}>Add account</button>
         </ModalActions>
       </form>
@@ -358,7 +358,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} onClose={() => setAdding(null)}
           onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setPick((cur) => ({ ...(cur ?? {}), [adding.lineId]: `n:${key}` })); setAdding(null); }} />}
         <div className="row" style={{ marginTop: 12 }}>
-          <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
           <span className="muted">{chosen.length} of {data.proposals.length} lines{created.length ? `, ${created.length} new account${created.length === 1 ? '' : 's'}` : ''}</span>
           {created.length > 0 && tab === 'lines'
             ? <button className="btn primary" disabled={chosen.length === 0} onClick={() => setTab('accounts')}>Next: review {created.length} new account{created.length === 1 ? '' : 's'}</button>
@@ -368,19 +368,19 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
   );
 }
 
-function MatchPanel({ line, fmt, onDone, onCancel }: { line: BankLine; fmt: Fmt; onDone: (m: string) => void; onCancel: () => void }) {
+function MatchPanel({ line, fmt, go, onDone, onCancel }: { line: BankLine; fmt: Fmt; go: Go; onDone: (m: string) => void; onCancel: () => void }) {
   const sug = useGet<BankSuggestion[]>(`/api/bank/lines/${line.id}/suggestions`);
   const [error, setError] = useState<string | null>(null);
   const pick = async (s: BankSuggestion) => {
-    try { await api('POST', `/api/bank/lines/${line.id}/match`, s.kind === 'payment' ? { paymentId: s.id } : { billPaymentId: s.id }); onDone('Matched.'); } catch (e) { fail(e, setError); }
+    try { await api('POST', `/api/bank/lines/${line.id}/match`, s.kind === 'payment' ? { paymentId: s.id } : s.kind === 'receipt' ? { entryId: s.id } : { billPaymentId: s.id }); onDone(s.kind === 'receipt' ? 'Linked to the receipt. No second entry is made.' : 'Matched.'); } catch (e) { fail(e, setError); }
   };
   return (
     <div style={{ padding: '6px 0' }}>
       <Err msg={error ?? sug.error} />
-      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'} for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet.</div>
+      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'}, and receipts read from mail, for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet. A receipt already has its entry, so linking it makes no second one.</div>
       {!sug.data ? <span className="muted">Looking…</span> : sug.data.length === 0 ? <p className="muted">Nothing in the books fits. Make an entry for this line instead.</p> :
-        <table><tbody>{sug.data.map((s) => <tr key={s.id}><td>{s.kind === 'payment' ? 'Payment' : 'Bill payment'} #{s.number}</td><td>{s.party}</td><td>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</td><td>{s.reference}</td><td><button className="btn primary" onClick={() => void pick(s)}>Match</button></td></tr>)}</tbody></table>}
-      <button className="btn cancel" style={{ marginTop: 6 }} onClick={onCancel}>Cancel</button>
+        <table><tbody>{sug.data.map((s) => <tr key={s.id}><td>{s.kind === 'payment' ? 'Payment' : s.kind === 'bill_payment' ? 'Bill payment' : s.kind === 'receipt' ? 'Receipt' : 'Invoice'}{s.number ? ` #${s.number}` : s.kind === 'bill' ? ' (draft)' : ''}</td><td>{s.party}</td><td>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</td><td>{s.reference}</td><td>{s.kind === 'bill' ? <><span className="muted small">Not paid yet. Record the payment on the bill, then it matches here. </span><button className="btn" onClick={() => go('bills', { id: s.id })}>Open bill</button></> : <button className="btn primary" onClick={() => void pick(s)}>{s.kind === 'receipt' ? 'Link' : 'Match'}</button>}</td></tr>)}</tbody></table>}
+      <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" style={{ marginTop: 6 }} onClick={onCancel}>Cancel</button>
     </div>
   );
 }
@@ -398,7 +398,7 @@ function CodePanel({ line, accounts, onDone, onCancel }: { line: BankLine; accou
       <div className="row" style={{ alignItems: 'flex-end' }}>
         <div><label className="f">The other side</label><Combobox value={accountId} onChange={(v) => setAccountId(v)}><option value="">Choose an account…</option>{choices.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></div>
         <div style={{ flex: 1 }}><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} maxLength={200} onChange={(e) => setMemo(e.target.value)} /></div>
-        <button className="btn primary" disabled={!accountId} onClick={() => void go()}>Make the draft</button><button className="btn cancel" onClick={onCancel}>Cancel</button>
+        <button className="btn primary" disabled={!accountId} onClick={() => void go()}>Make the draft</button><button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>
       </div>
     </div>
   );
@@ -413,7 +413,7 @@ function IgnorePanel({ line, onDone, onCancel }: { line: BankLine; onDone: (m: s
       <Err msg={error} />
       <div className="row" style={{ alignItems: 'flex-end' }}>
         <div style={{ flex: 1 }}><label className="f">Why is this line not for the books?</label><input placeholder="Reason" style={{ width: '100%' }} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} /></div>
-        <button className="btn primary" disabled={!reason.trim()} onClick={() => void go()}>Ignore</button><button className="btn cancel" onClick={onCancel}>Cancel</button>
+        <button className="btn primary" disabled={!reason.trim()} onClick={() => void go()}>Ignore</button><button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>
       </div>
     </div>
   );
@@ -511,7 +511,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
       <div className="row"><h1>Import a statement</h1></div>
       <ol aria-label="Steps" style={{ display: 'flex', gap: 8, listStyle: 'none', padding: 0, margin: '4px 0 14px', flexWrap: 'wrap' }}>
         {steps.map((t, i) => (
-          <li key={t} aria-current={step === i + 1 ? 'step' : undefined} style={{ padding: '4px 12px', borderRadius: 99, border: '1px solid var(--line)', fontWeight: step === i + 1 ? 700 : 400, opacity: step < i + 1 ? 0.55 : 1 }}>
+          <li key={t} aria-current={step === i + 1 ? 'step' : undefined} style={{ padding: '4px 12px', borderRadius: 0, border: '1px solid var(--line)', fontWeight: step === i + 1 ? 700 : 400, opacity: step < i + 1 ? 0.55 : 1 }}>
             {step > i + 1 ? '✓ ' : `${i + 1}. `}{t}
           </li>))}
       </ol>
@@ -564,7 +564,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
           <div style={{ display: 'grid', gap: 12, marginTop: 8 }}>
             <div style={{ minWidth: 0 }}><Field label="Account" error={errs.account}><Combobox ariaLabel="Account" width="100%" value={accountId} options={choices.map((a) => ({ value: a.id, label: `${a.code} ${a.name}`, hint: a.type === 'liability' ? 'card' : undefined }))} onChange={(v) => { setAccountId(v); setPreview(null); const card = accounts.find((a) => a.id === v)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }} /></Field></div>
             <div style={{ minWidth: 0 }}><Field label="CSV or PDF file" error={errs.file}>{filename && (csv || pdf)
-              ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 4px 0 10px', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)', minWidth: 0 }}>
+              ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 4px 0 10px', border: '1px solid var(--line)', borderRadius: 0, background: 'var(--panel)', minWidth: 0 }}>
                 <span title={filename} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{filename}</span>
                 <button type="button" className="btn trash" aria-label={`Remove ${filename}`} title="Remove this file" onClick={() => void removeFile()} style={{ display: 'grid', placeItems: 'center', width: 28, height: 28, padding: 0, border: 'none', background: 'transparent', flex: 'none' }}>
                   <svg style={{ display: 'block' }} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6" /></svg>
@@ -633,7 +633,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
       </>}
       </div>
       <div className="row" style={{ borderTop: '1px solid var(--line)', paddingTop: 12, marginTop: 12 }}>
-        <button className="btn cancel" onClick={onCancel}>Cancel</button>
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>
         <span className="spacer" />
         {step > 1 && <button className="btn" onClick={() => setStep((step - 1) as 1 | 2 | 3)}>Back: {['file', 'preview', 'verify'][step - 2]}</button>}
         {step === 1 && <button className="btn primary" disabled={busy} onClick={next}>Next: preview</button>}

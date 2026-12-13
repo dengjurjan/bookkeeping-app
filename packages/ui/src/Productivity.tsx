@@ -53,7 +53,7 @@ function FilePreview({ file, onClose }: { file: AttachmentInfo; onClose: () => v
       </div>
       <div className="row" style={{ marginTop: 10 }}>
         <span className="spacer" />
-        <button className="btn" onClick={() => downloadFile(`/api/attachments/${file.id}/download`, file.filename).catch((x) => fail(x, setError))}>Download</button>
+        <button data-icon="download" title="Download" aria-label="Download" className="btn" onClick={() => downloadFile(`/api/attachments/${file.id}/download`, file.filename).catch((x) => fail(x, setError))}>Download</button>
         <button className="btn primary" onClick={onClose}>Close</button>
       </div>
     </Modal>
@@ -94,7 +94,7 @@ export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: st
         <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
           <tr key={a.id}><td><a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
             <td className="muted">{kb(a.size)} · {fd(a.createdAt.slice(0, 10))} · {a.createdBy}</td>
-            <td className="num">{a.canDelete ? <button className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
+            <td className="num">{a.canDelete ? <button data-icon="trash" title="Remove" aria-label="Remove" className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
               : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}
         </tbody></table>
       )}
@@ -257,20 +257,20 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
                 <td className="num"><input placeholder="0.00" className="amt" style={{ width: 100 }} value={l.unitPrice} disabled={!can} onChange={(e) => setLine(i, { unitPrice: e.target.value })} /></td>
                 <td><Combobox value={l.accountId} disabled={!can} onChange={(v) => setLine(i, { accountId: v })}><option value="">Choose…</option>{acctList.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></td>
               </>)}
-              <td>{can && lines.length > 1 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
+              <td>{can && lines.length > 1 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
           </tbody>
         </table>
-        {can && <div style={{ paddingTop: 10 }}><button className="btn" onClick={() => setLines((ls) => [...ls, { description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }])}>Add line</button></div>}
+        {can && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, { description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }])}>Add line</button></div>}
         <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>The engine checks the document this would create (amounts, accounts, balance) when you save, exactly as if you had entered it by hand. {used && 'The first date and repeat interval are fixed because this template has already created documents.'}</p>
       </div>
       {actionsRow(<>
-        <button className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
         {t && t.status !== 'finished' && (t.active
           ? <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/pause`, {}))}>Pause</button>
           : <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/recurring/${id}/resume`, {}))}>Resume</button>)}
         {t && t.active && t.due > 0 && <button className="btn" disabled={!can} onClick={() => act(async () => { const r = await api<RunResult>('POST', `/api/recurring/${id}/run`, {}); if (r.errors.length) setError(`Stopped: ${r.errors[0].message}`); else toast(`Created ${r.created.length}.`); })}>Run now ({t.due})</button>}
-        {t && !t.hasRuns && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
+        {t && !t.hasRuns && <button data-icon="trash" title="Delete" aria-label="Delete" className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void act(() => api('DELETE', `/api/recurring/${id}`), onBack); }}>Delete</button>}
         <button className="btn primary" disabled={!can || !name.trim()} onClick={save}>{isNew ? 'Create template' : 'Save changes'}</button>
       </>)}
       {t && (runs.data ?? []).length > 0 && (
@@ -292,12 +292,77 @@ const RECORD_LABELS: Record<string, string> = {
   accounts: 'Chart of accounts', customers: 'Customers', vendors: 'Vendors', tax_rates: 'Tax rates', invoices: 'Invoices (one row per line)', credit_memos: 'Credit memos',
   bills: 'Bills', vendor_credits: 'Vendor credits', payments: 'Customer payments', bill_payments: 'Vendor payments', journal: 'Journal (every line)',
 };
+const RECORD_ABOUT: Record<string, string> = {
+  accounts: 'Every account in the chart: code, name and type.',
+  customers: 'Your customers with their contact details and payment terms.',
+  vendors: 'Your vendors with their contact details and payment terms.',
+  tax_rates: 'The tax rates, the account each posts to, and whether it is still in use.',
+  invoices: 'Every invoice, one row per invoice line.',
+  credit_memos: 'Every credit memo you issued to customers.',
+  bills: 'Every bill from your vendors.',
+  vendor_credits: 'Every credit your vendors gave you.',
+  payments: 'Every payment received from customers.',
+  bill_payments: 'Every payment you made to vendors.',
+  journal: 'Every posted journal entry, one row per debit or credit line.',
+};
+const REPORT_ABOUT: Record<string, string> = {
+  trial_balance: 'Debit and credit totals for every account as of the "to" date.',
+  income_statement: 'Revenue, expenses and net income between the two dates, on the basis chosen.',
+  balance_sheet: 'Assets, liabilities and equity as of the "to" date.',
+  cash_flow: 'Where cash came from and went between the two dates, with opening and closing cash.',
+  sales_tax: 'Taxable sales, tax charged, credits and net tax due for each rate.',
+  ar_aging: 'What each customer owes you, grouped by how overdue it is.',
+  ap_aging: 'What you owe each vendor, grouped by how overdue it is.',
+};
+function ExportRows({ names, about, labels, can, dl }: { names: string[]; about: Record<string, string>; labels: Record<string, string>; can: boolean; dl: (n: string) => void }) {
+  return (
+    <div className="exportlist scrolltable">
+      {names.map((n) => (
+        <div className="exportrow" key={n}>
+          <div><b>{labels[n] ?? n}</b><div className="muted">{about[n] ?? ''}</div></div>
+          <button type="button" className="btn" data-icon="download" disabled={!can} title={can ? `Download ${labels[n] ?? n} as CSV` : 'Your role may not export data'} aria-label={`Download ${labels[n] ?? n}`} onClick={() => dl(n)}>Download</button>
+        </div>
+      ))}
+    </div>
+  );
+}
 const REPORT_LABELS: Record<string, string> = {
   trial_balance: 'Trial balance', income_statement: 'Income statement', balance_sheet: 'Balance sheet', cash_flow: 'Cash flow', sales_tax: 'Sales tax', ar_aging: 'Receivables aging', ap_aging: 'Payables aging',
 };
 const IMPORT_LABELS: Record<string, string> = {
   accounts: 'Chart of accounts', customers: 'Customers', vendors: 'Vendors', open_invoices: 'Open invoices (money owed to you)', open_bills: 'Open bills (money you owe)', journal_entries: 'Journal entries (as drafts)',
 };
+
+/** Reads CSV text into rows: quoted fields, doubled quotes and line breaks inside quotes. */
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = []; let row: string[] = []; let cell = ''; let q = false;
+  const src = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (q) { if (c === '"') { if (src[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && src[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.some((x) => x.trim())) rows.push(row); row = []; }
+    else cell += c;
+  }
+  row.push(cell); if (row.some((x) => x.trim())) rows.push(row);
+  return rows;
+}
+
+function CsvPreview({ name, csv, onClose }: { name: string; csv: string; onClose: () => void }) {
+  const rows = useMemo(() => parseCsvRows(csv), [csv]);
+  const head = rows[0] ?? []; const body = rows.slice(1); const shown = body.slice(0, 200);
+  return (
+    <Modal title={`Preview of ${name}`} onClose={onClose} dismissible={false} wide sharp>
+      <p className="muted" style={{ marginTop: 0 }}>{body.length} row{body.length === 1 ? '' : 's'}, {head.length} column{head.length === 1 ? '' : 's'}. Nothing is imported from here.{body.length > shown.length ? ` Showing the first ${shown.length}.` : ''}</p>
+      <div className="scrolltable" style={{ maxHeight: '55vh', overflow: 'auto', border: '1px solid var(--line)' }}>
+        <table><thead><tr><th>#</th>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+          <tbody>{shown.map((r, i) => <tr key={i}><td className="muted">{i + 2}</td>{head.map((_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody></table>
+      </div>
+      <ModalActions><button data-icon="x" title="Close" aria-label="Close" type="button" className="btn cancel" onClick={onClose}>Close</button></ModalActions>
+    </Modal>
+  );
+}
 
 export function DataScreen({ fmt }: { fmt: Fmt }) {
   void fmt;
@@ -313,6 +378,10 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
   const [previewedText, setPreviewedText] = useState('');
   const [done, setDone] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<'export' | 'full' | 'import'>('export');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [showCsv, setShowCsv] = useState(false);
+  const [sub, setSub] = useState<'records' | 'reports'>('records');
   const [exportPw, setExportPw] = useState('');
   const exportWeak = exportPw ? passwordIssue(exportPw) : null;
   const def = info.data?.[kind];
@@ -336,22 +405,29 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
     <>
       <h1 className="sronly">Data</h1>
       <p className="sub">Take your books out in open formats, and bring setup data in from a spreadsheet.</p>
+      <div className="tabs" role="tablist" aria-label="Data" style={{ marginBottom: 12 }}>
+        {([['export', 'Export to CSV'], ['full', 'Full export'], ['import', 'Import from CSV']] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
       <Err msg={error} />
-      <div className="card">
-        <b>Export to CSV</b>
-        <p className="muted" style={{ margin: '4px 0 10px' }}>Opens in Excel, Numbers or Google Sheets. Text that could run as a formula is made harmless. Reports use the dates below.</p>
+      {tab === 'export' && <FitCard>
+        <p className="muted" style={{ margin: '4px 0 10px' }}>Opens in Excel, Numbers or Google Sheets. Text that could run as a formula is made harmless. Reports use the dates on the Reports tab.</p>
+        <div className="tabs" role="tablist" aria-label="Export" style={{ marginBottom: 10 }}>
+          {(['records', 'reports'] as const).map((id) => <button key={id} type="button" role="tab" aria-selected={sub === id} className={sub === id ? 'on' : ''} onClick={() => setSub(id)}>{id === 'records' ? 'Records' : 'Reports'}</button>)}
+        </div>
+        {sub === 'records' && <ExportRows names={names.data?.records ?? []} about={RECORD_ABOUT} labels={RECORD_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}`, `${n}.csv`)} />}
+        {sub === 'reports' && <>
         <div className="row" style={{ marginBottom: 10 }}>
           <label className="muted">From <DateInput value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
           <label className="muted">To (or as of) <DateInput value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
           <label className="muted">Income statement <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
         </div>
-        <div className="f" style={{ marginBottom: 4 }}>Records</div>
-        <div className="row" style={{ flexWrap: 'wrap', marginBottom: 10 }}>{(names.data?.records ?? []).map((n) => <button key={n} className="btn" disabled={!can('data.export')} title={can('data.export') ? '' : 'Your role may not export data'} onClick={() => dl(`/api/export/csv/${n}`, `${n}.csv`)}>{RECORD_LABELS[n] ?? n}</button>)}</div>
-        <div className="f" style={{ marginBottom: 4 }}>Reports</div>
-        <div className="row" style={{ flexWrap: 'wrap' }}>{(names.data?.reports ?? []).map((n) => <button key={n} className="btn" disabled={!can('data.export')} title={can('data.export') ? '' : 'Your role may not export data'} onClick={() => dl(`/api/export/csv/${n}${qs ? '?' + qs : ''}`, `${n}.csv`)}>{REPORT_LABELS[n] ?? n}</button>)}</div>
-      </div>
-      <div className="card">
-        <b>Full export (leave with everything)</b>
+        <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qs ? '?' + qs : ''}`, `${n}.csv`)} />
+        </>}
+      </FitCard>}
+      {tab === 'full' && <div className="card">
+        <b>Leave with everything</b>
         <p className="muted" style={{ margin: '4px 0 10px' }}>One ZIP with every record as CSV, the complete audit trail, every attached file as it was stored, a README and a manifest that fingerprints each file. Readable without this program. Owners only.</p>
         <div className="row" style={{ alignItems: 'flex-end' }}>
           <div style={{ minWidth: 260 }}><label className="f">Password (optional)</label>
@@ -359,24 +435,31 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
           <button className="btn primary" disabled={!can('files.manage') || !!exportWeak} title={can('files.manage') ? '' : 'Only an owner can do this'} onClick={() => (exportPw ? downloadFilePost('/api/export/full', { password: exportPw }, 'books-export.zip.obx') : downloadFile('/api/export/full', 'books-export.zip')).then(() => setExportPw('')).catch((e) => fail(e, setError))}>{exportPw ? 'Download protected export' : 'Download the full export'}</button>
         </div>
         <p className="muted" style={{ margin: '8px 0 0' }}>{exportPw ? 'The file is sealed with this password and can only be opened with it. Keep the password safe: it cannot be recovered.' : 'Without a password the ZIP holds all your records in plain text. Keep it somewhere safe.'}</p>
-      </div>
-      <div className="card">
-        <b>Import from CSV</b>
+      </div>}
+      {tab === 'import' && <div className="card">
         <p className="muted" style={{ margin: '4px 0 10px' }}>The file is checked against the same rules as typing it in. A preview changes nothing. If any row has a problem, nothing is imported.</p>
-        <div className="row" style={{ alignItems: 'flex-end' }}>
+        <div className="row importrow">
           <div><label className="f">What are you importing?</label>
             <Combobox value={kind} onChange={(v) => { setKind(v); setPreview(null); setDone(null); }}>{Object.keys(info.data ?? {}).map((k) => <option key={k} value={k}>{IMPORT_LABELS[k] ?? k}</option>)}</Combobox></div>
-          <div><label className="f">CSV file</label><input type="file" accept=".csv,text/csv" onChange={(e) => void pick(e.target.files?.[0])} /></div>
-          {def && <button className="btn" onClick={() => {
-            const blob = new Blob([def.example], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${kind}-example.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
-          }}>Download an example</button>}
         </div>
         {def && <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>Columns: {def.columns.map((c) => c.required ? `${c.name} (required)` : c.name).join(', ')}. {def.help}</div>}
-        {fileName && <div className="muted" style={{ marginTop: 6 }}>{fileName} · {csv.split(/\r?\n/).filter((l) => l.trim()).length - 1} rows</div>}
-        <div className="row" style={{ marginTop: 10 }}>
-          <button className="btn" disabled={busy || !csv || !can('read')} onClick={() => call('preview')}>Check the file</button>
-          <button className="btn primary" disabled={busy || !ready} title={ready ? '' : 'Check the file first; it must have no problems'} onClick={() => call('run')}>Import {preview && ready ? `${preview.created} row${preview.created === 1 ? '' : 's'}` : ''}</button>
+        <div className="row importrow" style={{ marginTop: 10 }}>
+          <div><label className="f">CSV file</label>
+            <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} />
+            <div className="filepick">
+              <button type="button" className="btn" data-icon="attach" title="Choose a CSV file" aria-label="Choose a CSV file" onClick={() => fileRef.current?.click()}>Choose a CSV file</button>
+              <span className={'filename' + (fileName ? '' : ' muted')}>{fileName ? `${fileName} · ${csv.split(/\r?\n/).filter((l) => l.trim()).length - 1} rows` : 'No file chosen'}</span>
+            </div></div>
+          <div><label className="f">Check</label><button type="button" className="btn" data-icon="check" disabled={busy || !csv || !can('read')} title="Check the file" aria-label="Check the file" onClick={() => call('preview')}>Check the file</button></div>
+          {def && <div style={{ marginLeft: 'auto', textAlign: 'right' }}><label className="f">Example</label><button type="button" className="btn" data-icon="download" title="Download an example file" aria-label="Download an example file" onClick={() => {
+            const blob = new Blob([def.example], { type: 'text/csv' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${kind}-example.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
+          }}>Download an example file</button></div>}
         </div>
+        <div className="row importrow" style={{ marginTop: 10 }}>
+          <div><button type="button" className="btn addbtn" disabled={!csv} title={csv ? 'Look at what is in the file' : 'Choose a file first'} onClick={() => setShowCsv(true)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>Preview</button></div>
+          <div><button className="btn primary addbtn" disabled={busy || !ready} title={ready ? '' : 'Check the file first; it must have no problems'} onClick={() => call('run')}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" /></svg>Import {preview && ready ? `${preview.created} row${preview.created === 1 ? '' : 's'}` : ''}</button></div>
+        </div>
+        {showCsv && <CsvPreview name={fileName} csv={csv} onClose={() => setShowCsv(false)} />}
         {preview && (
           <div style={{ marginTop: 10 }}>
             {preview.errors.length === 0 ? <div className="banner ok">All {preview.rows} rows are fine ({preview.created} would be created). Nothing has been changed yet.{preview.preview.length > 0 && <div className="muted">For example: {preview.preview.join(' · ')}</div>}</div>
@@ -385,7 +468,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
             {preview.errors.length > 100 && <div className="muted">Showing the first 100.</div>}
           </div>
         )}
-      </div>
+      </div>}
     </>
   );
 }

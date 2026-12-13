@@ -68,7 +68,7 @@ export function AutoBackups({ reloadKey, onChanged }: { reloadKey: unknown; onCh
           </div>
         ))}
         <button className="btn primary" disabled={!changed || bad.length > 0} onClick={save}>Save</button>
-        {changed && <button className="btn cancel" onClick={() => setDraft(Object.fromEntries(LABELS.map(([k]) => [k, String(st.tiers[k])])) as Record<keyof Tiers, string>)}>Cancel</button>}
+        {changed && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={() => setDraft(Object.fromEntries(LABELS.map(([k]) => [k, String(st.tiers[k])])) as Record<keyof Tiers, string>)}>Cancel</button>}
       </div>
       {bad.length > 0 && <div className="muted" style={{ color: 'var(--bad)' }}>Use whole numbers inside the limits shown: {bad.map(([, l]) => l).join(', ')}.</div>}
 
@@ -77,7 +77,7 @@ export function AutoBackups({ reloadKey, onChanged }: { reloadKey: unknown; onCh
         {st.second ? (
           <div className="row"><code style={{ overflowWrap: 'anywhere' }}>{st.second.path}</code><span className="spacer" />
             {window.booksDesktop && <button className="btn" onClick={chooseFolder}>Change…</button>}
-            <button className="btn" onClick={async () => { if (await confirmBox('Remove the second place? Backups already copied there stay where they are, but no more are copied or cleaned up.', { label: 'Remove', danger: true })) await put({ second: null }, 'The second place was removed.'); }}>Remove</button></div>
+            <button data-icon="trash" title="Remove" aria-label="Remove" className="btn" onClick={async () => { if (await confirmBox('Remove the second place? Backups already copied there stay where they are, but no more are copied or cleaned up.', { label: 'Remove', danger: true })) await put({ second: null }, 'The second place was removed.'); }}>Remove</button></div>
         ) : window.booksDesktop ? (
           <div className="row"><span className="muted">None</span><span className="spacer" /><button className="btn" onClick={chooseFolder}>Choose folder…</button></div>
         ) : (

@@ -12,7 +12,7 @@ export function ReasonModal({ title, prompt, confirmLabel, onConfirm, onClose }:
           <textarea placeholder="Reason" autoFocus rows={3} value={reason} onChange={(e) => setReason(e.target.value)} style={{ display: 'block', width: '100%', marginTop: 6 }} />
         </label>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form="reason-form" className="btn primary" disabled={!ok}>{confirmLabel}</button>
         </ModalActions>
       </form>

@@ -363,7 +363,8 @@ export function createBank(ctx: BankCtx) {
       l.state, l.payment_id, l.bill_payment_id, l.entry_id, l.note, l.decided_at, u.name AS decided_by,
       s.filename AS statement,
       p.number AS payment_number, c.name AS customer, bp.number AS bill_payment_number, v.name AS vendor,
-      e.number AS entry_number, e.status AS entry_status
+      e.number AS entry_number, e.status AS entry_status,
+      EXISTS (SELECT 1 FROM mail_entry_drafts md WHERE md.entry_id = l.entry_id) AS from_receipt
     FROM bank_lines l
     JOIN bank_statements s ON s.id = l.statement_id
     LEFT JOIN users u ON u.id = l.decided_by
@@ -376,7 +377,7 @@ export function createBank(ctx: BankCtx) {
     note: r.note, decidedAt: r.decided_at, decidedBy: r.decided_by,
     match: r.payment_id ? { kind: 'payment', id: r.payment_id, number: r.payment_number, party: r.customer }
       : r.bill_payment_id ? { kind: 'bill_payment', id: r.bill_payment_id, number: r.bill_payment_number, party: r.vendor } : null,
-    entry: r.entry_id ? { id: r.entry_id, number: r.entry_number, status: r.entry_status } : null,
+    entry: r.entry_id ? { id: r.entry_id, number: r.entry_number, status: r.entry_status, fromReceipt: r.from_receipt === 1 || r.from_receipt === 1n } : null,
   });
   function listLines(q: { accountId?: string; statementId?: string; state?: string; limit?: number; offset?: number } = {}) {
     requirePerm('read');
@@ -442,6 +443,24 @@ export function createBank(ctx: BankCtx) {
            AND p.id NOT IN (SELECT bill_payment_id FROM bank_lines WHERE bill_payment_id IS NOT NULL)
          ORDER BY days, p.number DESC LIMIT 10`).all(l.date, l.account_id, -amount, l.date) as Row[]).map((r) => ({ kind: 'bill_payment', ...r })));
     }
+    // A receipt read from mail already made the entry for this money: the line can be that entry, so it is entered once.
+    const net = `(SELECT COALESCE(SUM(l.debit) - SUM(l.credit), 0) FROM journal_lines l WHERE l.entry_id = e.id AND l.account_id = ?)`;
+    out.push(...(db.prepare(
+      `SELECT e.id, e.number, e.date, e.status AS method, COALESCE(NULLIF(g.sender_name, ''), g.sender_address) AS party, g.subject AS reference, abs(julianday(e.date) - julianday(?)) AS days
+       FROM mail_entry_drafts d JOIN journal_entries e ON e.id = d.entry_id JOIN mail_captures c ON c.id = d.capture_id JOIN mail_messages g ON g.id = c.message_id
+       WHERE e.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)
+         AND e.id NOT IN (SELECT entry_id FROM bank_lines WHERE entry_id IS NOT NULL)
+         AND ${net} = ? AND abs(julianday(e.date) - julianday(?)) <= 30
+       ORDER BY days, e.date DESC LIMIT 10`).all(l.date, l.account_id, amount, l.date) as Row[]).map((r) => ({ kind: 'receipt', ...r })));
+    // An invoice that would be this payment is only shown: money is paid through the bill, and then the payment matches here.
+    if (amount < 0n) {
+      out.push(...(db.prepare(
+        `SELECT b.id, b.number, b.bill_date AS date, b.status AS method, v.name AS party, b.vendor_ref AS reference, abs(julianday(b.bill_date) - julianday(?)) AS days
+         FROM bills b JOIN vendors v ON v.id = b.vendor_id
+         WHERE ((b.status = 'posted' AND EXISTS (SELECT 1 FROM bill_balances bb WHERE bb.bill_id = b.id AND bb.balance = ?)) OR (b.status = 'draft' AND b.total = ?))
+           AND abs(julianday(b.bill_date) - julianday(?)) <= 90
+         ORDER BY days, b.bill_date DESC LIMIT 5`).all(l.date, -amount, -amount, l.date) as Row[]).map((r) => ({ kind: 'bill', ...r })));
+    }
     return out.map((r) => ({ kind: r.kind as string, id: r.id as string, number: r.number as number | null, date: r.date as string, party: r.party as string, reference: r.reference as string, method: r.method as string, daysApart: Math.round(Number(r.days)) }));
   }
 
@@ -451,7 +470,20 @@ export function createBank(ctx: BankCtx) {
     const l = lineRow(id);
     requireNew(l);
     const amount = num(l.amount);
-    const bad = (message: string, status = 422) => refuse(status, 'cannot_match', message, [{ path: m.paymentId ? 'paymentId' : 'billPaymentId', message }]);
+    const bad = (message: string, status = 422) => refuse(status, 'cannot_match', message, [{ path: m.paymentId ? 'paymentId' : m.entryId ? 'entryId' : 'billPaymentId', message }]);
+    if (m.entryId) {
+      const e = db.prepare('SELECT e.status, e.reversal_of, e.date FROM mail_entry_drafts d JOIN journal_entries e ON e.id = d.entry_id WHERE e.id = ?').get(m.entryId) as Row | undefined;
+      if (!e) throw bad('That is not an entry made from a receipt', 404);
+      if (e.reversal_of || db.prepare('SELECT 1 FROM journal_entries WHERE reversal_of = ?').get(m.entryId)) throw bad('That entry was reversed');
+      const moved = num((db.prepare('SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS n FROM journal_lines WHERE entry_id = ? AND account_id = ?').get(m.entryId, l.account_id) as Row).n);
+      if (moved !== amount) throw bad(`That receipt moves this account by ${show(moved)}, not ${show(amount)}`);
+      if (db.prepare('SELECT 1 FROM bank_lines WHERE entry_id = ?').get(m.entryId)) throw bad('That receipt is already linked to another bank line', 409);
+      tx(() => {
+        decide(id, { state: 'drafted', entry_id: m.entryId });
+        ctx.log('bank_lines', id, 'link_receipt', { entryId: m.entryId, amount: show(amount), date: l.date });
+      });
+      return lineDto(lineRow(id));
+    }
     if (m.paymentId) {
       const p = db.prepare('SELECT status, account_id, amount, date FROM payments WHERE id = ?').get(m.paymentId) as Row | undefined;
       if (!p) throw bad('That payment does not exist', 404);
@@ -620,6 +652,10 @@ export function createBank(ctx: BankCtx) {
     requirePerm('bank.write');
     const l = lineRow(id);
     if (l.state === 'new') return lineDto(l);
+    if (l.state === 'drafted' && (l.from_receipt === 1 || l.from_receipt === 1n)) {
+      // the entry belongs to the receipt, not to the line: undoing only lets go of it
+      return tx(() => { decide(id, { state: 'new' }); ctx.log('bank_lines', id, 'undo', { was: 'linked_receipt', entryId: l.entry_id }); return lineDto(lineRow(id)); });
+    }
     if (l.state === 'drafted') {
       if (l.entry_status !== 'draft')
         throw refuse(409, 'entry_posted', 'The entry made from this line is posted and locked. To undo it, reverse that entry in the journal.');

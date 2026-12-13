@@ -135,7 +135,7 @@ export function ConnectScreen({ onConnected, onBack, notice }: { onConnected: ()
         <label className="f" htmlFor="hub-name">Name of this computer <span className="muted">(optional)</span></label>
         <input id="hub-name" placeholder="Shown in the server's list" autoComplete="off" style={{ width: '100%', marginBottom: 14 }} value={name} onChange={(e) => setName(e.target.value)} />
         <div style={{ display: 'flex', gap: 8 }}>
-          {onBack && <button type="button" className="btn" onClick={onBack} disabled={busy}>Back</button>}
+          {onBack && <button data-icon="back" title="Back" aria-label="Back" type="button" className="btn" onClick={onBack} disabled={busy}>Back</button>}
           <button className="btn primary" disabled={busy || !address || !code || !fingerprint} style={{ flex: 1 }}>{busy ? 'Connecting…' : 'Connect'}</button>
         </div>
       </form>

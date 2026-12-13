@@ -1,4 +1,5 @@
 import { confirmWithOthers } from './Live.tsx';
+import { AddBtn } from './AddBtn.tsx';
 import { AutoBackups } from './AutoBackups.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { useCallback, useEffect, useState } from 'react';
@@ -48,7 +49,7 @@ function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel
       <label className="f" style={{ marginTop: 10 }}>Type <b>{expected}</b> to confirm</label>
       <input placeholder="Type it exactly to confirm" style={{ width: '100%' }} autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && typed === expected && !busy) void go(); }} />
       <ModalActions>
-        <button className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
         <button className="btn danger" disabled={busy || typed !== expected} onClick={() => void go()}>{busy ? 'Deleting…' : 'Delete company'}</button>
       </ModalActions>
     </Modal>
@@ -137,8 +138,8 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </>)}
         <ModalActions>
           {confirming
-            ? <button type="button" className="btn cancel" onClick={() => { setConfirming(false); setAgain(''); }} disabled={busy}>Back</button>
-            : <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>}
+            ? <button data-icon="back" title="Back" aria-label="Back" type="button" className="btn cancel" onClick={() => { setConfirming(false); setAgain(''); }} disabled={busy}>Back</button>
+            : <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>}
           <span className="spacer" />
           <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={weak ? (form.password ? weak : 'Enter a password, or untick the box above') : ''}>{confirming ? 'Verify and create company' : 'Create company'}</button>
         </ModalActions>
@@ -176,7 +177,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
     <>
       <Problem error={error} />
       <div className="card">
-        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button className="btn cancel" onClick={onCancel}>Cancel</button>}<button className="btn primary" onClick={() => setCreating(true)}>New company</button></div>
+        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}<AddBtn noun="Company" onClick={() => setCreating(true)} /></div>
         {files.length === 0 ? <p className="muted">No company files yet. Create the first one with New company.</p> : (
           <table style={{ marginTop: 8 }}>
             <thead><tr><th>Company</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
@@ -192,7 +193,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
                         <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
                       </span>
                     ) : <button className="btn" disabled={f.missing} onClick={() => open(f)}>Open</button>}
-                    {canDelete && <button className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
+                    {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current} title={f.current ? 'Open another company first, then delete this one' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
                   </td>
                 </tr>
               ))}
@@ -288,8 +289,8 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
                 <tr key={b.file}>
                   <td>{b.file} {b.encrypted && <span className="chip draft">🔒</span>}</td><td><span className={'chip' + (b.kind === 'safety' ? (b.healthOk === false ? ' rev' : ' draft') : '')} title={KIND_HINT[b.kind]}>{KIND[b.kind]}{b.kind === 'safety' && b.reason ? ` · before ${REASON[b.reason]}` : ''}</span></td><td className="muted">{when(b.modified)}</td><td className="num">{size(b.sizeBytes)}</td>
                   <td className="num">
-                    <button className="btn" onClick={() => downloadFile(`/api/company/backups/${encodeURIComponent(b.file)}`, b.file).catch((e) => fail(e, setError))}>Download</button>{' '}
-                    {b.kind === 'safety' && <><button className="btn danger" onClick={async () => {
+                    <button data-icon="download" title="Download" aria-label="Download" className="btn" onClick={() => downloadFile(`/api/company/backups/${encodeURIComponent(b.file)}`, b.file).catch((e) => fail(e, setError))}>Download</button>{' '}
+                    {b.kind === 'safety' && <><button data-icon="trash" title="Remove" aria-label="Remove" className="btn danger" onClick={async () => {
                       const why = b.healthOk === false ? 'The books did not check out after that, so this copy is being kept for you.' : b.healthOk === null ? 'The books have not been checked since, so this copy is still waiting to be proved unnecessary.' : 'The books checked out afterwards; it is removed by itself once a later backup has been made and checked.';
                       if (!(await confirmBox(`Remove this safety copy? It was made on ${when(b.modified)} before ${REASON[b.reason ?? 'period_close']}. ${why} This cannot be undone.`, { label: 'Remove', danger: true }))) return;
                       await run(async () => { await api('DELETE', `/api/company/backups/safety/${encodeURIComponent(b.file)}`); }, 'The safety copy was removed.');
@@ -361,7 +362,7 @@ export function VerifyPasswordModal({ title, action, password, onClose, onConfir
           <PasswordInput autoFocus placeholder="Type the password again" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
         </Field>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button>
           <span className="spacer" />
           <button type="submit" form="verify-password-form" className="btn primary" disabled={mismatch}>{action}</button>
         </ModalActions>
@@ -388,7 +389,7 @@ function RemoveEncryptionModal({ onClose, onRemoved }: { onClose: () => void; on
         <label className="f">Current password</label>
         <Field bare error={error ?? undefined}><PasswordInput autoFocus placeholder="Current password" autoComplete="off" style={{ width: '100%' }} value={current} onChange={(e) => { setCurrent(e.target.value); setError(null); }} /></Field>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
           <span className="spacer" />
           <button type="submit" form="remove-encryption-form" className="btn danger" disabled={!current || busy}>Remove encryption</button>
         </ModalActions>

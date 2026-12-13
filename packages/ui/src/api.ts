@@ -311,6 +311,6 @@ export type BankLine = {
   id: string; statementId: string; statement: string; accountId: string; seq: number; date: string; description: string; amount: string; balance: string | null;
   state: 'new' | 'matched' | 'drafted' | 'ignored'; note: string | null; decidedAt: string | null; decidedBy: string | null;
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string | null } | null;
-  entry: { id: string; number: number | null; status: string } | null;
+  entry: { id: string; number: number | null; status: string; fromReceipt: boolean } | null;
 };
-export type BankSuggestion = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };
+export type BankSuggestion = { kind: 'payment' | 'bill_payment' | 'receipt' | 'bill'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };

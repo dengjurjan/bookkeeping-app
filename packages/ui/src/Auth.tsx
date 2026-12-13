@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { AddBtn } from './AddBtn.tsx';
 import { FitCard } from './FitCard.tsx';
 import { Field } from './Field.tsx';
 import { Toggle } from './Toggle.tsx';
@@ -99,7 +100,7 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
   return (
     <>
       <h1 className="sronly">Users</h1>
-      <ListBar query={q} onQuery={setQ} what="users" tip="Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do."><button className="btn primary" disabled={!!cantAdd} title={cantAdd ?? ''} onClick={() => setAdding(true)}>New user</button></ListBar>
+      <ListBar query={q} onQuery={setQ} what="users" tip="Everyone's work is recorded under their own name in the audit trail. Roles decide what each person may do."><AddBtn noun="User" disabled={!!cantAdd} title={cantAdd ?? 'New user'} onClick={() => setAdding(true)} /></ListBar>
       <Problem error={error} issues={issues} />
       {adding && <NewUserModal onClose={() => setAdding(false)} onAdded={async (name) => { setAdding(false); toast(`Added ${name}.`); await load(); onChanged(); }} />}
       <FitCard>
@@ -176,7 +177,7 @@ function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (nam
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
         {form.role !== 'owner' && <div style={{ marginTop: 10 }}><Toggle checked={form.connector} onChange={(v) => setForm({ ...form, connector: v })} label="May connect a mailbox" /></div>}
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
           <span className="spacer" />
           <button type="submit" form="new-user-form" className="btn primary" disabled={busy || !!weak || !form.username.trim()}>Add user</button>
         </ModalActions>

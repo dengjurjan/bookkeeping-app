@@ -1,5 +1,6 @@
 // Sales screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { AddBtn } from './AddBtn.tsx';
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -123,7 +124,7 @@ export function NewPartyModal({ kind, defaultTerms, onClose, onCreated }: { kind
         </div>
         <div style={{ marginTop: 12 }}><label className="f">Notes</label><textarea placeholder="Notes" rows={2} style={{ width: '100%', font: 'inherit' }} value={form.notes} disabled={!can} onChange={(e) => set('notes', e.target.value)} /></div>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
           <button type="submit" form="new-party-form" className="btn primary" disabled={busy || !can || !form.name.trim()}>Create {kind}</button>
         </ModalActions>
       </form>
@@ -184,12 +185,12 @@ function CustomerView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab:
       <WorkingHere record={`customers/${id}`} />
       {conflict && <ConflictNotice message={conflict} onLoad={() => { loadedFor.current = null; setTaken((n) => n + 1); detail.reload(); }} />}
       <SlideoutActions>
-        {c && !c.hasDocuments && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
-        {c && !c.archived && <button className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
-        {c?.archived && <button className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
+        {c && !c.hasDocuments && <button data-icon="trash" title="Delete" aria-label="Delete" className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
+        {c && !c.archived && <button data-icon="archive" aria-label="Archive" className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
+        {c?.archived && <button data-icon="restore" title="Restore" aria-label="Restore" className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
         {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('creditmemos', { newFor: id })}>New credit memo</button>}
         {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('payments', { newFor: id })}>Record payment</button>}
-        {c && <button className="btn primary" disabled={!can || c.archived} onClick={() => go('invoices', { newFor: id })}>New invoice</button>}
+        {c && <AddBtn noun="Invoice" disabled={!can || c.archived} onClick={() => go('invoices', { newFor: id })} />}
       </SlideoutActions>
       <div hidden={tab !== 'details'}>
       {c?.archived && <div className="banner warn">This customer is archived. Restore it to use it again.</div>}
@@ -289,7 +290,7 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
       )}
       <h1 className="sronly">{kind === 'invoice' ? 'Invoices' : 'Credit memos'}</h1>
       <ListBar query={q} onQuery={setQ} what={kind === 'invoice' ? 'invoices' : 'credit memos'} tip={kind === 'invoice' ? 'Once posted, an invoice is locked. A mistake is fixed by voiding it and issuing a new one.' : 'A credit memo reduces what a customer owes. Apply it to an invoice or refund it.'} />
-      <div className="row" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} className={'btn' + (filter === f ? ' primary' : '')} onClick={() => setFilter(f)}>{f}</button>)}</div>
+      <div className="tabs" role="tablist" aria-label="Show" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} type="button" role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{f.charAt(0).toUpperCase() + f.slice(1)}</button>)}</div>
       <Err msg={list.error} />
       <FitCard>
         {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">Nothing here yet.</span>) : (
@@ -437,11 +438,11 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
               <td><Combobox value={l.taxRateId} disabled={!can} onChange={(v) => setLine(i, { taxRateId: v })}>
                 <option value="">No tax</option>{(taxRates.data ?? []).filter((t) => !t.archived || t.id === l.taxRateId).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.ratePercent}%)</option>)}</Combobox></td>
               <td className="num">{preview?.valid ? fmt(preview.lines[i]?.amount ?? '0') : <span className="muted">—</span>}</td>
-              <td>{can && lines.length > 1 && <button className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
+              <td>{can && lines.length > 1 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
           </tbody>
         </table>
-        {can && <div style={{ paddingTop: 10 }}><button className="btn" onClick={() => setLines((ls) => [...ls, blank()])}>Add line</button></div>}
+        {can && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, blank()])}>Add line</button></div>}
         <div className="totals">
           {preview?.valid ? (<><span>Subtotal<b>{fmt(preview.subtotal!)}</b></span><span>Tax<b>{fmt(preview.taxTotal!)}</b></span><span>Total<b>{fmt(preview.total!)}</b></span></>)
             : <span className="muted">{customerId ? `Complete the lines to see totals${preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}` : 'Choose a customer to begin'}</span>}
@@ -449,14 +450,14 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
       </div>
       {!doc ? (
         <ModalActions>
-          <button type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
           {postBlock && <span className="muted">{postBlock}</span>}
           <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
           <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
         </ModalActions>
       ) : (<>
         <SlideoutActions>
-          <button className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>
+          <button data-icon="trash" title="Delete draft" aria-label="Delete draft" className="btn danger" disabled={busy || !can} onClick={del}>Delete draft</button>
           <button className="btn" disabled={busy || !can || !canSave} title={canSave ? '' : 'Complete the form first'} onClick={() => save(false)}>Save draft</button>
           <button className="btn primary" disabled={busy || !can || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post {NOUN[kind]}</button>
         </SlideoutActions>
@@ -474,7 +475,7 @@ function VoidButton({ base, id, label, onDone }: { base: string; id: string; lab
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button className="btn danger" disabled={!can} onClick={() => setOpen(true)}>Void</button>
+      <button data-icon="void" title="Void" aria-label="Void" className="btn danger" disabled={!can} onClick={() => setOpen(true)}>Void</button>
       {open && <VoidModal base={base} id={id} label={label} onDone={() => { setOpen(false); onDone(); }} onClose={() => setOpen(false)} />}
     </>
   );
@@ -506,7 +507,7 @@ function VoidModal({ base, id, label, onDone, onClose }: { base: string; id: str
         <label className="f" style={{ marginTop: 10 }}>Reason</label>
         <input autoFocus style={{ width: '100%' }} value={reason} placeholder="At least 3 characters" onChange={(e) => setReason(e.target.value)} />
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form={fid} className="btn danger" disabled={blocked}>Void {label}</button>
         </ModalActions>
       </form>
@@ -555,7 +556,7 @@ function ApplyModal({ endpoint, title, o, onDone, onClose }: { endpoint: string;
           <div><label className="f">Date</label><Field bare error={issueAt(issues, 'date')}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
         </div>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form={fid} className="btn primary" disabled={!ready}>Apply</button>
         </ModalActions>
       </form>
@@ -609,7 +610,7 @@ function RefundModal({ customerId, sourceKind, sourceId, remainder, accounts, se
           <div style={{ flex: 1 }}><label className="f">Reference</label><input placeholder="Reference" style={{ width: '100%' }} value={reference} onChange={(e) => setReference(e.target.value)} /></div>
         </div>
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form={fid} className="btn primary" disabled={!ready}>Record refund</button>
         </ModalActions>
       </form>
@@ -654,7 +655,7 @@ function WriteOffModal({ invoiceId, balance, onDone, onClose }: { invoiceId: str
         <label className="f" style={{ marginTop: 10 }}>Reason</label>
         <input placeholder="Reason" style={{ width: '100%' }} value={reason} onChange={(e) => setReason(e.target.value)} />
         <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form={fid} className="btn danger" disabled={!ready}>Write off</button>
         </ModalActions>
       </form>
@@ -707,7 +708,7 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
         <div className="card"><b>Written off</b>
           <table style={{ marginTop: 6 }}><tbody>{(doc.writeOffs ?? []).map((w) => (
             <tr key={w.id}><td>{w.label}</td><td className="muted">{fd(w.date)} · {w.reason}</td><td className="num">{fmt(w.amount)}</td><td>{w.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{w.status === 'posted' && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/write-offs/${w.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
+              <td className="num">{w.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/write-offs/${w.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
@@ -715,7 +716,7 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
         <div className="card"><b>Refunded</b>
           <table style={{ marginTop: 6 }}><tbody>{(doc.refunds ?? []).map((r) => (
             <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{r.status === 'posted' && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this refund?'); if (reason) void act(() => api('POST', `/api/refunds/${r.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
+              <td className="num">{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this refund?'); if (reason) void act(() => api('POST', `/api/refunds/${r.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
@@ -850,7 +851,7 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
         </div>
       )}
       <ModalActions>
-        <button type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
         {block && <span className="muted">{block}</span>}
         <button className="btn primary" disabled={busy || !can || !!block} title={block ?? ''} onClick={async () => { setBusy(true); setError(null); try { const p = await api<Payment>('POST', '/api/payments', body); onOpen(p.id); } catch (e) { fail(e, setError, setIssues); } finally { setBusy(false); } }}>Record payment</button>
       </ModalActions>
@@ -890,7 +891,7 @@ function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { on
         <div className="card"><b>Refunded</b>
           <table style={{ marginTop: 6 }}><tbody>{(p.refunds ?? []).map((r) => (
             <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{r.status === 'posted' && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Void</button>}</td></tr>))}
+              <td className="num">{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
@@ -930,13 +931,13 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
               <td><input placeholder="Name" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></td>
               <td className="num"><input placeholder="0.00" className="amt" style={{ width: 80 }} disabled={editing.used} value={editing.ratePercent} onChange={(e) => setEditing({ ...editing, ratePercent: e.target.value })} />%</td>
               <td><Combobox disabled={editing.used} value={editing.accountId} onChange={(v) => setEditing({ ...editing, accountId: v })}>{liabilities.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></td>
-              <td className="num"><button className="btn primary" onClick={() => run(() => api('PUT', `/api/tax-rates/${t.id}`, { name: editing.name, ratePercent: editing.ratePercent, accountId: editing.accountId }))}>Save</button> <button className="btn cancel" onClick={() => setEditing(null)}>Cancel</button></td>
+              <td className="num"><button className="btn primary" onClick={() => run(() => api('PUT', `/api/tax-rates/${t.id}`, { name: editing.name, ratePercent: editing.ratePercent, accountId: editing.accountId }))}>Save</button> <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={() => setEditing(null)}>Cancel</button></td>
             </>) : (<>
               <td>{t.name} {t.archived && <span className="chip draft">archived</span>}</td><td className="num">{t.ratePercent}%</td><td className="muted">{t.accountCode} · {t.accountName}</td>
               <td className="num">
-                <button className="btn" disabled={!can} onClick={() => setEditing({ id: t.id, name: t.name, ratePercent: t.ratePercent, accountId: t.accountId, used: t.used })}>Edit</button>{' '}
+                <button data-icon="pencil" title="Edit" aria-label="Edit" className="btn" disabled={!can} onClick={() => setEditing({ id: t.id, name: t.name, ratePercent: t.ratePercent, accountId: t.accountId, used: t.used })}>Edit</button>{' '}
                 <button className="btn" disabled={!can} onClick={() => run(() => api('POST', `/api/tax-rates/${t.id}/${t.archived ? 'unarchive' : 'archive'}`))}>{t.archived ? 'Restore' : 'Archive'}</button>{' '}
-                {!t.used && <button className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void run(() => api('DELETE', `/api/tax-rates/${t.id}`)); }}>Delete</button>}
+                {!t.used && <button data-icon="trash" title="Delete" aria-label="Delete" className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${t.name}?`)) void run(() => api('DELETE', `/api/tax-rates/${t.id}`)); }}>Delete</button>}
               </td></>)}
           </tr>))}
         </tbody>
@@ -960,7 +961,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
   const cols: [keyof Aging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
     <FitCard>
-      <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ? fd(a.data.asOf) : 'today'}</span><span className="spacer" /><button className="btn" onClick={a.reload}>Refresh</button></div>
+      <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ? fd(a.data.asOf) : 'today'}</span><span className="spacer" /><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
         <div className="scrolltable">

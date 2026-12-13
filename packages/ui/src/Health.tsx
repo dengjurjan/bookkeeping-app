@@ -1,4 +1,5 @@
 // The health screen: "Check my books" in plain language, with what to do about anything that fails, plus a few housekeeping reminders.
+import { FitCard } from './FitCard.tsx';
 import { useEffect, useState } from 'react';
 import { api, type BackupFile, type BookCheck, type CompanyInfo } from './api.ts';
 import { Err, fail, useGet, type Go } from './Sales.tsx';
@@ -49,7 +50,7 @@ export function HealthScreen({ go }: { go: Go }) {
   const enc = company.data && company.data.open ? company.data.encrypted : null;
   return (
     <>
-      <div className="row"><h1 className="sronly">Health</h1><span className="spacer" /><button className="btn primary" disabled={busy} onClick={run}>{busy ? 'Checking…' : 'Check again'}</button></div>
+      <div className="row"><h1 className="sronly">Health</h1><span className="spacer" /><button type="button" className="btn" data-icon="refresh" disabled={busy} title={busy ? 'Checking…' : 'Check again'} aria-label="Check again" onClick={run}>Check again</button></div>
       <p className="sub">Every time you open the books, and whenever you ask, the program re-proves that the books add up and that its built-in protections are in place.</p>
       <Err msg={error} />
       {check && (
@@ -75,12 +76,14 @@ export function HealthScreen({ go }: { go: Go }) {
           <div>Protection of the file<div className="muted">{enc === null ? 'Unknown.' : enc ? 'The file is encrypted with a password.' : 'The file is not encrypted. Anyone who can copy it can read it. You can add a password under Company.'}</div></div></div>
       </div>
       {passed.length > 0 && (
-        <div className="card">
+        <FitCard>
           <b>Passed ({passed.length})</b>
-          {passed.map((c) => (
-            <div className="check" key={c.id}><span className="dot ok" aria-hidden="true">✓</span><div>{c.name}<div className="muted">{c.detail}</div></div></div>
-          ))}
-        </div>
+          <div className="scrolltable" style={{ border: 0 }}>
+            {passed.map((c) => (
+              <div className="check" key={c.id}><span className="dot ok" aria-hidden="true">✓</span><div>{c.name}<div className="muted">{c.detail}</div></div></div>
+            ))}
+          </div>
+        </FitCard>
       )}
     </>
   );

@@ -141,3 +141,19 @@ CREATE TRIGGER bank_free_line_of_deleted_draft BEFORE DELETE ON journal_entries
 WHEN OLD.status = 'draft'
 BEGIN UPDATE bank_lines SET state = 'new', entry_id = NULL, note = NULL, decided_by = NULL, decided_at = NULL WHERE entry_id = OLD.id; END;
 `;
+
+// Migration 33 (receipts and statement lines): an entry a line points at must move the line's account by exactly the line's amount, and a reversed
+// entry (or a reversal) is never what a bank line stands for. The entry that a receipt from mail made can be the entry of the line that paid it,
+// so the same money is entered once, whichever came first.
+export const BANK_LINK_MIGRATION = `
+CREATE TRIGGER bank_line_entry_amount BEFORE UPDATE OF entry_id ON bank_lines
+WHEN NEW.entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM journal_lines t WHERE t.entry_id = NEW.entry_id AND t.account_id = NEW.account_id)
+ AND (SELECT COALESCE(SUM(l.debit) - SUM(l.credit), 0) FROM journal_lines l WHERE l.entry_id = NEW.entry_id AND l.account_id = NEW.account_id) <> NEW.amount
+BEGIN SELECT RAISE(ABORT, 'the entry must move the bank account by exactly the amount of the line'); END;
+
+CREATE TRIGGER bank_line_entry_live BEFORE UPDATE OF entry_id ON bank_lines
+WHEN NEW.entry_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM journal_entries e WHERE e.id = NEW.entry_id
+    AND (e.reversal_of IS NOT NULL OR EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)))
+BEGIN SELECT RAISE(ABORT, 'a reversed entry, or the reversal of one, is not what a bank line stands for'); END;
+`;

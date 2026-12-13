@@ -454,7 +454,8 @@ export const bankPdfInput = z.object({ pdfBase64: z.string().min(1, 'The file is
 export const bankMatchInput = z.object({
   paymentId: z.string().min(1).max(64).optional(),
   billPaymentId: z.string().min(1).max(64).optional(),
-}).refine((v) => (v.paymentId ? 1 : 0) + (v.billPaymentId ? 1 : 0) === 1, 'Choose one payment');
+  entryId: z.string().min(1).max(64).optional(), // the entry a receipt from mail already made for this money
+}).refine((v) => (v.paymentId ? 1 : 0) + (v.billPaymentId ? 1 : 0) + (v.entryId ? 1 : 0) === 1, 'Choose one payment or receipt');
 export const bankCodeInput = z.object({
   accountId: z.string().min(1, 'Choose the account').max(64),
   memo: z.string().trim().max(200).optional(),

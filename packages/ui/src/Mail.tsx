@@ -9,6 +9,8 @@ import { handOff } from './handoff.ts';
 import { Combobox } from './Combobox.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { fd } from './dates.tsx';
+import { AddBtn } from './AddBtn.tsx';
+import { textWidth } from './textWidth.ts';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Err, fail, useGet } from './Sales.tsx';
 import { toast } from './Toast.tsx';
@@ -28,7 +30,7 @@ type Capture = {
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
   bankFlag: { reason: 'new_bank_details' | 'changed_bank_details'; found: string[]; confirmedAt: string | null } | null;
   statementId: string | null;
-  entryDraft: { entryId: string } | null;
+  entryDraft: { entryId: string; statementLine: { id: string; date: string } | null } | null;
   draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
   message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
 };
@@ -58,6 +60,7 @@ const ICONS: Record<string, React.ReactNode> = {
   lock: <><rect x="5" y="11" width="14" height="9" /><path d="M8 11V8a4 4 0 018 0v3" /></>,
   handover: <><circle cx="9" cy="8" r="3" /><path d="M3 20c0-3 3-5 6-5" /><path d="M15 12h6M18 9l3 3-3 3" /></>,
   unplug: <><path d="M9 4v5M15 4v5M7 9h10v3a5 5 0 01-10 0z" /><path d="M12 17v4" /></>,
+  signin: <><rect x="3" y="3" width="8.5" height="8.5" fill="#f25022" stroke="none" /><rect x="12.5" y="3" width="8.5" height="8.5" fill="#7fba00" stroke="none" /><rect x="3" y="12.5" width="8.5" height="8.5" fill="#00a4ef" stroke="none" /><rect x="12.5" y="12.5" width="8.5" height="8.5" fill="#ffb900" stroke="none" /></>,
   refresh: <><path d="M20 12a8 8 0 10-2.3 5.7" /><path d="M20 5v5h-5" /></>,
   pencil: <><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></>,
   trash: <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /><path d="M10 11v5M14 11v5" /></>,
@@ -69,14 +72,6 @@ function IconBtn({ icon, label, onClick, kind, disabled, pressed, turned }: { ic
   return (
     <button type="button" className={'btn ib' + (kind ? ' ' + kind : '') + (pressed ? ' pressed' : '')} aria-label={label} aria-pressed={pressed} data-tip={label} disabled={disabled} onClick={onClick}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={turned ? { transform: 'rotate(180deg)' } : undefined}>{ICONS[icon]}</svg>
-    </button>
-  );
-}
-/** The "add" button: a plus and the one noun, as in "+ Mailbox". */
-function AddBtn({ noun, onClick, disabled, title }: { noun: string; onClick: () => void; disabled?: boolean; title?: string }) {
-  return (
-    <button type="button" className="btn primary addbtn" onClick={onClick} disabled={disabled} title={title}>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">{ICONS.plus}</svg>{noun}
     </button>
   );
 }
@@ -126,6 +121,7 @@ function MailboxPick({ mailboxes, value, onChange }: { mailboxes: Mailbox[]; val
 }
 
 // ---------------------------------------------------------------- the screen
+const KIND_OPTIONS = [{ value: '', label: 'All kinds' }, { value: 'invoice', label: 'Invoices' }, { value: 'receipt', label: 'Receipts' }, { value: 'statement', label: 'Statements' }, { value: 'unknown', label: 'Unknown' }];
 type MailTab = 'review' | 'documents' | 'senders';
 export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser; companyName: string; onChanged: () => void; go: (tab: string, params?: unknown) => void }) {
   const owner = me.role === 'owner';
@@ -213,11 +209,11 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
           <div className="row">
             <b className="mailaddr">{m.address}</b>{statusChip(m)}<Chip>{ACCESS[m.access]}</Chip>
             <span className="spacer" />
-            {m.status === 'waiting_approval' && m.needsSignIn && (m.mine || owner) && <IconBtn icon="refresh" label="Sign in with Microsoft" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}
+            {m.status === 'waiting_approval' && m.needsSignIn && (m.mine || owner) && <IconBtn icon="signin" label="Sign in with Microsoft" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}
             {m.status === 'waiting_approval' && owner && <><IconBtn icon="x" label="Decline" kind="danger" onClick={() => disconnect(m, 'Decline')} /><IconBtn icon="check" label={m.needsSignIn ? 'Waiting for the connector to sign in' : `Approve ${m.access === 'full' ? 'full access' : 'read only access'}`} kind="primary" disabled={m.needsSignIn} onClick={() => setDialog({ kind: 'approve', box: m })} /></>}
             {m.status === 'waiting_approval' && !owner && <IconBtn icon="x" label="Withdraw the request" kind="danger" onClick={() => disconnect(m, 'Decline')} />}
             {m.status === 'approved' && <>{(m.mine || owner) && <IconBtn icon="refresh" label={checking === m.id ? 'Checking…' : 'Check for new mail now'} disabled={checking !== null} onClick={() => checkNow(m)} />}<IconBtn icon="lock" label="Change access" onClick={() => setDialog({ kind: 'access', box: m })} />{!owner && <IconBtn icon="handover" label="Hand over to the owner" onClick={() => setDialog({ kind: 'handover', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
-            {m.status === 'needs_reconnect' && <>{(m.mine || owner) && <IconBtn icon="refresh" label="Sign in again" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
+            {m.status === 'needs_reconnect' && <>{(m.mine || owner) && <IconBtn icon="signin" label="Sign in again" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
           </div>
           <div className="muted small mailmeta">
             <span>Connected by {m.mine ? 'you' : (m.connectorName ?? 'someone')}</span>
@@ -325,7 +321,7 @@ function SignInDialog({ box, onClose, onDone }: { box?: Mailbox; onClose: () => 
         </div>
       )}
       <ModalActions>
-        <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
         {!start && <button type="button" className="btn primary" onClick={() => void begin()} disabled={busy}>{busy ? 'Asking Microsoft…' : 'Sign in with Microsoft'}</button>}
       </ModalActions>
     </Modal>
@@ -342,7 +338,7 @@ function ApproveDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => 
       <p style={{ marginTop: 0 }}>Connected by <b>{box.connectorName ?? 'someone'}</b> with <b>{ACCESS[box.access].toLowerCase()}</b> access.</p>
       <div className="banner warn small">By approving, Books will start reading this mailbox about every 15 minutes and keep the invoices, receipts and statements it finds. You can disconnect it at any time.</div>
       <p className="muted small" style={{ marginBottom: 0 }}>Items wait up to 7 days for the connector to review them before bookkeepers see them. You can read held items too, and each time you do it is written to the audit trail.</p>
-      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Approve</button></ModalActions>
+      <ModalActions><button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Approve</button></ModalActions>
     </Modal>
   );
 }
@@ -373,7 +369,7 @@ function TypeDialog({ title, intro, full, optional, action, onClose, onSubmit }:
       </div>
       <p className="muted small" style={{ marginBottom: 0 }}>{full ? 'Books moves the email into that folder under your Inbox, and never changes anything else about it. Flagged items stay in Needs attention until they are marked done.' : 'This mailbox is read only, so no mail is moved. The type is kept as a record.'}</p>
       <ModalActions>
-        <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
         {optional && <button type="button" className="btn" onClick={() => { setBusy(true); setError(null); onSubmit(null).catch((e) => { fail(e, setError); setBusy(false); }); }} disabled={busy}>{action} without a type</button>}
         <button type="button" className="btn primary" onClick={go} disabled={busy || kind === null}>{action}</button>
       </ModalActions>
@@ -391,7 +387,7 @@ function AccessDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => v
       {error && <div className="banner err" role="alert">{error}</div>}
       <p style={{ marginTop: 0 }}>{box.address} is <b>{ACCESS[box.access].toLowerCase()}</b>. Switching to <b>{ACCESS[other].toLowerCase()}</b> pauses capture until you sign in again with Microsoft at the new level and the owner approves it.</p>
       <div className="banner warn small">Nothing is captured in between, and nothing already captured changes.</div>
-      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Change access</button></ModalActions>
+      <ModalActions><button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Change access</button></ModalActions>
     </Modal>
   );
 }
@@ -404,7 +400,7 @@ function HandOverDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () =>
     <Modal title="Hand over to the owner" onClose={onClose} dismissible={false} sharp>
       {error && <div className="banner err" role="alert">{error}</div>}
       <p style={{ margin: 0 }}>You will no longer look after <b>{box.address}</b>. The owner takes over, capture keeps running, and what is held starts its 7 days again.</p>
-      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn danger" onClick={go} disabled={busy}>Hand over</button></ModalActions>
+      <ModalActions><button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn danger" onClick={go} disabled={busy}>Hand over</button></ModalActions>
     </Modal>
   );
 }
@@ -519,7 +515,7 @@ function ReceiptDialog({ c, outside, onClose, onDone }: { c: Capture; outside: O
       <p style={{ marginTop: 0 }}>Books reads the receipt and makes a draft entry, never posted for you. A receipt is already paid, so say which account it is charged to and which account paid it.</p>
         <label className="field">Charged to<Combobox value={charge} onChange={setCharge}><option value="">Choose an expense account</option>{expense.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
         <label className="field">Paid from<Combobox value={paid} onChange={setPaid}><option value="">Choose the bank, card or cash account</option>{from.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
-      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+      <ModalActions><button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
         {failed && outside?.available && <button type="button" className="btn" disabled={!charge || !paid || busy} onClick={() => void go(true)}>Ask {outside.provider}</button>}
         <button type="button" className="btn primary" disabled={!charge || !paid || busy} onClick={() => void go()}>{busy ? 'Reading…' : 'Read receipt'}</button></ModalActions>
     </Modal>
@@ -585,7 +581,7 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
   return (
     <>
       <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
-        <Combobox aria-label="Show kind" value={kind} onChange={setKind}><option value="">All kinds</option><option value="invoice">Invoices</option><option value="receipt">Receipts</option><option value="statement">Statements</option><option value="unknown">Unknown</option></Combobox></div>
+        <label className="periodpick"><Combobox aria-label="Show kind" value={kind} onChange={setKind} width={textWidth(KIND_OPTIONS.find((x) => x.value === kind)?.label ?? 'All kinds') + 3} options={KIND_OPTIONS} /></label></div>
       <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. A statement opens in the Bank importer, which shows its checks before anything is saved. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
@@ -604,11 +600,11 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
-                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <Chip tone="info">Draft entry made</Chip> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
+                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <><Chip tone="info">Draft entry made</Chip>{c.entryDraft.statementLine && <span className="muted small"> · on the statement, {fd(c.entryDraft.statementLine.date)}</span>}</> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
                     <Chip tone={openChecks(c).length === 0 ? 'info' : 'warn'}>{openChecks(c).length === 0 ? 'Draft bill made' : c.bankFlag && !c.bankFlag.confirmedAt && c.bankFlag.reason === 'changed_bank_details' ? 'Bank details changed' : 'Confirm sender'}</Chip>
                     {openChecks(c).length > 0 && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
                   </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}{!c.draft && c.kind === 'invoice' && failedRead.has(c.id) && outside.data?.available && <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => void readBill(c, true)}>Ask {outside.data.provider}</button>}</td>
-                  <td><IconBtn icon="download" label="Open the file" onClick={() => open(c)} /></td>
+                  <td><IconBtn icon="download" label="Download the file" onClick={() => open(c)} /></td>
                 </tr>
               ))}
               {items && files.length === 0 && <tr><td colSpan={7} className="muted" style={{ padding: 24, textAlign: 'center' }}>{kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.'}</td></tr>}

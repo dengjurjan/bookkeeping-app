@@ -14,7 +14,7 @@ function Range({ r, setR, shown, onRefresh }: { r: { from?: string; to?: string 
   return (<>
     <label className="muted">From <DateInput value={r.from ?? shown?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
     <label className="muted">To <DateInput value={r.to ?? shown?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
-    <button className="btn" onClick={onRefresh}>Refresh</button>
+    <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={onRefresh}>Refresh</button>
   </>);
 }
 const Rule = () => <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>;

@@ -131,7 +131,7 @@ export function Computers({ onSignedOut }: { onSignedOut: () => void }) {
             {data.devices.map((d) => (
               <tr key={d.id}>
                 <td>{d.name}</td><td>{when(d.createdAt)}</td><td>{when(d.lastSeen)}</td>
-                <td style={{ textAlign: 'right' }}><button className="btn" disabled={busy} aria-label={`Remove ${d.name}`} onClick={() => void remove(d)}>Remove</button></td>
+                <td style={{ textAlign: 'right' }}><button data-icon="trash" title="Remove" className="btn" disabled={busy} aria-label={`Remove ${d.name}`} onClick={() => void remove(d)}>Remove</button></td>
               </tr>
             ))}
           </tbody>

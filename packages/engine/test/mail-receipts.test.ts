@@ -95,7 +95,7 @@ test('a released receipt is read into a draft expense entry that balances, carri
     assert.equal(w.count("SELECT COUNT(*) n FROM attachments WHERE parent_kind = 'journal_entry' AND parent_id = ?", r.entryId), 1);
     assert.equal(w.count("SELECT COUNT(*) n FROM journal_entries WHERE status = 'posted'"), 0);
     const list = w.as(w.bo, () => w.svc.listDocuments()) as any[];
-    assert.deepEqual(list.find((x) => x.id === cap).entryDraft, { entryId: r.entryId });
+    assert.deepEqual(list.find((x) => x.id === cap).entryDraft, { entryId: r.entryId, statementLine: null });
     await rejects(w.as(w.bo, () => w.svc.readReceipt(cap, { chargeAccountId: a.meals, paidFromAccountId: a.bank })), 409, 'already_read');
     w.as(w.bo, () => w.svc.deleteDraft(r.entryId));
     assert.equal(w.count('SELECT COUNT(*) n FROM mail_entry_drafts'), 0, 'deleting the draft frees the receipt to be read again');

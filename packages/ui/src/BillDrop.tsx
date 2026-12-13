@@ -71,7 +71,7 @@ export function useBillDrop({ enabled, onOpen, onChanged, onAccountsChanged, fmt
     <>
       <input ref={input} type="file" multiple accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" style={{ display: 'none' }}
         onChange={(e) => { const f = Array.from(e.target.files ?? []); e.target.value = ''; void run(f); }} />
-      <button className="btn primary" disabled={!!busy} title="Or drop bill files anywhere on this page" onClick={() => input.current?.click()}>Add from file…</button>
+      <button type="button" className="btn" data-icon="attach" disabled={!!busy} title="Add a bill from a file (or drop bill files anywhere on this page)" aria-label="Add a bill from a file" onClick={() => input.current?.click()}>Add from file…</button>
     </>
   ) : null;
 

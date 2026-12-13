@@ -161,7 +161,7 @@ export function PostmarkApp({ me, app, apps, onApp }: { me: PublicUser; app: App
         <div className="navhead"><AppSwitcher app={app} apps={apps} onPick={onApp} /></div>
         {boxes.length > 1 && <Combobox aria-label="Mailbox" value={box?.id ?? ''} onChange={setBoxId}>{boxes.map((b) => <option key={b.id} value={b.id}>{b.address}</option>)}</Combobox>}
         {box && <div className="muted small pmbox" title={box.address}>{box.address}{box.access === 'full' ? '' : ' · read only'}</div>}
-        {canOrganize && <div className="pmfolderbar"><button type="button" className="btn small" onClick={() => setDialog('new')}>New folder</button>{renamable && <button type="button" className="btn small" onClick={() => setDialog('rename')}>Rename</button>}<button type="button" className="btn small" onClick={() => setDialog('history')}>History</button><button type="button" className="btn small" disabled={!folderId || ['deleteditems', 'sentitems', 'drafts'].includes(folders?.find((f) => f.id === folderId)?.wellKnown ?? '')} onClick={() => setDialog('cleanup')} title="Propose where this folder's emails could go. Nothing moves until you approve it.">Clean up…</button></div>}
+        {canOrganize && <div className="pmfolderbar"><button data-icon="folderplus" title="New folder" aria-label="New folder" type="button" className="btn small" onClick={() => setDialog('new')}>New folder</button>{renamable && <button data-icon="pencil" title="Rename" aria-label="Rename" type="button" className="btn small" onClick={() => setDialog('rename')}>Rename</button>}<button data-icon="history" title="History" aria-label="History" type="button" className="btn small" onClick={() => setDialog('history')}>History</button><button type="button" className="btn small" disabled={!folderId || ['deleteditems', 'sentitems', 'drafts'].includes(folders?.find((f) => f.id === folderId)?.wellKnown ?? '')} onClick={() => setDialog('cleanup')} title="Propose where this folder's emails could go. Nothing moves until you approve it.">Clean up…</button></div>}
         {busy === 'folders' && <p className="muted pad">Loading…</p>}
         {rows.map(({ folder: f, depth }) => (
           <button key={f.id} type="button" className={'mfolder' + (page === 'mail' && f.id === folderId ? ' on' : '') + (dropOn === f.id ? ' drop' : '')} style={{ paddingLeft: 12 + depth * 14 }} onClick={() => { setPage('mail'); setFolderId(f.id); }} aria-current={page === 'mail' && f.id === folderId}
@@ -190,7 +190,7 @@ export function PostmarkApp({ me, app, apps, onApp }: { me: PublicUser; app: App
                 {sel.size > 0 && <span className="muted small">{sel.size} chosen</span>}
               </div>
             )}
-            {undo && <div className="pmundo" role="status"><span>{undo.text}</span><button type="button" className="btn small" disabled={working} onClick={() => void undoIds(undo.ids)}>Undo</button><button type="button" className="btn small" aria-label="Dismiss" onClick={() => setUndo(null)}>×</button></div>}
+            {undo && <div className="pmundo" role="status"><span>{undo.text}</span><button data-icon="undo" title="Undo" aria-label="Undo" type="button" className="btn small" disabled={working} onClick={() => void undoIds(undo.ids)}>Undo</button><button data-icon="x" title="Close" type="button" className="btn small" aria-label="Dismiss" onClick={() => setUndo(null)}>×</button></div>}
             {busy === 'list' && list.length === 0 && <p className="muted pad">Loading…</p>}
             {busy !== 'list' && folderId && list.length === 0 && !error && <p className="muted pad">This folder is empty.</p>}
             {list.map((m) => (
@@ -266,7 +266,7 @@ function FolderDialog({ mailboxId, folders, parentId, rename, onClose, onDone }:
         <p className="muted small" style={{ marginBottom: 0 }}>{rename ? 'Mail already in the folder stays in it.' : 'Books makes the Invoices, Receipts, Statements and Needs attention folders itself, so those names are kept for them under the Inbox.'}</p>
       </form>
       <ModalActions>
-        <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
         <button type="button" className="btn primary" onClick={() => void go()} disabled={busy || name.trim() === ''}>{rename ? 'Rename' : 'Make folder'}</button>
       </ModalActions>
     </Modal>
@@ -291,12 +291,12 @@ function HistoryDialog({ mailboxId, onClose, onChanged }: { mailboxId: string; o
             <li key={a.id}>
               <span className={a.state === 'undone' || a.state === 'failed' ? 'muted' : ''}>{text(a)}{a.state === 'undone' ? ' (undone)' : a.state === 'failed' ? ` (did not happen${a.error ? `: ${WHY[a.error] ?? a.error}` : ''})` : a.state === 'pending' ? ' (not confirmed)' : ''}</span>
               <span className="muted small">{a.at.slice(0, 16).replace('T', ' ')}</span>
-              {a.undoable && <button type="button" className="btn small" disabled={busy} onClick={() => void undo(a.id)}>Undo</button>}
+              {a.undoable && <button data-icon="undo" title="Undo" aria-label="Undo" type="button" className="btn small" disabled={busy} onClick={() => void undo(a.id)}>Undo</button>}
             </li>
           ))}
         </ul>
       )}
-      <ModalActions><span className="spacer" /><button type="button" className="btn" onClick={onClose}>Close</button></ModalActions>
+      <ModalActions><span className="spacer" /><button data-icon="x" title="Close" aria-label="Close" type="button" className="btn" onClick={onClose}>Close</button></ModalActions>
     </Modal>
   );
 }
@@ -412,7 +412,7 @@ function CleanupDialog({ mailboxId, folders, folderId, onClose, onApplied }: { m
         <button type="button" className="btn cancel" onClick={onClose} disabled={step === 'working' || step === 'applying'}>{step === 'review' ? 'Cancel' : 'Close'}</button><span className="spacer" />
         {(step === 'setup' || step === 'working') && <button type="button" className="btn primary" onClick={() => void run()} disabled={step === 'working' || !any || !opts.data?.canClean}>{step === 'working' ? 'Working…' : 'Look through the folder'}</button>}
         {(step === 'review' || step === 'applying') && <>
-          <button type="button" className="btn" onClick={() => setStep('setup')} disabled={step === 'applying'}>Back</button>
+          <button data-icon="back" title="Back" aria-label="Back" type="button" className="btn" onClick={() => setStep('setup')} disabled={step === 'applying'}>Back</button>
           <button type="button" className="btn primary" onClick={() => void apply()} disabled={step === 'applying' || picked.size === 0}>{step === 'applying' ? 'Applying…' : `Apply ${picked.size} change${picked.size === 1 ? '' : 's'}`}</button>
         </>}
       </ModalActions>
