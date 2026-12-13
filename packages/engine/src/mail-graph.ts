@@ -23,6 +23,12 @@ export type GraphMessage = {
   bodyType: 'html' | 'text';
   body: string;
 };
+/** What the mail client lists for one email: no body, only enough to choose it. */
+export type GraphSummary = { id: string; subject: string; senderAddress: string; senderName: string; receivedAt: string; hasAttachments: boolean; isRead: boolean; isDraft: boolean; preview: string };
+export type GraphPerson = { name: string; address: string };
+/** One email opened to read. Reading it does not mark it read. */
+export type GraphFull = GraphSummary & { folderId: string; to: GraphPerson[]; cc: GraphPerson[]; bodyType: 'html' | 'text'; body: string };
+export type GraphFolder = { id: string; name: string; parentId: string | null; unread: number; total: number; wellKnown: string | null };
 export type GraphAttachment = { id: string; name: string; contentType: string; size: number; isInline: boolean; kind: 'file' | 'item' | 'reference' };
 export type DeltaPage = {
   messages: GraphMessage[];
@@ -61,6 +67,12 @@ export type GraphClient = {
   createInboxFolder(accessToken: string, name: string): Promise<{ id: string; name: string }>;
   /** Moves one email to a folder (an id, or the well-known name "inbox"). Needs full access. Ids are immutable (see below), so the email keeps its id. */
   moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void>;
+  /** Every folder of the mailbox (a tree, flattened with parent ids), with unread and total counts and which ones are Microsoft's well-known folders. Read only. */
+  allFolders(accessToken: string): Promise<GraphFolder[]>;
+  /** One page of a folder's emails, newest first. `skip` is a plain count, so a person can never hand this a link of their own. Read only. */
+  listMessages(accessToken: string, folderId: string, skip: number, top: number): Promise<{ messages: GraphSummary[]; more: boolean }>;
+  /** One email to read, with its body as HTML (or text). Read only: reading does not mark it read. Null if it is gone. */
+  getMessage(accessToken: string, messageId: string): Promise<GraphFull | null>;
   /** The raw bytes of a file attachment, or null when it is bigger than `maxBytes` (it is then not downloaded past that point). */
   attachmentBytes(accessToken: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer | null>;
 };
@@ -169,6 +181,60 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
     async moveMessage(accessToken, messageId, destinationId) {
       const res = await call(accessToken, `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/move`, { method: 'POST', body: { destinationId } });
       try { await res.body?.cancel(); } catch { /* the answer is not needed: the id does not change */ }
+    },
+
+    async allFolders(accessToken) {
+      const out: GraphFolder[] = [];
+      const sel = '$select=id,displayName,parentFolderId,unreadItemCount,totalItemCount,childFolderCount&$top=100';
+      const read = (f: Record<string, unknown>, parent: string | null): GraphFolder | null => {
+        const id = str(f?.id, 512); const name = str(f?.displayName, 255); if (!id || !name) return null;
+        return { id, name, parentId: parent, unread: typeof f.unreadItemCount === 'number' ? f.unreadItemCount : 0, total: typeof f.totalItemCount === 'number' ? f.totalItemCount : 0, wellKnown: null };
+      };
+      const queue: { url: string; parent: string | null; depth: number }[] = [{ url: `${GRAPH}/v1.0/me/mailFolders?${sel}`, parent: null, depth: 0 }];
+      for (let guard = 0; queue.length && guard < 300; guard++) {
+        const q = queue.shift()!;
+        const body = await json(await call(accessToken, q.url));
+        for (const f of Array.isArray(body.value) ? body.value as Record<string, unknown>[] : []) {
+          const folder = read(f, q.parent); if (!folder || out.length >= 500) continue;
+          out.push(folder);
+          if (typeof f.childFolderCount === 'number' && f.childFolderCount > 0 && q.depth < 6) queue.push({ url: `${GRAPH}/v1.0/me/mailFolders/${encodeURIComponent(folder.id)}/childFolders?${sel}`, parent: folder.id, depth: q.depth + 1 });
+        }
+        const next = link(body['@odata.nextLink']); if (next) queue.unshift({ url: next, parent: q.parent, depth: q.depth });
+      }
+      // which of them are Microsoft's own (Inbox, Sent, Drafts, Deleted, Junk, Archive): asked by name, never guessed from the display name
+      for (const wk of ['inbox', 'sentitems', 'drafts', 'deleteditems', 'junkemail', 'archive']) {
+        try { const b = await json(await call(accessToken, `${GRAPH}/v1.0/me/mailFolders/${wk}?$select=id`)); const id = str(b.id, 512); const f = out.find((x) => x.id === id); if (f) f.wellKnown = wk; } catch (e) { if (!(e instanceof GraphError && e.kind === 'gone')) throw e; }
+      }
+      return out;
+    },
+
+    async listMessages(accessToken, folderId, skip, top) {
+      const n = Math.max(1, Math.min(top, 100)); const s = Math.max(0, Math.min(skip, 100_000));
+      const url = `${GRAPH}/v1.0/me/mailFolders/${encodeURIComponent(folderId)}/messages?$select=id,subject,from,receivedDateTime,hasAttachments,isRead,isDraft,bodyPreview&$orderby=receivedDateTime%20desc&$top=${n + 1}&$skip=${s}`;
+      const body = await json(await call(accessToken, url));
+      const value = Array.isArray(body.value) ? body.value as Record<string, unknown>[] : [];
+      const messages: GraphSummary[] = [];
+      for (const m of value.slice(0, n)) {
+        const id = str(m?.id, 512); if (!id) continue;
+        const addr = (m.from as { emailAddress?: { address?: unknown; name?: unknown } } | undefined)?.emailAddress;
+        messages.push({ id, subject: str(m.subject, 300), senderAddress: str(addr?.address, 320).toLowerCase(), senderName: str(addr?.name, 200), receivedAt: str(m.receivedDateTime, 40),
+          hasAttachments: m.hasAttachments === true, isRead: m.isRead === true, isDraft: m.isDraft === true, preview: str(m.bodyPreview, 300) });
+      }
+      return { messages, more: value.length > n };
+    },
+
+    async getMessage(accessToken, messageId) {
+      const url = `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}?$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,hasAttachments,isRead,isDraft,bodyPreview,body,parentFolderId`;
+      let m: Record<string, unknown>;
+      try { m = await json(await call(accessToken, url, { prefer: 'outlook.body-content-type="html"' })); } catch (e) { if (e instanceof GraphError && e.kind === 'gone') return null; throw e; }
+      const id = str(m.id, 512); if (!id) return null;
+      const person = (p: unknown): GraphPerson | null => { const a = (p as { emailAddress?: { address?: unknown; name?: unknown } } | undefined)?.emailAddress; const address = str(a?.address, 320); return address ? { name: str(a?.name, 200), address } : null; };
+      const people = (v: unknown) => (Array.isArray(v) ? v.map(person).filter((x): x is GraphPerson => x !== null).slice(0, 100) : []);
+      const from = person(m.from);
+      const b = m.body as { contentType?: unknown; content?: unknown } | undefined;
+      return { id, subject: str(m.subject, 300), senderAddress: (from?.address ?? '').toLowerCase(), senderName: from?.name ?? '', receivedAt: str(m.receivedDateTime, 40), hasAttachments: m.hasAttachments === true,
+        isRead: m.isRead === true, isDraft: m.isDraft === true, preview: str(m.bodyPreview, 300), folderId: str(m.parentFolderId, 512), to: people(m.toRecipients), cc: people(m.ccRecipients),
+        bodyType: String(b?.contentType ?? '').toLowerCase() === 'text' ? 'text' : 'html', body: str(b?.content, 1_000_000) };
     },
 
     async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {

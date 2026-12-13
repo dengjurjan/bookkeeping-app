@@ -23,6 +23,7 @@ import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient }
 import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
 import { askAboutBill, buildLines, checkModelFacts, fileKind, nameForKind, readFileTextAsync, type AfterDraft, type ModelBill } from './bill-scan.ts';
 import { bodyToText, looksLikeReceipt } from './mail-schema.ts';
+import { FRAME_POLICY, sanitizeEmailHtml } from './mail-reader.ts';
 import { readBankDetails } from './bank-details.ts';
 import { CloudError, failureText } from './ai-cloud.ts';
 import { DOCUMENT_MAX_CHARS } from './ai-document.ts';
@@ -775,6 +776,66 @@ export function createMail(ctx: MailCtx) {
     } finally { filingRunning.delete(mailboxId); }
   }
 
+  // ---------------------------------------------------------------- the mail client: reading a mailbox (Phase 4, read only)
+  // Browsing is for the mailbox's connector and the owner, on any approved mailbox (read only or full: organizing is a separate act that needs full access).
+  // Nothing here changes the mailbox: not even the read flag. An owner reading another person's mailbox leaves a record, one per act.
+  const MAX_ATTACHMENT_DOWNLOAD = 25 * 1024 * 1024;
+  const graphProblem = (e: unknown): never => {
+    if (e instanceof GraphError) {
+      if (e.kind === 'unauthorized') throw new ApiError(409, 'sign_in_expired', 'Microsoft no longer accepts the sign-in for this mailbox. Reconnect it.');
+      if (e.kind === 'throttled') throw new ApiError(429, 'microsoft_busy', 'Microsoft asked Books to slow down. Try again in a minute.');
+      if (e.kind === 'gone') throw new ApiError(404, 'not_found', 'Microsoft no longer has that.');
+      if (e.kind === 'forbidden') throw new ApiError(403, 'forbidden', 'Microsoft did not allow that.');
+      throw new ApiError(502, 'microsoft_unreachable', e.kind === 'unreachable' ? 'Microsoft could not be reached. Check the internet connection.' : 'Microsoft gave an answer Books could not use.');
+    }
+    throw e;
+  };
+  const browseId = (v: unknown, path: string): string => {
+    if (typeof v !== 'string' || v.length === 0 || v.length > 512 || /[\u0000-\u001f]/.test(v)) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path, message: 'Not a valid id' }]);
+    return v;
+  };
+  async function browse<T>(mailboxId: string, what: string, detail: Record<string, unknown>, fn: (token: string, m: Row) => Promise<T>): Promise<T> {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'This mailbox is not approved, so it cannot be read.');
+    tx(() => auditOwnerRead(u, m, what, detail));
+    const token = await accessToken(m.id as string);
+    if (!token) throw new ApiError(409, 'sign_in_needed', 'This mailbox needs to be signed in again.');
+    try { return await fn(token, m); } catch (e) { return graphProblem(e); }
+  }
+  const browseFolders = (mailboxId: string) => browse(mailboxId, 'browse_folders', {}, async (token, m) => ({ mailboxId: m.id as string, access: m.signed_in_access as string, folders: await graph.allFolders(token) }));
+  async function browseMessages(mailboxId: string, input: unknown) {
+    const o = (input ?? {}) as { folderId?: unknown; skip?: unknown };
+    requireConnecting();
+    const folderId = browseId(o.folderId, 'folderId');
+    const skip = o.skip === undefined ? 0 : o.skip;
+    if (typeof skip !== 'number' || !Number.isInteger(skip) || skip < 0 || skip > 100_000) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'skip', message: 'Not a valid position' }]);
+    return browse(mailboxId, 'browse_messages', { folderId }, async (token) => { const r = await graph.listMessages(token, folderId, skip, 25); return { folderId, skip, messages: r.messages, next: r.more ? skip + 25 : null }; });
+  }
+  async function browseMessage(mailboxId: string, messageId: unknown) {
+    requireConnecting();
+    const id = browseId(messageId, 'messageId');
+    return browse(mailboxId, 'message_read', { messageId: id }, async (token) => {
+      const full = await graph.getMessage(token, id);
+      if (!full) throw new GraphError('gone');
+      const attachments = full.hasAttachments ? await graph.attachments(token, id) : [];
+      const { body, bodyType, ...rest } = full;
+      return { ...rest, attachments, html: bodyType === 'html' ? sanitizeEmailHtml(body) : null, text: bodyType === 'html' ? bodyToText(body, 'html') : bodyToText(body, 'text'), policy: FRAME_POLICY };
+    });
+  }
+  async function browseAttachment(mailboxId: string, messageId: unknown, attachmentId: unknown) {
+    requireConnecting();
+    const mid = browseId(messageId, 'messageId'); const aid = browseId(attachmentId, 'attachmentId');
+    return browse(mailboxId, 'attachment_download', { messageId: mid, attachmentId: aid }, async (token) => {
+      const meta = (await graph.attachments(token, mid)).find((a) => a.id === aid);
+      if (!meta || meta.kind !== 'file') throw new GraphError('gone');
+      if (meta.size > MAX_ATTACHMENT_DOWNLOAD) throw new ApiError(413, 'too_large', 'That file is larger than 25 MB.');
+      const data = await graph.attachmentBytes(token, mid, aid, MAX_ATTACHMENT_DOWNLOAD);
+      if (!data) throw new ApiError(413, 'too_large', 'That file is larger than 25 MB.');
+      return { filename: cleanFileName(meta.name), data };
+    });
+  }
+
   // ---------------------------------------------------------------- outside AI for one document (MI-28)
   /** Whether outside AI can be asked about a document right now, and who would be sent it. For the screen to say so before a person chooses it. */
   function outsideAiStatus() {
@@ -1212,7 +1273,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, browseMessage, browseAttachment, releaseDue, checkNow,
   };
   return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

@@ -492,6 +492,10 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/resolve`))) return service.resolveFlag(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/type`))) return service.setType(m[1], body);
     if (method === 'GET' && path === '/api/mail/outside-ai') return service.outsideAiStatus();
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/folders`))) return service.browseFolders(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/messages`))) return service.browseMessages(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/message`))) return service.browseMessage(m[1], (body as { messageId?: unknown } | null)?.messageId);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/attachment`))) return service.browseAttachment(m[1], (body as { messageId?: unknown } | null)?.messageId, (body as { attachmentId?: unknown } | null)?.attachmentId).then((f) => ({ binary: f.data, filename: f.filename, contentType: 'application/octet-stream', download: true }) satisfies Binary);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read`))) return service.startRead(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read-receipt`))) return service.readReceipt(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/confirm-sender`))) return service.confirmSender(m[1]);

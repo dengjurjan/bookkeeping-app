@@ -56,7 +56,7 @@ export type FakeMessage = {
   id: string; subject: string; from: string; name: string; receivedAt: string; hasAttachments: boolean; isDraft: boolean; parentFolderId: string;
   attachments: FakeAttachment[];
   /** The email's own text, for mail with no attachment (a receipt in the body). */
-  body?: string; bodyType?: 'html' | 'text';
+  body?: string; bodyType?: 'html' | 'text'; isRead?: boolean; to?: { name: string; address: string }[];
   /** Where it is now; starts where it arrived. */
   folderId?: string;
 };
@@ -71,7 +71,7 @@ export function fakeGraph() {
     /** The Inbox leaves out nothing for the day asked; set to true to prove the program's own guard also holds. */
     ignoreSince: false,
     /** Every call, in order, with the token it was made with. */
-    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move'; token: string; link?: string | null; since?: string; messageId?: string }[],
+    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move' | 'all_folders' | 'list' | 'get'; token: string; link?: string | null; since?: string; messageId?: string }[],
     /** Fails the next N page calls (or all, when -1) with this error. */
     failPages: null as { error: GraphError; times: number } | null,
     failAttachmentsFor: new Map<string, GraphError>(),
@@ -150,6 +150,24 @@ export function fakeGraph() {
       if (dest !== 'inbox-id' && !f.folders.has(dest) && !f.otherFolders.has(dest)) throw new GraphError('gone'); // the folder does not exist
       m.folderId = dest;
       f.moves.push({ messageId, to: f.where(messageId) });
+    },
+    async allFolders(accessToken) {
+      f.calls.push({ what: 'all_folders', token: accessToken });
+      const own = [{ id: 'inbox-id', name: 'Inbox', parentId: null, wellKnown: 'inbox' }, { id: 'sent-id', name: 'Sent Items', parentId: null, wellKnown: 'sentitems' }, { id: 'deleted-id', name: 'Deleted Items', parentId: null, wellKnown: 'deleteditems' },
+        ...[...f.folders].map(([id, name]) => ({ id, name, parentId: 'inbox-id', wellKnown: null as string | null })), ...[...f.otherFolders].map((id) => ({ id, name: id === 'archive-id' ? 'Archive' : id, parentId: null, wellKnown: id === 'archive-id' ? 'archive' : null }))];
+      return own.map((x) => { const inFolder = f.messages.filter((m) => (m.folderId ?? m.parentFolderId) === x.id); return { ...x, unread: inFolder.filter((m) => !m.isRead).length, total: inFolder.length }; });
+    },
+    async listMessages(accessToken, folderId, skip, top) {
+      f.calls.push({ what: 'list', token: accessToken, link: folderId });
+      const all = f.messages.filter((m) => (m.folderId ?? m.parentFolderId) === folderId).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+      const page = all.slice(skip, skip + top);
+      return { messages: page.map((m) => ({ id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isRead: m.isRead ?? false, isDraft: m.isDraft, preview: (m.body ?? '').slice(0, 100) })), more: skip + top < all.length };
+    },
+    async getMessage(accessToken, messageId) {
+      f.calls.push({ what: 'get', token: accessToken, messageId });
+      const m = f.messages.find((x) => x.id === messageId); if (!m) return null;
+      return { id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isRead: m.isRead ?? false, isDraft: m.isDraft, preview: '', folderId: m.folderId ?? m.parentFolderId,
+        to: m.to ?? [], cc: [], bodyType: m.bodyType ?? 'text', body: m.body ?? '' };
     },
     async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {
       f.calls.push({ what: 'bytes', token: accessToken, messageId });

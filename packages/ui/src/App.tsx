@@ -36,6 +36,8 @@ import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchas
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
 import { MailScreen, useMailBadge } from './Mail.tsx';
+import { PostmarkApp } from './MailClient.tsx';
+import { AppSwitcher, loadApp, saveApp, type AppName } from './AppSwitcher.tsx';
 import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
@@ -153,6 +155,7 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
   Purchases: <><path d="M3 4h2.2l2.3 11h10.2l2-8H6.3" /><circle cx="9.5" cy="19.5" r="1.2" /><circle cx="16.5" cy="19.5" r="1.2" /></>,
   Accounting: <><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z" /><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3" /><path d="M9 8h6" /></>,
   Ingestion: <><path d="M12 3v10" /><path d="M8 9.5l4 4 4-4" /><path d="M3 13.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5.5h-5.5a3.5 3.5 0 0 1-7 0z" /></>,
+  Mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3.5 7l8.5 6 8.5-6" /></>,
   Reports: <><path d="M4 20V11M10 20V4M16 20v-6M22 20H2" /></>,
   Administration: <><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></>,
 };
@@ -170,6 +173,8 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   // The menu can be hidden to give the page the whole width. The choice is a convenience of this device, so it lives in the browser.
   const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem('menuOpen') !== 'no'; } catch { return true; } });
   const setMenu = (open: boolean) => { setMenuOpen(open); try { localStorage.setItem('menuOpen', open ? 'yes' : 'no'); } catch { /* the choice just is not remembered */ } };
+  const [appName, setAppName] = useState<AppName>(loadApp);
+  const pickApp = (a: AppName) => { setAppName(a); saveApp(a); };
   const toggleMenu = () => { setPeek(false); setMenu(!menuOpen); };
   // While the menu is folded to icons, pointing at it (or tabbing into it) opens it over the page for as long as it is needed; choosing a page folds it back.
   const [peek, setPeekNow] = useState(false);
@@ -188,6 +193,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   // your own profile can change while you are using the app (name, picture), so the menu follows it
   const [meNow, setMeNow] = useState<PublicUser | null>(null);
   const me = meNow ?? session.user!;
+  const postmarkAllowed = me.role === 'owner' || me.connector;
   const mailAllowed = (me.role === 'owner' || me.role === 'bookkeeper' || me.connector);
   const mailBadge = useMailBadge(me.role === 'owner' || me.connector, tab);
   const mailHeld = mailBadge.held;
@@ -266,6 +272,8 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     return g.items.length === 1 ? [name] : [g.title, name];
   })();
 
+  if (appName === 'postmark' && postmarkAllowed) return <PostmarkApp app={appName} apps={['books', 'postmark']} onApp={pickApp} />;
+
   return (
     <CanContext.Provider value={can}>
      <ExtraCrumbsContext.Provider value={setExtraCrumbs}>
@@ -275,9 +283,12 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           onMouseEnter={() => { if (!menuOpen) setPeek(true, 120); }} onMouseLeave={() => setPeek(false, 180)}
           onFocus={() => { if (!menuOpen) setPeek(true); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPeek(false); }}
           onClick={(e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.classList.contains('navtitle')) { setPeek(false); (document.activeElement as HTMLElement | null)?.blur(); } }}>
+          <div className="navhead">
+          {postmarkAllowed && <AppSwitcher app={appName} apps={['books', 'postmark']} onPick={pickApp} />}
           <button className="menutoggle" onClick={toggleMenu} aria-expanded={menuOpen} aria-controls="mainmenu" title={menuOpen ? 'Collapse menu' : 'Expand menu'} aria-label={menuOpen ? 'Collapse menu' : 'Expand menu'}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
           </button>
+          </div>
           {groups.map((g) => {
             if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
               const here = g.items.some(isCurrent);
