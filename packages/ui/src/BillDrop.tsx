@@ -28,7 +28,7 @@ export function useBillDrop({ enabled, onOpen, onChanged, onAccountsChanged, fmt
 
   const one = async (f: File, set: (stage: string) => void): Promise<DropResult> => {
     const fail = (message: string): DropResult => ({ filename: f.name, status: 'failed', billId: null, billLabel: null, vendorName: null, vendorCreated: false, accountCreated: false, total: null, warnings: [], message });
-    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return fail('Only PDF, PNG and JPEG files can be read.');
+    if (!/\.(pdf|png|jpe?g|heic)$/i.test(f.name)) return fail('Only PDF, PNG, JPEG and HEIC files can be read.');
     if (f.size > MAX) return fail('This file is larger than 10 MB.');
     try {
       const { jobId } = await api<{ jobId: string }>('POST', '/api/bills/scan/start', { filename: f.name, fileBase64: await toBase64(f) });

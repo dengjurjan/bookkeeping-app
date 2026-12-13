@@ -144,7 +144,7 @@ export async function evaluateFolder(dir: string, opts: EvalOptions = {}): Promi
     if (NOT_A_BILL.has(e.kind)) { results.push({ ...base, status: 'not_scored', reason: `kind "${e.kind}" is not read into a bill` }); continue; }
     const bytes = readFileSync(path);
     const kind = fileKind(bytes);
-    if (!kind) { results.push({ ...base, status: 'unreadable', marks: scoreFacts(e, null), reason: 'The reader takes PDF, PNG and JPEG only (not HEIC, CSV or other types yet).' }); continue; }
+    if (!kind) { results.push({ ...base, status: 'unreadable', marks: scoreFacts(e, null), reason: 'The reader takes PDF, PNG, JPEG and HEIC photos only (a CSV is a statement and is imported on the Bank screen).' }); continue; }
     const t0 = Date.now();
     try {
       const read = await readFileTextAsync(bytes, kind);

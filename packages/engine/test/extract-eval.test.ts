@@ -99,7 +99,7 @@ test('a folder is read end to end the way the bill reader reads it, and the repo
   const text = formatReport(r);
   assert.match(text, /Documents to look at/);
   assert.match(text, /other\.pdf: total wrong/);
-  assert.match(text, /photo\.heic: The reader takes PDF, PNG and JPEG only/);
+  assert.match(text, /photo\.heic: .*could not be read/);
   assert.match(text, /In the folder but not in the sheet: stray\.pdf/);
 });
 

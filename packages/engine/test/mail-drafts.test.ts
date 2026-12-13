@@ -179,3 +179,60 @@ test('a file with no bill in it makes nothing: no draft, no vendor, and the capt
     assert.equal(w.count('SELECT COUNT(*) n FROM vendors'), 0);
   } finally { done(); }
 });
+
+const withBank = (no: string, account: string) => [...bill(no), 'Remit by ACH', `Routing: 021000021   Account No: ${account}`];
+async function releasedWith(w: ReturnType<typeof world>, id: string, msg: string, from: string, lines: string[]) {
+  w.gr.add({ id: msg, from, attachments: [w.gr.attachment(`${msg}.pdf`, await pdf(lines))] });
+  await w.read(id);
+  const [c] = w.caps(msg); w.confirm(id, [c.id], 'invoice');
+  return c.id as string;
+}
+const bankRow = (w: ReturnType<typeof world>, cap: string) => w.db.prepare('SELECT reason, confirmed_at FROM mail_draft_bank WHERE capture_id = ?').get(cap) as Record<string, any> | undefined;
+
+test('changed bank details: the first ones seen are confirmed, the same ones pass, a different account needs confirming even from a known sender', async () => {
+  noAi(); try {
+    const w = world(); const id = await w.connect('read_only');
+    const c1 = await releasedWith(w, id, 'm1', 'billing@hartwell.com', withBank('HW-1', '123456789012'));
+    const r1 = await readInto(w, w.bo, c1);
+    assert.equal(r1.status, 'created', r1.message ?? '');
+    assert.equal(bankRow(w, c1)!.reason, 'new_bank_details');
+    const doc = (w.as(w.bo, () => w.svc.listDocuments()) as any[]).find((x) => x.id === c1);
+    assert.deepEqual(doc.bankFlag.found.sort(), ['account ending 9012', 'routing number 021000021']);
+    refused(() => w.as(w.bo, () => w.svc.postBill(r1.billId!)), 409, 'mail_confirmation_needed');
+    w.as(w.bo, () => w.svc.confirmSender(c1));
+    assert.ok(bankRow(w, c1)!.confirmed_at);
+    assert.equal(w.count('SELECT COUNT(*) n FROM vendor_bank_details'), 2);
+    w.as(w.bo, () => w.svc.postBill(r1.billId!));
+
+    const c2 = await releasedWith(w, id, 'm2', 'billing@hartwell.com', withBank('HW-2', '123456789012'));
+    const r2 = await readInto(w, w.bo, c2);
+    assert.equal(bankRow(w, c2), undefined, 'the same details need nothing');
+    assert.equal((w.db.prepare('SELECT review FROM mail_drafts WHERE capture_id = ?').get(c2) as any).review, 'clear');
+    w.as(w.bo, () => w.svc.postBill(r2.billId!));
+
+    const c3 = await releasedWith(w, id, 'm3', 'billing@hartwell.com', withBank('HW-3', '999988887777'));
+    const r3 = await readInto(w, w.bo, c3);
+    assert.equal((w.db.prepare('SELECT review FROM mail_drafts WHERE capture_id = ?').get(c3) as any).review, 'clear', 'the sender is known');
+    assert.equal(bankRow(w, c3)!.reason, 'changed_bank_details');
+    refused(() => w.as(w.bo, () => w.svc.postBill(r3.billId!)), 409, 'mail_confirmation_needed');
+    dbRefuses(() => w.db.prepare("UPDATE bills SET status = 'posted' WHERE id = ?").run(r3.billId), /bank details confirmed/);
+    refused(() => w.as(w.vi, () => w.svc.confirmSender(c3)), 403);
+    w.as(w.bo, () => w.svc.confirmSender(c3));
+    refused(() => w.as(w.bo, () => w.svc.confirmSender(c3)), 409, 'already_done');
+    w.as(w.bo, () => w.svc.postBill(r3.billId!));
+    assert.equal(w.count('SELECT COUNT(*) n FROM vendor_bank_details'), 3, 'the new account is added; the routing number was already known');
+  } finally { done(); }
+});
+
+test('known bank details and confirmations cannot be rewritten or removed', async () => {
+  noAi(); try {
+    const w = world(); const id = await w.connect('read_only');
+    const c1 = await releasedWith(w, id, 'm1', 'billing@hartwell.com', withBank('HW-1', '123456789012'));
+    await readInto(w, w.bo, c1);
+    dbRefuses(() => w.db.prepare("UPDATE mail_draft_bank SET confirmed_by = ?, confirmed_at = '2026-06-30T12:00:00.000Z' WHERE capture_id = ?").run(w.vi, c1), /confirmed once/);
+    w.as(w.bo, () => w.svc.confirmSender(c1));
+    dbRefuses(() => w.db.prepare('UPDATE vendor_bank_details SET shown = ?').run('x'), /not changed/);
+    dbRefuses(() => w.db.prepare('DELETE FROM vendor_bank_details').run(), /not removed/);
+    dbRefuses(() => w.db.prepare("UPDATE mail_draft_bank SET reason = 'changed_bank_details' WHERE capture_id = ?").run(c1), /confirmed once/);
+  } finally { done(); }
+});

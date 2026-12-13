@@ -26,6 +26,7 @@ type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
   releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  bankFlag: { reason: 'new_bank_details' | 'changed_bank_details'; found: string[]; confirmedAt: string | null } | null;
   statementId: string | null;
   entryDraft: { entryId: string } | null;
   draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
@@ -488,7 +489,9 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
 // ---------------------------------------------------------------- Documents
 type Acct = { id: string; code: string; name: string; type: string; archived: boolean };
 /** Which accounts a receipt is charged to and paid from: a receipt does not reliably say, so the bookkeeper chooses. */
-function ReceiptDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void; onDone: (m: string) => void }) {
+type Outside = { available: true; provider: string; model: string } | { available: false; reason: string };
+const sendNotice = (file: string, o: { provider: string; model: string }) => `This sends the full text of “${file}” (the vendor’s name and address and the amounts) to ${o.provider} (${o.model}). Each use is recorded. Nothing else is sent, and only what the document itself says is kept from the answer.`;
+function ReceiptDialog({ c, outside, onClose, onDone }: { c: Capture; outside: Outside | null; onClose: () => void; onDone: (m: string) => void }) {
   const accts = useGet<Acct[]>('/api/accounts');
   const [charge, setCharge] = useState('');
   const [paid, setPaid] = useState('');
@@ -497,12 +500,14 @@ function ReceiptDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void
   const live = (accts.data ?? []).filter((a) => !a.archived);
   const expense = live.filter((a) => a.type === 'expense');
   const from = live.filter((a) => (a.type === 'asset' || a.type === 'liability') && !/receivable|deposits?\b|payable/i.test(a.name));
-  const go = async () => {
+  const [failed, setFailed] = useState(false);
+  const go = async (outsideAi = false) => {
+    if (outsideAi && outside?.available && !(await confirmBox(sendNotice(c.document?.filename ?? c.message.subject, outside), { label: `Ask ${outside.provider}` }))) return;
     setBusy(true); setErr(null);
     try {
-      const r = await api<{ vendor: string; total: string; warnings: string[] }>('POST', `/api/mail/captures/${c.id}/read-receipt`, { chargeAccountId: charge, paidFromAccountId: paid });
+      const r = await api<{ vendor: string; total: string; warnings: string[] }>('POST', `/api/mail/captures/${c.id}/read-receipt`, { chargeAccountId: charge, paidFromAccountId: paid, ...(outsideAi ? { outsideAi: true } : {}) });
       onDone(`Draft entry made for ${r.vendor} (${r.total}).${r.warnings.length ? ' Check it: ' + r.warnings[0] : ''}`);
-    } catch (e) { fail(e, setErr); setBusy(false); }
+    } catch (e) { fail(e, setErr); setFailed(true); setBusy(false); }
   };
   return (
     <Modal title="Read receipt into a draft entry" onClose={onClose} dismissible={false} sharp>
@@ -511,7 +516,8 @@ function ReceiptDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void
         <label className="field">Charged to<Combobox value={charge} onChange={setCharge}><option value="">Choose an expense account</option>{expense.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
         <label className="field">Paid from<Combobox value={paid} onChange={setPaid}><option value="">Choose the bank, card or cash account</option>{from.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
       <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
-        <button type="button" className="btn primary" disabled={!charge || !paid || busy} onClick={go}>{busy ? 'Reading…' : 'Read receipt'}</button></ModalActions>
+        {failed && outside?.available && <button type="button" className="btn" disabled={!charge || !paid || busy} onClick={() => void go(true)}>Ask {outside.provider}</button>}
+        <button type="button" className="btn primary" disabled={!charge || !paid || busy} onClick={() => void go()}>{busy ? 'Reading…' : 'Read receipt'}</button></ModalActions>
     </Modal>
   );
 }
@@ -533,21 +539,25 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
       const res = await fetch(`/api/mail/captures/${c.id}/file`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
       if (!res.ok) throw new Error('The file could not be fetched.');
       const blob = await res.blob();
-      handOff(new File([blob], c.document!.filename, { type: c.document!.contentType }));
+      const name = c.document!.filename; const isCsv = c.document!.contentType === 'text/csv';
+      handOff(new File([blob], isCsv && !/\.(csv|txt)$/i.test(name) ? `${name}.csv` : c.document!.contentType === 'application/pdf' && !/\.pdf$/i.test(name) ? `${name}.pdf` : name, { type: c.document!.contentType }));
       go('bank', { from: 'mail' });
     } catch (e) { setProblem(e instanceof Error ? e.message : 'The file could not be fetched.'); }
   };
+  const outside = useGet<Outside>('/api/mail/outside-ai');
+  const [failedRead, setFailedRead] = useState<Set<string>>(new Set());
   const [rdlg, setRdlg] = useState<Capture | null>(null);
   const [reading, setReading] = useState<{ id: string; stage: string } | null>(null);
   /** Reads an invoice into a DRAFT bill with the bill reader. Nothing is posted: the bookkeeper opens the draft in Bills, checks it and posts it. */
-  const readBill = async (c: Capture) => {
+  const readBill = async (c: Capture, outsideAi = false) => {
+    if (outsideAi && outside.data?.available && !(await confirmBox(sendNotice(c.document!.filename, outside.data), { label: `Ask ${outside.data.provider}` }))) return;
     setProblem(null); setReading({ id: c.id, stage: 'Starting' });
     try {
-      const { jobId } = await api<{ jobId: string }>('POST', `/api/mail/captures/${c.id}/read`, {});
+      const { jobId } = await api<{ jobId: string }>('POST', `/api/mail/captures/${c.id}/read`, outsideAi ? { outsideAi: true } : {});
       for (;;) {
         const p = await api<{ stage: string; done: boolean; result: { status: string; message: string | null; vendorName: string | null; warnings: string[] } | null }>('GET', `/api/bills/scan/${jobId}`);
         if (p.done && p.result) {
-          if (p.result.status === 'created') toast(`Draft bill made for ${p.result.vendorName ?? 'the vendor'}. Open Bills to check it.`); else setProblem(p.result.message ?? 'The invoice could not be read. Enter it by hand.');
+          if (p.result.status === 'created') toast(`Draft bill made for ${p.result.vendorName ?? 'the vendor'}. Open Bills to check it.`); else { setProblem(p.result.message ?? 'The invoice could not be read. Enter it by hand.'); setFailedRead((f) => new Set(f).add(c.id)); }
           break;
         }
         setReading({ id: c.id, stage: p.stage });
@@ -556,9 +566,14 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
       onChanged();
     } catch (e) { fail(e, setProblem); } finally { setReading(null); }
   };
+  /** What still needs a person's look before this draft can be posted: who it came from, and where it asks to be paid. */
+  const openChecks = (c: Capture): string[] => [
+    ...(c.draft && c.draft.review === 'needs_confirmation' && !c.draft.confirmedAt ? c.draft.reasons.map((r) => (r === 'new_vendor' ? 'a vendor Books has not had before' : 'an email address from a domain not seen with this vendor before')) : []),
+    ...(c.bankFlag && !c.bankFlag.confirmedAt ? [c.bankFlag.reason === 'changed_bank_details' ? `bank details that are DIFFERENT from the ones confirmed for this vendor (${c.bankFlag.found.join(', ')})` : `bank details Books has not confirmed for this vendor before (${c.bankFlag.found.join(', ')})`] : []),
+  ];
   const confirmSender = async (c: Capture) => {
-    const why = c.draft!.reasons.map((r) => (r === 'new_vendor' ? 'a vendor Books has not had before' : 'an email address from a domain not seen with this vendor before')).join(' and ');
-    if (!(await confirmBox(`This invoice is from ${c.message.senderName ? `${c.message.senderName} <${c.message.senderAddress}>` : c.message.senderAddress}, ${why}. Check that it is really from them before the bill is posted: a changed sender is how fake invoices arrive.`, { label: 'It is right' }))) return;
+    const from = c.message.senderName ? `${c.message.senderName} <${c.message.senderAddress}>` : c.message.senderAddress;
+    if (!(await confirmBox(`This invoice is from ${from}. It has ${openChecks(c).join(', and ')}. Check with the vendor, by a phone number or address you already trust, that it is really from them before the bill is posted: a changed sender or changed bank details is how fake invoices arrive.`, { label: 'It is right' }))) return;
     setProblem(null);
     try { await api('POST', `/api/mail/captures/${c.id}/confirm-sender`, {}); toast('Confirmed. The draft bill can be posted.'); onChanged(); } catch (e) { fail(e, setProblem); }
   };
@@ -570,7 +585,7 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
       <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. A statement opens in the Bank importer, which shows its checks before anything is saved. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
-      {rdlg && <ReceiptDialog c={rdlg} onClose={() => setRdlg(null)} onDone={(m) => { toast(m); setRdlg(null); onChanged(); }} />}
+      {rdlg && <ReceiptDialog c={rdlg} outside={outside.data} onClose={() => setRdlg(null)} onDone={(m) => { toast(m); setRdlg(null); onChanged(); }} />}
       {dlg && <TypeDialog title={dlg.mode === 'type' ? 'Set the type' : 'Mark done'} intro={dlg.mode === 'type' ? 'This was released without a type. What is it? It is set once.' : 'You can also say what this is, so the email is filed by its type.'} full={full(dlg.c)} optional={dlg.mode === 'done'} action={dlg.mode === 'type' ? 'Set type' : 'Mark done'} onClose={() => setDlg(null)}
         onSubmit={async (kind) => { if (dlg.mode === 'type') await api('POST', `/api/mail/captures/${dlg.c.id}/type`, { kind }); else await api('POST', `/api/mail/captures/${dlg.c.id}/resolve`, kind ? { kind } : {}); toast(dlg.mode === 'type' ? 'Type set.' : 'Marked done.'); setDlg(null); onChanged(); }} />}
       <div ref={fill} className="mailpane docs">
@@ -586,9 +601,9 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
                   <td>{c.kind === 'receipt' ? (c.entryDraft ? <Chip tone="info">Draft entry made</Chip> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
-                    <Chip tone={c.draft.review === 'clear' || c.draft.confirmedAt ? 'info' : 'warn'}>{c.draft.review === 'clear' || c.draft.confirmedAt ? 'Draft bill made' : 'Confirm sender'}</Chip>
-                    {c.draft.review === 'needs_confirmation' && !c.draft.confirmedAt && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
-                  </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}</td>
+                    <Chip tone={openChecks(c).length === 0 ? 'info' : 'warn'}>{openChecks(c).length === 0 ? 'Draft bill made' : c.bankFlag && !c.bankFlag.confirmedAt && c.bankFlag.reason === 'changed_bank_details' ? 'Bank details changed' : 'Confirm sender'}</Chip>
+                    {openChecks(c).length > 0 && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
+                  </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}{!c.draft && c.kind === 'invoice' && failedRead.has(c.id) && outside.data?.available && <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => void readBill(c, true)}>Ask {outside.data.provider}</button>}</td>
                   <td><IconBtn icon="download" label="Open the file" onClick={() => open(c)} /></td>
                 </tr>
               ))}
@@ -601,14 +616,14 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
             <div className="row" style={{ padding: '12px 14px 4px' }}><b>Needs a person</b><Chip tone="warn">{needs.length}</Chip></div>
             <p className="muted small" style={{ margin: '0 14px 6px' }}>These emails were seen but no file could be kept. Open the email, get the file, and mark it done.</p>
             <div className="mailscroll flat"><table className="mailtable stickyhead">
-              <thead><tr><th style={{ width: '22%' }}>Why</th><th style={{ width: '48%' }}>Email</th><th style={{ width: '18%' }}>Received</th><th style={{ width: '12%' }}><span className="sronly">Action</span></th></tr></thead>
+              <thead><tr><th style={{ width: '22%' }}>Why</th><th style={{ width: '42%' }}>Email</th><th style={{ width: '18%' }}>Received</th><th style={{ width: '18%' }}><span className="sronly">Action</span></th></tr></thead>
               <tbody>
                 {needs.map((c) => (
                   <tr key={c.id}>
                     <td><Chip tone="warn">{FLAG[c.flag]}</Chip></td>
                     <td>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div></td>
                     <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
-                    <td><IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></td>
+                    <td>{c.flag === 'body_document' && c.kind === 'receipt' && <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>}<IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></td>
                   </tr>
                 ))}
               </tbody>

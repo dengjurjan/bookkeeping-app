@@ -55,6 +55,8 @@ export type FakeAttachment = GraphAttachment & { data?: Buffer };
 export type FakeMessage = {
   id: string; subject: string; from: string; name: string; receivedAt: string; hasAttachments: boolean; isDraft: boolean; parentFolderId: string;
   attachments: FakeAttachment[];
+  /** The email's own text, for mail with no attachment (a receipt in the body). */
+  body?: string; bodyType?: 'html' | 'text';
   /** Where it is now; starts where it arrived. */
   folderId?: string;
 };
@@ -115,7 +117,7 @@ export function fakeGraph() {
       const slice = list.slice(from, from + f.pageSize);
       const more = from + f.pageSize < list.length;
       return {
-        messages: slice.map((m) => ({ id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isDraft: m.isDraft, parentFolderId: m.parentFolderId, bodyType: 'text' as const, body: '' })),
+        messages: slice.map((m) => ({ id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isDraft: m.isDraft, parentFolderId: m.parentFolderId, bodyType: m.bodyType ?? ('text' as const), body: m.body ?? '' })),
         removed: 0,
         next: more ? token(base, from + f.pageSize) : null,
         delta: more ? null : `${BASE}?$deltatoken=${rev}`,

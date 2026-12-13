@@ -154,3 +154,17 @@ test('the database refuses a receipt draft that is linked wrongly, and a link is
     void r;
   } finally { done(); }
 });
+
+test('a CSV is refused as a bill or a receipt, with the way forward', async () => {
+  noAi(); try {
+    const w = world(); const id = await w.connect('read_only'); const a = accounts(w);
+    w.gr.add({ id: 'm1', attachments: [w.gr.attachment('table', Buffer.from('Date,Amount\n2026-05-02,10.00\n'))] });
+    await w.read(id);
+    const [c] = w.caps('m1'); w.confirm(id, [c.id], 'receipt');
+    await rejects(w.as(w.bo, () => w.svc.readReceipt(c.id, { chargeAccountId: a.meals, paidFromAccountId: a.bank })), 422, 'csv_not_a_bill');
+    w.gr.add({ id: 'm2', attachments: [w.gr.attachment('table2', Buffer.from('Date,Amount\n2026-05-03,11.00\n'))] });
+    await w.read(id);
+    const [d] = w.caps('m2'); w.confirm(id, [d.id], 'invoice');
+    assert.throws(() => w.as(w.bo, () => w.svc.startRead(d.id)), (e: { code?: string }) => e.code === 'csv_not_a_bill');
+  } finally { done(); }
+});

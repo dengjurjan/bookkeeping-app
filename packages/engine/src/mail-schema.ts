@@ -443,3 +443,111 @@ BEGIN SELECT RAISE(ABORT, 'a receipt is charged to an expense account and paid f
 CREATE TRIGGER mail_entry_drafts_never_changed BEFORE UPDATE ON mail_entry_drafts
 BEGIN SELECT RAISE(ABORT, 'the link between a receipt and its draft is not changed'); END;
 `;
+
+// Migration 28: outside AI for reading one document, on demand (PLAN.md MI-28, decided 2026-12-13).
+// The owner allows a connected service to be sent DOCUMENTS (separately from bank lines, and off until they do). A bookkeeper then asks for it one document
+// at a time, after being told what is sent. Every use is recorded and the record cannot be changed or removed.
+export const MAIL_OUTSIDE_AI_MIGRATION = `
+ALTER TABLE ai_service_settings ADD COLUMN send_documents INTEGER NOT NULL DEFAULT 0 CHECK(send_documents IN (0, 1));
+
+CREATE TABLE mail_ai_uses(
+  id TEXT PRIMARY KEY,
+  capture_id TEXT NOT NULL REFERENCES mail_captures(id),
+  provider TEXT NOT NULL CHECK(provider IN ('anthropic', 'openai')),
+  model TEXT NOT NULL CHECK(length(model) BETWEEN 1 AND 200),
+  purpose TEXT NOT NULL CHECK(purpose IN ('invoice', 'receipt')),
+  used_by TEXT NOT NULL REFERENCES users(id),
+  used_at TEXT NOT NULL CHECK(used_at GLOB ${ISO}),
+  chars_sent INTEGER NOT NULL CHECK(chars_sent BETWEEN 1 AND 100000)
+);
+CREATE INDEX idx_mail_ai_uses_capture ON mail_ai_uses(capture_id);
+CREATE TRIGGER mail_ai_uses_allowed BEFORE INSERT ON mail_ai_uses
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.used_by AND active = 1 AND role IN ('owner','bookkeeper'))
+  OR NOT EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND document_id IS NOT NULL)
+  OR NOT EXISTS (SELECT 1 FROM ai_consents WHERE provider = NEW.provider)
+  OR NOT EXISTS (SELECT 1 FROM ai_service_settings WHERE provider = NEW.provider AND enabled = 1 AND send_documents = 1)
+  OR NEW.provider IS NOT (SELECT ai_remote FROM company_settings WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'outside AI is used only for a released document, by an owner or a bookkeeper, with a connected, allowed and chosen service'); END;
+CREATE TRIGGER mail_ai_uses_no_update BEFORE UPDATE ON mail_ai_uses BEGIN SELECT RAISE(ABORT, 'a record of outside AI use is not changed'); END;
+CREATE TRIGGER mail_ai_uses_no_delete BEFORE DELETE ON mail_ai_uses BEGIN SELECT RAISE(ABORT, 'a record of outside AI use is not removed'); END;
+-- A service cannot be chosen, or kept, as the one for documents unless it is allowed them; allowing documents is separate from bank lines.
+`;
+
+// Migration 29: where an invoice asks to be paid (PLAN.md MI-29, decided 2026-12-13).
+// A vendor's known bank details are only ever added by a person confirming a draft. A draft whose details are the first seen for the vendor, or differ from the
+// known ones, needs that confirmation before its bill can be posted (the database refuses otherwise).
+export const MAIL_BANK_DETAIL_MIGRATION = `
+CREATE TABLE vendor_bank_details(
+  id TEXT PRIMARY KEY,
+  vendor_id TEXT NOT NULL REFERENCES vendors(id),
+  kind TEXT NOT NULL CHECK(kind IN ('iban','routing','sort_code','account')),
+  key_hash TEXT NOT NULL CHECK(length(key_hash) = 64 AND key_hash NOT GLOB '*[^0-9a-f]*'),
+  shown TEXT NOT NULL CHECK(length(shown) BETWEEN 1 AND 100),
+  added_by TEXT NOT NULL REFERENCES users(id),
+  added_at TEXT NOT NULL CHECK(added_at GLOB ${ISO}),
+  source_capture_id TEXT NOT NULL REFERENCES mail_captures(id),
+  UNIQUE(vendor_id, key_hash)
+);
+CREATE TRIGGER vendor_bank_details_by_person BEFORE INSERT ON vendor_bank_details
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.added_by AND active = 1 AND role IN ('owner','bookkeeper'))
+BEGIN SELECT RAISE(ABORT, 'a vendor''s bank details are confirmed by an owner or a bookkeeper'); END;
+CREATE TRIGGER vendor_bank_details_no_update BEFORE UPDATE ON vendor_bank_details BEGIN SELECT RAISE(ABORT, 'known bank details are not changed'); END;
+CREATE TRIGGER vendor_bank_details_no_delete BEFORE DELETE ON vendor_bank_details BEGIN SELECT RAISE(ABORT, 'known bank details are not removed'); END;
+
+CREATE TABLE mail_draft_bank(
+  capture_id TEXT PRIMARY KEY REFERENCES mail_drafts(capture_id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK(reason IN ('new_bank_details','changed_bank_details')),
+  -- what the invoice asked to be paid to: a list of {kind, keyHash, shown}
+  found TEXT NOT NULL CHECK(json_valid(found) AND json_type(found) = 'array' AND json_array_length(found) BETWEEN 1 AND 20),
+  created_at TEXT NOT NULL CHECK(created_at GLOB ${ISO}),
+  confirmed_by TEXT REFERENCES users(id),
+  confirmed_at TEXT CHECK(confirmed_at IS NULL OR confirmed_at GLOB ${ISO}),
+  CHECK((confirmed_by IS NULL) = (confirmed_at IS NULL))
+);
+CREATE TRIGGER mail_draft_bank_open_at_birth BEFORE INSERT ON mail_draft_bank
+WHEN NEW.confirmed_by IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'bank details are confirmed after the draft is made, by someone looking at it'); END;
+CREATE TRIGGER mail_draft_bank_confirm_once BEFORE UPDATE ON mail_draft_bank
+WHEN NEW.capture_id <> OLD.capture_id OR NEW.reason <> OLD.reason OR NEW.found <> OLD.found OR NEW.created_at <> OLD.created_at
+  OR OLD.confirmed_by IS NOT NULL OR NEW.confirmed_by IS NULL
+  OR NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.confirmed_by AND active = 1 AND role IN ('owner','bookkeeper'))
+BEGIN SELECT RAISE(ABORT, 'bank details are confirmed once, by an owner or a bookkeeper'); END;
+
+CREATE TRIGGER bills_mail_bank_confirmed BEFORE UPDATE OF status ON bills
+WHEN NEW.status = 'posted' AND OLD.status = 'draft'
+  AND EXISTS (SELECT 1 FROM mail_draft_bank b JOIN mail_drafts d ON d.capture_id = b.capture_id WHERE d.bill_id = NEW.id AND b.confirmed_at IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a bill read from mail needs its bank details confirmed before it is posted'); END;
+`;
+
+// Migration 30: an emailed receipt whose body is itself the document (PLAN.md MI-15, decided 2026-12-13). Such a capture has no file, only the message text, so
+// the two rules that asked for a file (reading a receipt into a draft entry, and recording an outside-AI use) now also accept a body document.
+export const MAIL_BODY_DOCUMENT_MIGRATION = `
+DROP TRIGGER mail_entry_drafts_capture_ok;
+CREATE TRIGGER mail_entry_drafts_capture_ok BEFORE INSERT ON mail_entry_drafts
+WHEN NOT EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'receipt' AND (document_id IS NOT NULL OR flag = 'body_document'))
+BEGIN SELECT RAISE(ABORT, 'only a released receipt with a file or an email body is read into a draft entry'); END;
+DROP TRIGGER mail_ai_uses_allowed;
+CREATE TRIGGER mail_ai_uses_allowed BEFORE INSERT ON mail_ai_uses
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.used_by AND active = 1 AND role IN ('owner','bookkeeper'))
+  OR NOT EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND (document_id IS NOT NULL OR flag = 'body_document'))
+  OR NOT EXISTS (SELECT 1 FROM ai_consents WHERE provider = NEW.provider)
+  OR NOT EXISTS (SELECT 1 FROM ai_service_settings WHERE provider = NEW.provider AND enabled = 1 AND send_documents = 1)
+  OR NEW.provider IS NOT (SELECT ai_remote FROM company_settings WHERE id = 1)
+BEGIN SELECT RAISE(ABORT, 'outside AI is used only for a released document, by an owner or a bookkeeper, with a connected, allowed and chosen service'); END;
+`;
+
+/** The plain text of an email body: markup, scripts and styles removed, the common entities decoded, white space collapsed. Never executed or rendered. */
+export function bodyToText(body: string, type: 'html' | 'text'): string {
+  let t = body;
+  if (type === 'html') {
+    t = t.replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6])>/gi, '\n').replace(/<\/t[dh]>/gi, '  ').replace(/<[^>]*>/g, ' ');
+    t = t.replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&#(\d{1,5});/g, (_m, n: string) => String.fromCharCode(Number(n))).replace(/&amp;/gi, '&');
+  }
+  return t.replace(/\u0000/g, '').replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 100000);
+}
+const RECEIPT_WORDS = /\b(receipt|invoice|order confirmation|your order|order (?:number|no\.?|#)|payment (?:received|confirmation|successful)|thank you for your (?:order|purchase|payment)|tax invoice|billing statement|you(?:'|’)ve been charged|amount charged)\b/i;
+const MONEY = /(?:[$€£]\s?\d[\d,]*\.\d{2}\b|\b\d[\d,]*\.\d{2}\s?(?:USD|EUR|GBP|CAD|AUD)\b)/;
+/** An email with no usable attachment is taken for a receipt only when its subject or text says so and it shows an amount of money. The connector still decides. */
+export function looksLikeReceipt(subject: string, text: string): boolean {
+  return (RECEIPT_WORDS.test(subject) || RECEIPT_WORDS.test(text.slice(0, 20000))) && MONEY.test(text.slice(0, 50000));
+}

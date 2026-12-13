@@ -39,7 +39,7 @@ const BATCH = 20;             // lines per request
 export const CLOUD_MAX_LINES = 100; // lines per search: a bank statement's worth of unknowns, not the whole history
 const TOTAL_MS = 150_000;
 
-async function call(provider: CloudProvider, path: string, apiKey: string, body?: unknown, timeoutMs = REQUEST_MS): Promise<unknown> {
+export async function call(provider: CloudProvider, path: string, apiKey: string, body?: unknown, timeoutMs = REQUEST_MS): Promise<unknown> {
   const headers: Record<string, string> = provider === 'anthropic'
     ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
     : { authorization: `Bearer ${apiKey}` };
@@ -58,7 +58,7 @@ async function call(provider: CloudProvider, path: string, apiKey: string, body?
   } catch (e) { throw e instanceof CloudError ? e : new CloudError('failed'); }
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The model names this key can use, for the person to choose from. Also the cheapest honest proof that a key works. */
 export async function listModels(provider: CloudProvider, apiKey: string): Promise<string[]> {

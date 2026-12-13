@@ -11,6 +11,7 @@ import { createDashboard, type PeriodKey } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
 import { createBank } from './bank.ts';
 import { createBillScan } from './bill-scan.ts';
+import { askCloudDocument } from './ai-document.ts';
 import { createPayables } from './payables.ts';
 import { z, type ZodType } from 'zod';
 import {
@@ -1299,7 +1300,7 @@ export function createService(
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
 
-  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), readBill: (i) => billScan.startBytes(i), appleAllowed: () => ai.appleAllowed(), createEntryDraft: (i) => createDraft(i) as { id: string }, addEntryAttachment: (i) => productivity.api.addAttachment({ parentKind: 'journal_entry', parentId: i.entryId, filename: i.filename, contentBase64: i.contentBase64 }), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
+  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), readBill: (i) => billScan.startBytes(i), outsideAi: { route: () => ai.documentRoute(), ask: askCloudDocument }, appleAllowed: () => ai.appleAllowed(), createEntryDraft: (i) => createDraft(i) as { id: string }, addEntryAttachment: (i) => productivity.api.addAttachment({ parentKind: 'journal_entry', parentId: i.entryId, filename: i.filename, contentBase64: i.contentBase64 }), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,

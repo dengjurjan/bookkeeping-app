@@ -34,11 +34,11 @@ export function createAi(ctx: AiCtx) {
   };
   const settingsRow = () => db.prepare('SELECT apple_intelligence, ai_remote, ai_model, ai_max_lines FROM company_settings WHERE id = 1').get() as Row;
   const consentOf = (p: CloudProvider) => db.prepare('SELECT at, by_user FROM ai_consents WHERE provider = ?').get(p) as Row | undefined;
-  type Allowed = { enabled: boolean; sendBankLines: boolean; anonymize: boolean };
+  type Allowed = { enabled: boolean; sendBankLines: boolean; anonymize: boolean; sendDocuments: boolean };
   /** What a service may do. A service never configured has the starting values: on, may be sent bank lines, text cleaned first. */
   const allowedOf = (p: CloudProvider): Allowed => {
-    const r = db.prepare('SELECT enabled, send_bank_lines, anonymize FROM ai_service_settings WHERE provider = ?').get(p) as Row | undefined;
-    return r ? { enabled: Number(r.enabled) === 1, sendBankLines: Number(r.send_bank_lines) === 1, anonymize: Number(r.anonymize) === 1 } : { enabled: true, sendBankLines: true, anonymize: true };
+    const r = db.prepare('SELECT enabled, send_bank_lines, anonymize, send_documents FROM ai_service_settings WHERE provider = ?').get(p) as Row | undefined;
+    return r ? { enabled: Number(r.enabled) === 1, sendBankLines: Number(r.send_bank_lines) === 1, anonymize: Number(r.anonymize) === 1, sendDocuments: Number(r.send_documents) === 1 } : { enabled: true, sendBankLines: true, anonymize: true, sendDocuments: false };
   };
   const needStore = () => { if (!secrets) throw new ApiError(409, 'no_key_store', 'This program cannot keep keys on this computer.'); return secrets; };
 
@@ -142,7 +142,7 @@ export function createAi(ctx: AiCtx) {
     const v = (input ?? {}) as Record<string, unknown>;
     const now = allowedOf(p);
     const next: Allowed = { ...now };
-    for (const k of ['enabled', 'sendBankLines', 'anonymize'] as const) {
+    for (const k of ['enabled', 'sendBankLines', 'anonymize', 'sendDocuments'] as const) {
       if (v[k] === undefined) continue;
       if (typeof v[k] !== 'boolean') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: k, message: 'Must be on or off.' }]);
       next[k] = v[k] as boolean;
@@ -151,8 +151,8 @@ export function createAi(ctx: AiCtx) {
     const switchedOff = settingsRow().ai_remote === p && (!next.enabled || !next.sendBankLines);
     tx(() => {
       if (switchedOff) db.prepare("UPDATE company_settings SET ai_remote = 'none', ai_model = '', updated_at = ? WHERE id = 1").run(ctx.now());
-      db.prepare('INSERT INTO ai_service_settings(provider, enabled, send_bank_lines, anonymize, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET enabled = excluded.enabled, send_bank_lines = excluded.send_bank_lines, anonymize = excluded.anonymize, updated_at = excluded.updated_at')
-        .run(p, next.enabled ? 1 : 0, next.sendBankLines ? 1 : 0, next.anonymize ? 1 : 0, ctx.now());
+      db.prepare('INSERT INTO ai_service_settings(provider, enabled, send_bank_lines, anonymize, send_documents, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET enabled = excluded.enabled, send_bank_lines = excluded.send_bank_lines, anonymize = excluded.anonymize, send_documents = excluded.send_documents, updated_at = excluded.updated_at')
+        .run(p, next.enabled ? 1 : 0, next.sendBankLines ? 1 : 0, next.anonymize ? 1 : 0, next.sendDocuments ? 1 : 0, ctx.now());
       if (changed.length) ctx.log('ai_service', p, 'settings_changed', { provider: p, changed: Object.fromEntries(changed.map((k) => [k, next[k]])), switchedOff });
     });
     return { ...next, switchedOff };
@@ -193,6 +193,24 @@ export function createAi(ctx: AiCtx) {
   /** Bills and statements are read by Apple's on-device model (if its switch is on) or by plain rules only: an outside service is used for bank suggestions. */
   const appleAllowed = () => Number(settingsRow().apple_intelligence) === 1;
 
-  return { status, verify, connect, models, disconnect, setAllowed, checkChoice, route, appleAllowed };
+  /**
+   * Whether an outside service may be asked to read ONE DOCUMENT right now (MI-28): the service chosen in Settings, AI, connected, agreed to, switched on and
+   * allowed documents. Documents carry names, addresses and amounts, so this is its own switch, off until the owner turns it on.
+   */
+  function documentRoute(): { ok: true; provider: CloudProvider; label: string; model: string; apiKey: string } | { ok: false; reason: string } {
+    const st = settingsRow();
+    const choice = st.ai_remote as AiRemote;
+    if (choice === 'none') return { ok: false, reason: 'No outside AI service is chosen. The owner can connect one in Settings, AI.' };
+    const label = PROVIDER_INFO[choice].label;
+    const key = secrets?.get(secretName(choice)) ?? null;
+    if (!key || !consentOf(choice)) return { ok: false, reason: `${label} is not connected on this computer.` };
+    if (!st.ai_model) return { ok: false, reason: 'No model is chosen in Settings, AI.' };
+    const a = allowedOf(choice);
+    if (!a.enabled) return { ok: false, reason: `${label} is switched off in its settings.` };
+    if (!a.sendDocuments) return { ok: false, reason: `${label} is not allowed to be sent documents. The owner can allow it in Settings, AI.` };
+    return { ok: true, provider: choice, label, model: st.ai_model as string, apiKey: key };
+  }
+
+  return { status, verify, connect, models, disconnect, setAllowed, checkChoice, route, appleAllowed, documentRoute };
 }
 export type Ai = ReturnType<typeof createAi>;

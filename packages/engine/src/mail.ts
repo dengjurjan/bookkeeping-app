@@ -21,7 +21,11 @@ import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
 import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
-import { askAboutBill, buildLines, checkModelFacts, fileKind, readFileTextAsync, type AfterDraft } from './bill-scan.ts';
+import { askAboutBill, buildLines, checkModelFacts, fileKind, nameForKind, readFileTextAsync, type AfterDraft, type ModelBill } from './bill-scan.ts';
+import { bodyToText, looksLikeReceipt } from './mail-schema.ts';
+import { readBankDetails } from './bank-details.ts';
+import { CloudError, failureText } from './ai-cloud.ts';
+import { DOCUMENT_MAX_CHARS } from './ai-document.ts';
 import { toCanonical } from '../../shared/src/index.ts';
 import {
   changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailConfirmInput, mailSetTypeInput, mailResolveInput, mailSenderRuleInput, rejectCapturesInput,
@@ -107,7 +111,9 @@ export type MailCtx = {
   /** Runs a piece of work soon, outside the request that asked for it (a move in the mailbox). Tests collect it and run it when they choose. */
   defer: (work: () => Promise<unknown>) => void;
   /** Reads a file into a draft bill as the person asking (bill-scan.ts). `after` runs inside the transaction that makes the draft. */
-  readBill: (input: { filename: string; bytes: Buffer; after: AfterDraft }) => { jobId: string };
+  readBill: (input: { filename: string; bytes: Buffer; after: AfterDraft; ask?: (text: string) => Promise<ModelBill | null> }) => { jobId: string };
+  /** The outside AI service that may read one document (MI-28), if the owner has allowed one, and the call to it. */
+  outsideAi: { route: () => { ok: true; provider: 'anthropic' | 'openai'; label: string; model: string; apiKey: string } | { ok: false; reason: string }; ask: (route: { provider: 'anthropic' | 'openai'; model: string; apiKey: string }, text: string) => Promise<ModelBill | null> };
   /** For reading a receipt into a draft entry: whether Apple's on-device model is the chosen AI, and the two writes that must happen as the person asking. */
   appleAllowed: () => boolean;
   createEntryDraft: (input: unknown) => { id: string };
@@ -532,8 +538,8 @@ export function createMail(ctx: MailCtx) {
    * email is not taken. Returns how many captures were new.
    */
   async function captureOne(m: Row, msg: GraphMessage, token: string): Promise<{ captured: number } | { skipped: true }> {
-    if (msg.isDraft || !msg.hasAttachments) return { skipped: true };
-    const atts = await graph.attachments(token, msg.id);
+    if (msg.isDraft) return { skipped: true };
+    const atts = msg.hasAttachments ? await graph.attachments(token, msg.id) : [];
     const items: CaptureItem[] = [];
     for (const a of atts) {
       if (a.isInline || a.kind === 'item') continue;
@@ -543,9 +549,16 @@ export function createMail(ctx: MailCtx) {
       if (!data) items.push({ kind: 'unknown', flag: 'oversize', notFetched: { filename: a.name, declaredType: a.contentType } });
       else items.push({ kind: 'unknown', file: { filename: a.name, declaredType: a.contentType, data } });
     }
-    if (items.length === 0) return { skipped: true };
+    // No usable attachment: the email may itself be the receipt (an order confirmation, a subscription receipt). Only one that says so and shows an amount is kept, as a
+    // body document held for the connector like everything else; the rest of the mail is never kept.
+    let bodyText: string | undefined;
+    if (items.length === 0) {
+      const text = bodyToText(msg.body, msg.bodyType);
+      if (!text || !looksLikeReceipt(msg.subject, text)) return { skipped: true };
+      bodyText = text; items.push({ kind: 'unknown', flag: 'body_document' });
+    }
     try {
-      const r = recordCapture({ mailboxId: m.id, providerMessageId: msg.id, senderAddress: msg.senderAddress, senderName: msg.senderName, receivedAt: msg.receivedAt, subject: msg.subject,
+      const r = recordCapture({ mailboxId: m.id, bodyText, providerMessageId: msg.id, senderAddress: msg.senderAddress, senderName: msg.senderName, receivedAt: msg.receivedAt, subject: msg.subject,
         originalFolderId: msg.parentFolderId || 'inbox', originalFolderName: 'Inbox', items });
       return 'captures' in r ? { captured: r.captures.filter((c) => c.isNew).length } : { skipped: true };
     } catch (e) {
@@ -762,6 +775,34 @@ export function createMail(ctx: MailCtx) {
     } finally { filingRunning.delete(mailboxId); }
   }
 
+  // ---------------------------------------------------------------- outside AI for one document (MI-28)
+  /** Whether outside AI can be asked about a document right now, and who would be sent it. For the screen to say so before a person chooses it. */
+  function outsideAiStatus() {
+    const u = me();
+    if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const r = ctx.outsideAi.route();
+    return r.ok ? { available: true as const, provider: r.label, model: r.model, maxChars: DOCUMENT_MAX_CHARS } : { available: false as const, reason: r.reason };
+  }
+  /**
+   * The call that asks the outside service. The use is recorded at the moment the text is about to leave this computer (who, which document, which service
+   * and model, how much text), so a failed request is on record too. The answer is untrusted and is checked against the document's own text by the caller.
+   */
+  function outsideAsker(u: Me, captureId: string, purpose: 'invoice' | 'receipt') {
+    const r = ctx.outsideAi.route();
+    if (!r.ok) throw new ApiError(409, 'outside_ai_unavailable', r.reason);
+    return async (text: string): Promise<ModelBill | null> => {
+      const sent = text.slice(0, DOCUMENT_MAX_CHARS);
+      ctx.as(u.id, () => tx(() => {
+        const id = randomUUID();
+        db.prepare('INSERT INTO mail_ai_uses(id, capture_id, provider, model, purpose, used_by, used_at, chars_sent) VALUES (?,?,?,?,?,?,?,?)').run(id, captureId, r.provider, r.model, purpose, u.id, now(), sent.length);
+        const m = db.prepare('SELECT g.mailbox_id FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE c.id = ?').get(captureId) as Row;
+        log('mailboxes', m.mailbox_id as string, 'mail_outside_ai_used', { captureId, provider: r.provider, model: r.model, purpose, chars: sent.length });
+      }));
+      try { return await ctx.outsideAi.ask(r, sent); }
+      catch (e) { const kind = e instanceof CloudError ? e.kind : 'failed'; throw new ApiError(502, 'ai_unreachable', failureText[kind]); }
+    };
+  }
+
   // ---------------------------------------------------------------- reading an invoice into a draft bill (MI-26, MI-27, MI-29)
   // The reading is the bill reader's (bill-scan.ts): the file's own text, every value checked against it, a DRAFT only, never posted by the program.
   // What is added here is where the draft came from, and the checks that matter for mail: a bill from a vendor Books has not seen, or from a sender
@@ -770,7 +811,7 @@ export function createMail(ctx: MailCtx) {
   const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase();
 
   /** Starts reading a released invoice into a draft bill, as the person asking. Watch it with the bill reader's own progress (billDropProgress). */
-  function startRead(captureId: string) {
+  function startRead(captureId: string, input: unknown = {}) {
     const u = me();
     if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
     const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
@@ -778,11 +819,15 @@ export function createMail(ctx: MailCtx) {
     if (!c.document_id) throw new ApiError(409, 'no_file', 'There is no file to read for that item.');
     if (c.kind !== 'invoice') throw new ApiError(409, 'not_an_invoice', c.kind === 'unknown' ? 'Set its type to Invoice first. Only an invoice is read into a bill.' : 'Only an invoice is read into a bill.');
     if (c.draft_bill_id) throw new ApiError(409, 'already_read', 'That invoice has already been read into a draft bill.');
-    const doc = db.prepare('SELECT filename, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+    const doc = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+    if (doc.content_type === 'text/csv') throw new ApiError(422, 'csv_not_a_bill', 'A CSV is a table of figures, not a bill. If it is a bank or card statement, set its type to Statement and import it on the Bank screen.');
+    const kind = fileKind(Buffer.from(doc.data as Buffer));
+    if (!kind) throw new ApiError(422, 'unsupported_file', 'Only PDF, PNG, JPEG and HEIC files can be read.');
+    const ask = (input as { outsideAi?: unknown } | null)?.outsideAi === true ? outsideAsker(u, c.id, 'invoice') : undefined;
     const domain = domainOf(c.sender_address);
     const mailboxId = c.mailbox_id as string;
     return ctx.readBill({
-      filename: doc.filename, bytes: Buffer.from(doc.data as Buffer),
+      filename: nameForKind(doc.filename as string, kind), bytes: Buffer.from(doc.data as Buffer), ask,
       after: (made) => {
         // Inside the transaction that makes the draft: if anything here is refused, the bill, the vendor and the file are not made either.
         const known = new Set<string>();
@@ -794,7 +839,15 @@ export function createMail(ctx: MailCtx) {
         const review = reasons ? 'needs_confirmation' : 'clear';
         db.prepare('INSERT INTO mail_drafts(capture_id, bill_id, created_by, created_at, sender_domain, vendor_created, review, reasons) VALUES (?,?,?,?,?,?,?,?)')
           .run(c.id, made.billId, u.id, now(), domain, made.vendorCreated ? 1 : 0, review, reasons);
-        log('mailboxes', mailboxId, 'mail_draft_made', { captureId: c.id, billId: made.billId, review, reasons: reasons ? reasons.split(',') : [] });
+        // Where the invoice asks to be paid, against what is known for this vendor (only a person confirming ever adds to what is known).
+        const details = readBankDetails(made.text);
+        let bankReason = '';
+        if (details.length) {
+          const known = new Set((db.prepare('SELECT key_hash FROM vendor_bank_details WHERE vendor_id = ?').all(made.vendorId) as Row[]).map((r) => r.key_hash as string));
+          bankReason = known.size === 0 ? 'new_bank_details' : details.some((d) => !known.has(d.keyHash)) ? 'changed_bank_details' : '';
+          if (bankReason) db.prepare('INSERT INTO mail_draft_bank(capture_id, reason, found, created_at) VALUES (?,?,?,?)').run(c.id, bankReason, JSON.stringify(details.map((d) => ({ kind: d.kind, keyHash: d.keyHash, shown: d.shown }))), now());
+        }
+        log('mailboxes', mailboxId, 'mail_draft_made', { captureId: c.id, billId: made.billId, review, reasons: reasons ? reasons.split(',') : [], bankDetails: bankReason || null });
       },
     });
   }
@@ -807,7 +860,7 @@ export function createMail(ctx: MailCtx) {
   async function readReceipt(captureId: string, input: unknown) {
     const u = me();
     if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
-    const o = (input ?? {}) as { chargeAccountId?: unknown; paidFromAccountId?: unknown };
+    const o = (input ?? {}) as { chargeAccountId?: unknown; paidFromAccountId?: unknown; outsideAi?: unknown };
     const bad = (path: string, message: string) => new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path, message }]);
     if (typeof o.chargeAccountId !== 'string' || !o.chargeAccountId) throw bad('chargeAccountId', 'Choose the expense account this is charged to');
     if (typeof o.paidFromAccountId !== 'string' || !o.paidFromAccountId) throw bad('paidFromAccountId', 'Choose the account it was paid from');
@@ -819,20 +872,32 @@ export function createMail(ctx: MailCtx) {
     const check = () => {
       const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
       if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
-      if (!c.document_id) throw new ApiError(409, 'no_file', 'There is no file to read for that item.');
+      if (!c.document_id && c.flag !== 'body_document') throw new ApiError(409, 'no_file', 'There is no file to read for that item.');
       if (c.kind !== 'receipt') throw new ApiError(409, 'not_a_receipt', c.kind === 'unknown' ? 'Set its type to Receipt first.' : 'Only a receipt is read into an expense entry.');
       if (c.draft_entry_id) throw new ApiError(409, 'already_read', 'That receipt has already been read into a draft entry.');
       return c;
     };
     const c = check();
-    const doc = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
-    const bytes = Buffer.from(doc.data as Buffer);
-    const kind = fileKind(bytes);
-    if (!kind) throw new ApiError(422, 'unsupported_file', 'Only PDF, PNG and JPEG files can be read.');
-    const read = await readFileTextAsync(bytes, kind).catch(() => { throw new ApiError(422, 'unreadable', 'The file could not be read. Enter the receipt by hand.'); });
+    // A receipt is a file, or (an emailed receipt) the email's own text: either way it is read the same, and kept with the draft.
+    let bytes: Buffer, name: string, read: { text: string };
+    if (c.document_id) {
+      const doc = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+      bytes = Buffer.from(doc.data as Buffer);
+      const kind = fileKind(bytes);
+      if (doc.content_type === 'text/csv') throw new ApiError(422, 'csv_not_a_bill', 'A CSV is a table of figures, not a receipt. If it is a bank or card statement, set its type to Statement and import it on the Bank screen.');
+      if (!kind) throw new ApiError(422, 'unsupported_file', 'Only PDF, PNG, JPEG and HEIC files can be read.');
+      name = nameForKind(doc.filename as string, kind);
+      read = await readFileTextAsync(bytes, kind).catch(() => { throw new ApiError(422, 'unreadable', 'The file could not be read. Enter the receipt by hand.'); });
+    } else {
+      const body = (db.prepare('SELECT body_text FROM mail_messages WHERE id = ?').get(c.message_id) as Row).body_text as string | null;
+      if (!body) throw new ApiError(422, 'no_text', 'The text of that email is not kept, so it cannot be read.');
+      read = { text: body }; bytes = Buffer.from(body, 'utf8');
+      name = `email-${String(c.received_at).slice(0, 10)}.txt`;
+    }
     if (read.text.replace(/\s/g, '').length < 20) throw new ApiError(422, 'no_text', 'No text could be found in this file. It may be blank, too faint, or not a receipt. Enter it by hand.');
     const useModel = ctx.appleAllowed();
-    const facts = checkModelFacts(read.text, await askAboutBill(useModel, read.text));
+    const ask = o.outsideAi === true ? outsideAsker(u, c.id, 'receipt') : null;
+    const facts = checkModelFacts(read.text, ask ? await ask(read.text) : await askAboutBill(useModel, read.text));
     if (facts.total === null || facts.total <= 0n) throw new ApiError(422, 'no_total', 'Could not find the total on this receipt, so no draft was made. Enter it by hand.');
     if (!facts.vendor) throw new ApiError(422, 'no_vendor', 'Could not tell who this receipt is from, so no draft was made. Enter it by hand.');
     const warnings: string[] = [...(facts.notes ?? [])];
@@ -852,26 +917,43 @@ export function createMail(ctx: MailCtx) {
           { accountId: o.paidFromAccountId as string, debit: '0', credit: total, memo: `Paid, ${facts.vendor}`.slice(0, 200) },
         ],
       });
-      ctx.addEntryAttachment({ entryId: entry.id, filename: doc.filename as string, contentBase64: bytes.toString('base64') });
+      ctx.addEntryAttachment({ entryId: entry.id, filename: name, contentBase64: bytes.toString('base64') });
+      if (!c.document_id && c.flag_resolved_at === null) {
+        // the email body was the document and a draft has been made from it: the flag has been dealt with, so it leaves the list of what needs a person
+        db.prepare('UPDATE mail_captures SET flag_resolved_at = ?, flag_resolved_by = ? WHERE id = ?').run(now(), u.id, c.id);
+        reconcileMessage(c.message_id);
+      }
       db.prepare('INSERT INTO mail_entry_drafts(capture_id, entry_id, created_by, created_at, charge_account_id, paid_from_account_id) VALUES (?,?,?,?,?,?)')
         .run(c.id, entry.id, u.id, now(), o.chargeAccountId, o.paidFromAccountId);
       log('mailboxes', c.mailbox_id as string, 'mail_entry_draft_made', { captureId: c.id, entryId: entry.id });
       return entry;
     }));
+    if (!c.document_id) kickFiling(c.mailbox_id as string);
     return { entryId: made.id, vendor: facts.vendor, date, total, warnings };
   }
 
-  /** An owner or a bookkeeper has looked at who the invoice came from and says it is right: the draft can now be posted like any other. */
+  /**
+   * An owner or a bookkeeper has looked at who the invoice came from, and where it asks to be paid, and says it is right: the draft can now be posted like any
+   * other. The bank details it asked for become the vendor's known details, so only a later CHANGE needs confirming again.
+   */
   function confirmSender(captureId: string) {
     const u = me();
     if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
-    const d = db.prepare('SELECT d.*, g.mailbox_id FROM mail_drafts d JOIN mail_captures c ON c.id = d.capture_id JOIN mail_messages g ON g.id = c.message_id WHERE d.capture_id = ?').get(captureId) as Row | undefined;
+    const d = db.prepare('SELECT d.*, g.mailbox_id, b.vendor_id FROM mail_drafts d JOIN bills b ON b.id = d.bill_id JOIN mail_captures c ON c.id = d.capture_id JOIN mail_messages g ON g.id = c.message_id WHERE d.capture_id = ?').get(captureId) as Row | undefined;
     if (!d) throw new ApiError(404, 'not_found', 'That invoice has not been read into a draft bill.');
-    if (d.review !== 'needs_confirmation') throw new ApiError(409, 'nothing_to_confirm', 'That draft does not need confirming.');
-    if (d.confirmed_at) throw new ApiError(409, 'already_done', 'That draft was already confirmed.');
+    const bank = db.prepare('SELECT reason, found, confirmed_at FROM mail_draft_bank WHERE capture_id = ?').get(captureId) as Row | undefined;
+    const senderOpen = d.review === 'needs_confirmation' && !d.confirmed_at;
+    const bankOpen = !!bank && !bank.confirmed_at;
+    if (!senderOpen && !bankOpen) throw d.review === 'needs_confirmation' || bank ? new ApiError(409, 'already_done', 'That draft was already confirmed.') : new ApiError(409, 'nothing_to_confirm', 'That draft does not need confirming.');
     return tx(() => {
-      db.prepare('UPDATE mail_drafts SET confirmed_by = ?, confirmed_at = ? WHERE capture_id = ?').run(u.id, now(), captureId);
-      log('mailboxes', d.mailbox_id, 'mail_draft_confirmed', { captureId, billId: d.bill_id, reasons: String(d.reasons).split(',') });
+      const at = now();
+      if (senderOpen) db.prepare('UPDATE mail_drafts SET confirmed_by = ?, confirmed_at = ? WHERE capture_id = ?').run(u.id, at, captureId);
+      if (bankOpen) {
+        db.prepare('UPDATE mail_draft_bank SET confirmed_by = ?, confirmed_at = ? WHERE capture_id = ?').run(u.id, at, captureId);
+        for (const f of JSON.parse(bank!.found as string) as { kind: string; keyHash: string; shown: string }[])
+          db.prepare('INSERT OR IGNORE INTO vendor_bank_details(id, vendor_id, kind, key_hash, shown, added_by, added_at, source_capture_id) VALUES (?,?,?,?,?,?,?,?)').run(randomUUID(), d.vendor_id, f.kind, f.keyHash, f.shown, u.id, at, captureId);
+      }
+      log('mailboxes', d.mailbox_id, 'mail_draft_confirmed', { captureId, billId: d.bill_id, reasons: String(d.reasons).split(',').filter(Boolean), bankDetails: bankOpen ? bank!.reason : null });
       return { confirmed: true };
     });
   }
@@ -879,7 +961,8 @@ export function createMail(ctx: MailCtx) {
   /** Says why a bill cannot be posted yet, before the database has to (it refuses the same thing on its own). */
   function refuseUnconfirmedBill(billId: string): void {
     const d = db.prepare("SELECT 1 FROM mail_drafts WHERE bill_id = ? AND review = 'needs_confirmation' AND confirmed_at IS NULL").get(billId);
-    if (d) throw new ApiError(409, 'mail_confirmation_needed', 'This bill was read from an email, and who it came from has not been confirmed yet. Open Ingestion, then Documents, and confirm it.');
+    const b = db.prepare('SELECT 1 FROM mail_draft_bank k JOIN mail_drafts d ON d.capture_id = k.capture_id WHERE d.bill_id = ? AND k.confirmed_at IS NULL').get(billId);
+    if (d || b) throw new ApiError(409, 'mail_confirmation_needed', 'This bill was read from an email, and who it came from or where it asks to be paid has not been confirmed yet. Open Ingestion, then Documents, and confirm it.');
   }
 
   // ---------------------------------------------------------------- reading captures
@@ -891,16 +974,17 @@ export function createMail(ctx: MailCtx) {
     fileName: c.file_name, fileType: c.file_type,
     draft: c.draft_bill_id ? { billId: c.draft_bill_id, review: c.draft_review as 'clear' | 'needs_confirmation', reasons: String(c.draft_reasons).split(',').filter(Boolean), confirmedAt: c.draft_confirmed_at ?? null } : null,
     // a statement is imported on the Bank screen: this is true when a statement holding this very file exists (derived, so it cannot drift)
+    bankFlag: c.bank_reason ? { reason: c.bank_reason as 'new_bank_details' | 'changed_bank_details', found: (JSON.parse(c.bank_found as string) as { shown: string }[]).map((f) => f.shown), confirmedAt: c.bank_confirmed_at ?? null } : null,
     statementId: (c.statement_id as string | null) ?? null,
     entryDraft: c.draft_entry_id ? { entryId: c.draft_entry_id as string } : null,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
   const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
-      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, ed.entry_id AS draft_entry_id,
+      md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, mb.reason AS bank_reason, mb.found AS bank_found, mb.confirmed_at AS bank_confirmed_at, ed.entry_id AS draft_entry_id,
       (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id
     FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id
-    LEFT JOIN mail_drafts md ON md.capture_id = c.id LEFT JOIN mail_entry_drafts ed ON ed.capture_id = c.id`;
+    LEFT JOIN mail_drafts md ON md.capture_id = c.id LEFT JOIN mail_draft_bank mb ON mb.capture_id = c.id LEFT JOIN mail_entry_drafts ed ON ed.capture_id = c.id`;
 
   /**
    * What is waiting for the connector, grouped by sender so a whole sender can be confirmed or turned away in one action (MI-36). An owner reading
@@ -1128,7 +1212,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, releaseDue, checkNow,
   };
   return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

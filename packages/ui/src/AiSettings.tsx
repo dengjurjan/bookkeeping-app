@@ -9,7 +9,7 @@ import { Slideout } from './Slideout.tsx';
 import { PasswordInput } from './PasswordInput.tsx';
 
 type Cloud = 'anthropic' | 'openai';
-type Service = { provider: Cloud; label: string; keyUrl: string; termsUrl: string; pricingUrl: string; connected: boolean; keyEnding: string | null; consentAt: string | null; enabled: boolean; sendBankLines: boolean; anonymize: boolean };
+type Service = { provider: Cloud; label: string; keyUrl: string; termsUrl: string; pricingUrl: string; connected: boolean; keyEnding: string | null; consentAt: string | null; enabled: boolean; sendBankLines: boolean; anonymize: boolean; sendDocuments: boolean };
 type Caps = { platform: string; ocr: { available: boolean; reason: string | null } };
 type Status = { apple: boolean; appleAvailable: boolean; appleReason: string | null; selected: 'none' | Cloud; model: string; storage: 'keychain' | 'file' | 'none'; providers: Service[] };
 
@@ -269,7 +269,7 @@ function ServiceSettings({ s, canEdit, selected, settings, listing, onChange, on
     if (!/^\d+$/.test(lines.trim()) || n < 10 || n > 500) { setLines(String(settings.aiMaxLines)); toast('Use a whole number from 10 to 500.'); return; }
     if (n !== settings.aiMaxLines) void onChange({ aiMaxLines: n }, 'Lines per search').then((ok) => { if (!ok) setLines(String(settings.aiMaxLines)); });
   };
-  const allow = async (patch: Partial<Pick<Service, 'enabled' | 'sendBankLines' | 'anonymize'>>, title: string) => {
+  const allow = async (patch: Partial<Pick<Service, 'enabled' | 'sendBankLines' | 'anonymize' | 'sendDocuments'>>, title: string) => {
     setBusy(true);
     try {
       const r = await api<{ switchedOff: boolean }>('PUT', `/api/ai/${s.provider}/allowed`, patch);
@@ -324,6 +324,9 @@ function ServiceSettings({ s, canEdit, selected, settings, listing, onChange, on
             {row('anonymize', 'Clean the text before sending',
               <>Replaces numbers of three or more digits (account, card and reference numbers), email addresses, web addresses and long codes with a short marker, so only the merchant’s words go. It cannot recognise a person’s name written in plain words.</>,
               <Toggle checked={s.anonymize} disabled={!canEdit || busy} label={s.anonymize ? 'On' : 'Off'} onChange={(on) => { void allow({ anonymize: on }, 'Cleaning the text'); }} />)}
+            {row('documents', 'Captured documents, one at a time',
+              <>The full text of one captured invoice or receipt (it holds the vendor’s name and address and the amounts), but only when a bookkeeper chooses “Ask {s.label}” for that document after the plain rules and Apple’s model could not read it. Each use is recorded with who, which document and how much text. Nothing is ever sent automatically. This works only for the service chosen above.</>,
+              <Toggle checked={s.sendDocuments} disabled={!canEdit || busy} label={s.sendDocuments ? 'Allowed' : 'Not allowed'} onChange={(on) => { void allow({ sendDocuments: on }, 'Captured documents'); }} />)}
             {soon('bills', 'Vendor bills', 'Letting the service read the text of a dropped bill.')}
             {soon('invoices', 'Invoices', 'Letting the service see invoices you have made.')}
             {soon('analysis', 'Analysis of your data', 'Letting the service look over your figures and answer questions about them.')}

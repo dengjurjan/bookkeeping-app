@@ -28,12 +28,21 @@ const SOURCE = join(here, '..', 'native', 'books-bill.swift');
 const DEV_BUILD = join(here, '..', '..', '..', '.build', 'books-bill');
 
 // ------------------------------------------------------------------ the text of a file
-export type FileKind = 'pdf' | 'png' | 'jpg';
+export type FileKind = 'pdf' | 'png' | 'jpg' | 'heic';
+/** The file extension that goes with each kind, for keeping a captured file under a name the books will accept. */
+export const EXTENSION: Record<FileKind, string> = { pdf: 'pdf', png: 'png', jpg: 'jpg', heic: 'heic' };
+/** The name with the extension its real kind needs (an emailed file may arrive with none, or a wrong one). */
+export function nameForKind(filename: string, kind: FileKind): string {
+  const ok = kind === 'jpg' ? /\.jpe?g$/i : new RegExp(`\\.${kind}$`, 'i');
+  return ok.test(filename) ? filename : `${filename.replace(/\.[A-Za-z0-9]{1,5}$/, '')}.${EXTENSION[kind]}`.slice(-200);
+}
 /** What a file really is, by its first bytes and not by its name. */
 export function fileKind(b: Buffer): FileKind | null {
   if (b.length > 5 && b.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
   if (b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
   if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  // a photo from an iPhone: read by the same on-device text recognition (it opens the format on a Mac)
+  if (b.length >= 12 && b.subarray(4, 8).toString('latin1') === 'ftyp' && ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(b.subarray(8, 12).toString('latin1'))) return 'heic';
   return null;
 }
 
@@ -160,7 +169,7 @@ export function readByRules(text: string): Facts {
 }
 
 const lineAround = (text: string, at: number) => text.slice(text.lastIndexOf('\n', at) + 1, text.indexOf('\n', at) < 0 ? undefined : text.indexOf('\n', at));
-type ModelBill = { vendor?: unknown; number?: unknown; date?: unknown; due?: unknown; total?: unknown; lines?: unknown };
+export type ModelBill = { vendor?: unknown; number?: unknown; date?: unknown; due?: unknown; total?: unknown; lines?: unknown };
 const asText = (v: unknown, max: number) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '');
 const amountOf = (v: unknown): bigint | null => { const t = asText(v, 30).replace(/[$,\s]/g, ''); if (!/^\d+(\.\d{1,6})?$/.test(t)) return null; try { return parseAmount(t); } catch { return null; } };
 
@@ -292,7 +301,7 @@ export type DropResult = {
 export type DropProgress = { stage: string; done: boolean; result: DropResult | null };
 
 /** What a caller learns inside the same transaction that made the draft: if it throws, nothing is made (the bill, the vendor and the file go together or not at all). */
-export type AfterDraft = (made: { billId: string; vendorId: string; vendorName: string; vendorCreated: boolean }) => void;
+export type AfterDraft = (made: { billId: string; vendorId: string; vendorName: string; vendorCreated: boolean; text: string }) => void;
 
 export type BillScanCtx = {
   db: Db;
@@ -321,7 +330,7 @@ export function createBillScan(ctx: BillScanCtx) {
   const MAX_JOBS = 20; // bills being read at once; the reading itself takes a few slots at a time (helpers.ts)
   const fail = (filename: string, message: string): DropResult => ({ filename, status: 'failed', billId: null, billLabel: null, vendorName: null, vendorCreated: false, accountCreated: false, total: null, warnings: [], message });
 
-  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void, starter: string, after?: AfterDraft): Promise<DropResult> {
+  async function handle(filename: string, bytes: Buffer, set: (stage: string) => void, starter: string, after?: AfterDraft, ask?: (text: string) => Promise<ModelBill | null>): Promise<DropResult> {
     const kind = fileKind(bytes);
     if (!kind) return fail(filename, 'This is not a PDF, PNG or JPEG file.');
     const sha = createHash('sha256').update(bytes).digest('hex');
@@ -338,7 +347,7 @@ export function createBillScan(ctx: BillScanCtx) {
 
     set('Understanding the bill');
     const useModel = ctx.appleAllowed();
-    const facts = checkModelFacts(read.text, await askAboutBill(useModel, read.text));
+    const facts = checkModelFacts(read.text, ask ? await ask(read.text) : await askAboutBill(useModel, read.text));
     if (facts.total === null || facts.total <= 0n) return fail(filename, 'Could not find the total amount on this bill, so no draft was made. Enter it by hand.');
     if (!facts.vendor) return fail(filename, 'Could not tell who this bill is from, so no draft was made. Enter it by hand.');
     const warnings: string[] = [...(facts.notes ?? [])];
@@ -420,7 +429,7 @@ export function createBillScan(ctx: BillScanCtx) {
         bill = ctx.ops().createBillDraft(body([{ d: `Bill from ${facts.vendor}`, qty: 1000000n, price: facts.total! }]));
       }
       ctx.ops().addAttachment({ parentKind: 'bill', parentId: bill.id, filename, contentBase64: bytes.toString('base64') });
-      after?.({ billId: bill.id, vendorId: vendor.id, vendorName: vendor.name, vendorCreated: created });
+      after?.({ billId: bill.id, vendorId: vendor.id, vendorName: vendor.name, vendorCreated: created, text: read.text });
       if (usual) warnings.push(`Lines were charged to the account ${vendor.name}’s bills were charged to before. Check them.`);
       else if (picks.size) warnings.push('Apple’s on-device model chose the accounts. Check them.');
       return { filename, status: 'created' as const, billId: bill.id, billLabel: bill.label, vendorName: vendor.name, vendorCreated: created, accountCreated: fallback !== '' && accountCreated, total: toCanonical(facts.total!), warnings, message: null };
@@ -441,20 +450,20 @@ export function createBillScan(ctx: BillScanCtx) {
   }
 
   /** Starts reading bytes that are already here (a file captured from mail), as the person asking. `after` runs inside the transaction that makes the draft. */
-  function startBytes(input: { filename: string; bytes: Buffer; after?: AfterDraft }) {
+  function startBytes(input: { filename: string; bytes: Buffer; after?: AfterDraft; ask?: (text: string) => Promise<ModelBill | null> }) {
     requirePerm('sales.write');
     if (input.bytes.length === 0 || input.bytes.length > MAX_BYTES) throw new ApiError(422, 'file_too_large', 'A bill file must be between 1 byte and 10 MB.');
-    return launch(input.filename.replace(/[\\/]/g, '_').trim() || 'file', input.bytes, input.after);
+    return launch(input.filename.replace(/[\\/]/g, '_').trim() || 'file', input.bytes, input.after, input.ask);
   }
 
-  function launch(filename: string, bytes: Buffer, after?: AfterDraft) {
+  function launch(filename: string, bytes: Buffer, after?: AfterDraft, ask?: (text: string) => Promise<ModelBill | null>) {
     for (const [k, j] of jobs) if (Date.now() - j.at > KEEP_MS) jobs.delete(k);
     if ([...jobs.values()].filter((j) => !j.result).length >= MAX_JOBS) throw new ApiError(429, 'busy', 'Too many bills are being read at once. Wait for some to finish, then drop the rest.');
     const id = randomUUID();
     const starter = ctx.actor();
     const job = { stage: 'Starting', result: null as DropResult | null, at: Date.now(), user: starter };
     jobs.set(id, job);
-    handle(filename, bytes, (s) => { job.stage = s; }, starter, after)
+    handle(filename, bytes, (s) => { job.stage = s; }, starter, after, ask)
       .then((r) => { job.result = r; }).catch((e) => { job.result = fail(filename, e instanceof ApiError ? e.message : 'The bill could not be read.'); });
     return { jobId: id };
   }
