@@ -20,7 +20,9 @@ import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
-import { GraphError, type GraphClient, type GraphFolder, type GraphMessage } from './mail-graph.ts';
+import { GraphError, type GraphClient, type GraphFolder, type GraphMessage, type GraphSummary } from './mail-graph.ts';
+import { CLEANUP_BATCH, CLEANUP_MAX_SCAN, CleanupReplyError, buildPrompt, cleanGoal, hasInlineImage, ruleFor, validateReply, type CleanupRules, type Suggestion } from './mail-cleanup.ts';
+import { type CloudProvider } from './ai-cloud.ts';
 import { askAboutBill, buildLines, checkModelFacts, fileKind, nameForKind, readFileTextAsync, type AfterDraft, type ModelBill } from './bill-scan.ts';
 import { bodyToText, looksLikeReceipt } from './mail-schema.ts';
 import { FRAME_POLICY, sanitizeEmailHtml } from './mail-reader.ts';
@@ -114,6 +116,8 @@ export type MailCtx = {
   /** Reads a file into a draft bill as the person asking (bill-scan.ts). `after` runs inside the transaction that makes the draft. */
   readBill: (input: { filename: string; bytes: Buffer; after: AfterDraft; ask?: (text: string) => Promise<ModelBill | null> }) => { jobId: string };
   /** The outside AI service that may read one document (MI-28), if the owner has allowed one, and the call to it. */
+  /** The outside AI service that may be given a mailbox's sender, subject and preview to propose a cleanup (MI-63), if the owner has allowed one, and the call to it. */
+  cleanup: { route: () => { ok: true; provider: CloudProvider; label: string; model: string; apiKey: string } | { ok: false; reason: string }; ask: (route: { provider: CloudProvider; model: string; apiKey: string }, prompt: string) => Promise<unknown> };
   outsideAi: { route: () => { ok: true; provider: 'anthropic' | 'openai'; label: string; model: string; apiKey: string } | { ok: false; reason: string }; ask: (route: { provider: 'anthropic' | 'openai'; model: string; apiKey: string }, text: string) => Promise<ModelBill | null> };
   /** For reading a receipt into a draft entry: whether Apple's on-device model is the chosen AI, and the two writes that must happen as the person asking. */
   appleAllowed: () => boolean;
@@ -847,19 +851,19 @@ export function createMail(ctx: MailCtx) {
     return t;
   };
   const ACTION_COLUMNS = 'id, kind, state, message_id, subject, from_folder_id, from_folder_name, to_folder_id, to_folder_name, folder_id, parent_id, old_name, new_name, last_error, at, undone_at, actor_id';
-  async function organize<T>(mailboxId: string, what: string, detail: Record<string, unknown>, fn: (token: string, m: Row, actor: string, folders: GraphFolder[]) => Promise<T>): Promise<T> {
+  async function organize<T>(mailboxId: string, what: string, detail: Record<string, unknown>, fn: (token: string, m: Row, actor: string, folders: GraphFolder[]) => Promise<T>, lock = true): Promise<T> {
     const u = requireConnecting(); const actor = u.id;
     const m = ownMailbox(u, mailboxId);
     if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'This mailbox is not approved, so it cannot be changed.');
     if (m.access !== 'full' || m.signed_in_access !== 'full') throw new ApiError(409, 'read_only', 'This mailbox was connected read only, so Books will not change it. Sign in again with full access to organize it.');
-    if (organizing.has(m.id as string)) throw new ApiError(409, 'busy', 'Another change to this mailbox is still running. Try again in a moment.');
-    organizing.add(m.id as string);
+    if (lock && organizing.has(m.id as string)) throw new ApiError(409, 'busy', 'Another change to this mailbox is still running. Try again in a moment.');
+    if (lock) organizing.add(m.id as string);
     try {
       tx(() => auditOwnerRead(u, m, what, detail));
       const token = await accessToken(m.id as string);
       if (!token) throw new ApiError(409, 'sign_in_needed', 'This mailbox needs to be signed in again.');
       try { return await fn(token, m, actor, await graph.allFolders(token)); } catch (e) { return graphProblem(e); }
-    } finally { organizing.delete(m.id as string); }
+    } finally { if (lock) organizing.delete(m.id as string); }
   }
   const settle = (id: string, state: 'done' | 'failed', extra: { folderId?: string; error?: string } = {}) => db.prepare('UPDATE mail_actions SET state = ?, folder_id = COALESCE(?, folder_id), last_error = ? WHERE id = ?').run(state, extra.folderId ?? null, extra.error ?? null, id);
   const errCode = (e: unknown) => (e instanceof GraphError ? e.kind : 'failed').replace(/[^a-z0-9_]/g, '_').slice(0, 60) || 'failed';
@@ -992,6 +996,79 @@ export function createMail(ctx: MailCtx) {
       });
       return { actionId: aid };
     });
+  }
+
+  // ---------------------------------------------------------------- the mail client: cleanup proposals (Phase 4c)
+  // A proposal only. Nothing is moved here: the person reviews it and approves what they want, and the moves go through moveMessages and createFolder (the journal, Undo).
+  const CLEANUP_PROBLEMS: Record<string, [number, string]> = {
+    rejected: [409, 'The AI service did not accept its key. The owner can reconnect it in Settings, AI.'], unreachable: [502, 'The AI service could not be reached.'],
+    busy: [429, 'The AI service is busy. Try again in a minute.'], failed: [502, 'The AI service gave an answer Books could not use.'],
+  };
+  async function cleanupOptions(mailboxId: string) {
+    const u = requireConnecting(); const m = ownMailbox(u, mailboxId);
+    const r = ctx.cleanup.route();
+    return { mailboxId: m.id as string, canClean: m.status === 'approved' && m.access === 'full' && m.signed_in_access === 'full', ai: r.ok ? { ok: true as const, label: r.label } : { ok: false as const, reason: r.reason } };
+  }
+  async function planCleanup(mailboxId: string, input: unknown) {
+    const o = (input ?? {}) as { folderId?: unknown; goal?: unknown; rules?: unknown; ai?: unknown };
+    requireConnecting();
+    const folderId = browseId(o.folderId, 'folderId');
+    const goal = cleanGoal(o.goal);
+    const r = (o.rules ?? {}) as Record<string, unknown>;
+    for (const k of ['unsubscribe', 'marketing', 'junk']) if (r[k] !== undefined && typeof r[k] !== 'boolean') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: `rules.${k}`, message: 'Must be on or off' }]);
+    if (o.ai !== undefined && typeof o.ai !== 'boolean') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'ai', message: 'Must be on or off' }]);
+    const rules: CleanupRules = { unsubscribe: r.unsubscribe === true, marketing: r.marketing === true, junk: r.junk === true };
+    const useAi = o.ai === true;
+    if (!useAi && !rules.unsubscribe && !rules.marketing && !rules.junk) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'rules', message: 'Choose at least one way to look for mail to tidy' }]);
+    return organize(mailboxId, 'cleanup_plan', { folderId, ai: useAi }, async (token, m, actor, folders) => {
+      const source = folders.find((f) => f.id === folderId);
+      if (!source) throw new ApiError(404, 'folder_not_found', 'That folder does not exist in this mailbox.');
+      if (['deleteditems', 'sentitems', 'drafts'].includes(source.wellKnown ?? '')) throw new ApiError(409, 'folder_not_cleanable', 'Deleted Items, Sent Items and Drafts are not cleaned up.');
+      const route = useAi ? ctx.cleanup.route() : null;
+      if (route && !route.ok) throw new ApiError(409, 'ai_not_allowed', route.reason);
+      // read the newest messages of the folder
+      const listed: GraphSummary[] = []; let skip = 0;
+      while (listed.length < CLEANUP_MAX_SCAN) {
+        const page = await graph.listMessages(token, folderId, skip, 100);
+        listed.push(...page.messages.slice(0, CLEANUP_MAX_SCAN - listed.length));
+        if (!page.more || page.messages.length === 0) break; skip += page.messages.length;
+      }
+      // a message with a file, a picture inside it, or an unsent draft is never proposed for anything
+      let withFiles = 0; let withPictures = 0;
+      const eligible: { m: GraphSummary; text: string }[] = [];
+      const candidates = listed.filter((x) => { if (x.hasAttachments) { withFiles++; return false; } return !x.isDraft; });
+      for (let i = 0; i < candidates.length; i += 5) {
+        const got = await Promise.all(candidates.slice(i, i + 5).map(async (x) => ({ x, full: await graph.getMessage(token, x.id) })));
+        for (const { x, full } of got) {
+          if (!full || full.folderId !== folderId) continue;
+          if (full.bodyType === 'html' && hasInlineImage(full.body)) { withPictures++; continue; }
+          eligible.push({ m: x, text: bodyToText(full.body, full.bodyType) });
+        }
+      }
+      const runId = randomUUID();
+      tx(() => db.prepare('INSERT INTO mail_cleanup_runs(id, mailbox_id, actor_id, folder_id, folder_name, provider, model, goal, scanned, at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .run(runId, m.id, actor, folderId, cleanText(source.name).slice(0, 255) || 'Folder', route && route.ok ? route.provider : 'rules', route && route.ok ? route.model : null, goal ?? null, listed.length, now()));
+      const suggestions: Suggestion[] = []; const decided = new Set<string>();
+      for (const { m: x, text } of eligible) {
+        const why = ruleFor(x, text, rules);
+        if (why) { suggestions.push({ messageId: x.id, subject: x.subject, sender: x.senderName || x.senderAddress, reason: why, by: 'rules', action: { type: 'trash' } }); decided.add(x.id); }
+      }
+      const notes: string[] = []; let dropped = 0;
+      if (route && route.ok) {
+        const rest = eligible.filter((e) => !decided.has(e.m.id)).map((e) => e.m);
+        for (let i = 0; i < rest.length; i += CLEANUP_BATCH) {
+          const batch = rest.slice(i, i + CLEANUP_BATCH);
+          tx(() => db.prepare('UPDATE mail_cleanup_runs SET sent = sent + ? WHERE id = ?').run(batch.length, runId)); // written before it is sent
+          let answer: unknown;
+          try { answer = await ctx.cleanup.ask(route, buildPrompt(folders, folderId, batch, goal)); }
+          catch (e) { const kind = e instanceof CloudError ? e.kind : 'failed'; const [status, text] = CLEANUP_PROBLEMS[kind] ?? CLEANUP_PROBLEMS.failed!; if (i === 0 && suggestions.length === 0) throw new ApiError(status, 'ai_failed', text); notes.push(text); break; }
+          try { const v = validateReply(answer, folders, folderId, batch); suggestions.push(...v.suggestions); dropped += v.dropped; }
+          catch (e) { if (!(e instanceof CleanupReplyError)) throw e; notes.push(`${e.message} ${batch.length} emails were left alone.`); }
+        }
+      }
+      tx(() => { db.prepare('UPDATE mail_cleanup_runs SET suggested = ? WHERE id = ?').run(suggestions.length, runId); log('mailboxes', m.id as string, 'mail_cleanup_planned', { runId, folder: source.name, scanned: listed.length, suggested: suggestions.length, by: route && route.ok ? route.provider : 'rules' }); });
+      return { runId, folderId, folderName: source.name, scanned: listed.length, considered: eligible.length, withFiles, withPictures, dropped, notes, by: route && route.ok ? route.label : null, suggestions };
+    }, false);
   }
 
   // ---------------------------------------------------------------- outside AI for one document (MI-28)
@@ -1431,7 +1508,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, cleanupOptions, planCleanup, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
   };
   return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

@@ -615,3 +615,47 @@ BEGIN SELECT RAISE(ABORT, 'an action is undone only while it is still the latest
 CREATE TRIGGER mail_actions_no_delete BEFORE DELETE ON mail_actions
 BEGIN SELECT RAISE(ABORT, 'the record of what was done to a mailbox is kept'); END;
 `;
+
+// Migration 32: mailbox cleanup (PLAN.md MI-63, Phase 4c). Two things.
+// 1. A switch per outside AI service, "mail for cleanup", OFF until the owner turns it on (like documents, MI-28): sender, subject and a short preview of the
+//    mail in a person's mailbox go to the service only when it is on, connected, agreed to, chosen in Settings, and used by someone who looks after that mailbox.
+// 2. A record of every cleanup run: which folder, by whom, by plain rules or by which service and model, how many messages were scanned and how many were given to
+//    the service. The database refuses a run through a service that is not allowed, and the record cannot be edited (only its counts grow) or deleted.
+export const MAIL_CLEANUP_MIGRATION = `
+ALTER TABLE ai_service_settings ADD COLUMN send_mail INTEGER NOT NULL DEFAULT 0 CHECK(send_mail IN (0, 1));
+CREATE TABLE mail_cleanup_runs(
+  id TEXT PRIMARY KEY,
+  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  folder_id TEXT NOT NULL CHECK(length(folder_id) BETWEEN 1 AND 512 AND ${clean('folder_id')}),
+  folder_name TEXT NOT NULL CHECK(length(folder_name) BETWEEN 1 AND 255 AND ${clean('folder_name')}),
+  provider TEXT NOT NULL CHECK(provider IN ('rules','anthropic','openai')),
+  model TEXT CHECK((provider = 'rules') = (model IS NULL) AND (model IS NULL OR (length(model) BETWEEN 1 AND 100 AND ${clean('model')}))),
+  goal TEXT CHECK(goal IS NULL OR length(goal) <= 1000),
+  scanned INTEGER NOT NULL CHECK(scanned BETWEEN 0 AND 1000),
+  sent INTEGER NOT NULL DEFAULT 0 CHECK(sent BETWEEN 0 AND 1000 AND (provider <> 'rules' OR sent = 0)),
+  suggested INTEGER CHECK(suggested IS NULL OR suggested BETWEEN 0 AND 1000),
+  at TEXT NOT NULL CHECK(at GLOB ${ISO})
+);
+CREATE INDEX idx_mail_cleanup_runs_mailbox ON mail_cleanup_runs(mailbox_id, at);
+CREATE TRIGGER mail_cleanup_runs_full_mailbox_only BEFORE INSERT ON mail_cleanup_runs
+WHEN NOT EXISTS (SELECT 1 FROM mailboxes WHERE id = NEW.mailbox_id AND access = 'full' AND signed_in_access = 'full' AND status = 'approved')
+BEGIN SELECT RAISE(ABORT, 'a mailbox is cleaned up only when it is approved with full access'); END;
+CREATE TRIGGER mail_cleanup_runs_who_may BEFORE INSERT ON mail_cleanup_runs
+WHEN NOT ${mayReview('NEW.actor_id', 'NEW.mailbox_id')}
+BEGIN SELECT RAISE(ABORT, 'a mailbox is cleaned up only by the person who looks after it or an owner'); END;
+CREATE TRIGGER mail_cleanup_runs_service_allowed BEFORE INSERT ON mail_cleanup_runs
+WHEN NEW.provider <> 'rules' AND (
+  NOT EXISTS (SELECT 1 FROM ai_consents WHERE provider = NEW.provider)
+  OR NOT EXISTS (SELECT 1 FROM ai_service_settings WHERE provider = NEW.provider AND enabled = 1 AND send_mail = 1)
+  OR NEW.provider IS NOT (SELECT ai_remote FROM company_settings WHERE id = 1)
+  OR NEW.model IS NOT (SELECT ai_model FROM company_settings WHERE id = 1))
+BEGIN SELECT RAISE(ABORT, 'mail goes to an outside AI service only when it is connected, agreed to, chosen, switched on and allowed mail for cleanup'); END;
+CREATE TRIGGER mail_cleanup_runs_counts_only BEFORE UPDATE ON mail_cleanup_runs
+WHEN NEW.id IS NOT OLD.id OR NEW.mailbox_id IS NOT OLD.mailbox_id OR NEW.actor_id IS NOT OLD.actor_id OR NEW.folder_id IS NOT OLD.folder_id OR NEW.folder_name IS NOT OLD.folder_name
+  OR NEW.provider IS NOT OLD.provider OR NEW.model IS NOT OLD.model OR NEW.goal IS NOT OLD.goal OR NEW.scanned IS NOT OLD.scanned OR NEW.at IS NOT OLD.at
+  OR NEW.sent < OLD.sent OR (OLD.suggested IS NOT NULL AND NEW.suggested IS NOT OLD.suggested)
+BEGIN SELECT RAISE(ABORT, 'a cleanup run is kept as it was: only its counts grow'); END;
+CREATE TRIGGER mail_cleanup_runs_no_delete BEFORE DELETE ON mail_cleanup_runs
+BEGIN SELECT RAISE(ABORT, 'the record of a cleanup run is kept'); END;
+`;

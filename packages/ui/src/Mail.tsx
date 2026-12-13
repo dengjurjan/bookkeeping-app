@@ -1,4 +1,4 @@
-// Mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md), as laid out in the approved design: Mailboxes, Review, Documents and Senders.
+// Mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md), as laid out in the approved design: Review, Documents and Senders on the Ingestion page, and the mailboxes themselves under Administration.
 // The screens only show what the engine says and send what the person chooses; every rule (who may approve, the 7-day hold, what a decision can
 // still change) is the engine's and the database's, so a screen that gets one wrong can only be refused, never make it true.
 //
@@ -126,12 +126,12 @@ function MailboxPick({ mailboxes, value, onChange }: { mailboxes: Mailbox[]; val
 }
 
 // ---------------------------------------------------------------- the screen
-type MailTab = 'mailboxes' | 'review' | 'documents' | 'senders';
+type MailTab = 'review' | 'documents' | 'senders';
 export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser; companyName: string; onChanged: () => void; go: (tab: string, params?: unknown) => void }) {
   const owner = me.role === 'owner';
   const connects = owner || me.connector;
   const seesDocs = owner || me.role === 'bookkeeper';
-  const [tab, setTab] = useState<MailTab>(connects ? 'mailboxes' : 'documents');
+  const [tab, setTab] = useState<MailTab>(connects ? 'review' : 'documents');
   const boxes = useGet<Mailbox[]>(connects ? '/api/mail/mailboxes' : null);
   const docs = useGet<Capture[]>(seesDocs ? '/api/mail/documents' : null);
   const live = (boxes.data ?? []).filter((m) => m.status !== 'disconnected');
@@ -139,7 +139,7 @@ export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser;
   const usable = live.filter((m) => m.status === 'approved' || m.status === 'needs_reconnect'); // a mailbox still waiting for approval has nothing to review or decide
   const changed = () => { boxes.reload(); docs.reload(); onChanged(); };
   const tabs: [MailTab, string, number | null][] = [
-    ...(connects ? [['mailboxes', 'Mailboxes', null], ['review', 'Review', held]] as [MailTab, string, number | null][] : []),
+    ...(connects ? [['review', 'Review', held]] as [MailTab, string, number | null][] : []),
     ...(seesDocs ? [['documents', 'Documents', docs.data?.length ?? null]] as [MailTab, string, number | null][] : []),
     ...(connects ? [['senders', 'Senders', null]] as [MailTab, string, number | null][] : []),
   ];
@@ -153,7 +153,6 @@ export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser;
         ))}
       </div>
       {boxes.error && <Err msg={boxes.error} />}
-      {tab === 'mailboxes' && connects && <Mailboxes me={me} boxes={boxes.data} onChanged={changed} />}
       {tab === 'review' && connects && <Review companyName={companyName} boxes={usable} held={held} onChanged={changed} />}
       {tab === 'documents' && seesDocs && <Documents companyName={companyName} items={docs.data} error={docs.error} onChanged={changed} go={go} />}
       {tab === 'senders' && connects && <Senders boxes={usable} />}
@@ -161,7 +160,12 @@ export function MailScreen({ me, companyName, onChanged, go }: { me: PublicUser;
   );
 }
 
-// ---------------------------------------------------------------- Mailboxes
+// ---------------------------------------------------------------- Mailboxes (a page under Administration)
+/** Connecting, approving, signing in and disconnecting mailboxes: the Administration page for the owner and for people who may connect one. */
+export function MailboxesScreen({ me, onChanged }: { me: PublicUser; onChanged: () => void }) {
+  const boxes = useGet<Mailbox[]>('/api/mail/mailboxes');
+  return <div className="mail">{boxes.error && <Err msg={boxes.error} />}<Mailboxes me={me} boxes={boxes.data} onChanged={() => { boxes.reload(); onChanged(); }} /></div>;
+}
 /** What Microsoft or the company file last stopped a check on, in plain words (the engine keeps only a short code, never an address). */
 const CHECK_PROBLEM: Record<string, string> = {
   encryption_needed: 'This company file is not encrypted, so no mail is captured. Switch on encryption on the Company screen.',
@@ -434,7 +438,7 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
       <CompanyTabs name={companyName} count={held} />
       {typing && <TypeDialog title="Confirm as" intro={`${typing.length === 1 ? 'What is this item?' : `What are these ${typing.length} items?`} Choose a type. Books does not guess.`} full={!!fullBox} action={`Confirm ${typing.length}`} onClose={() => setTyping(null)}
         onSubmit={async (kind) => { await api('POST', `/api/mail/mailboxes/${boxId}/confirm`, { ids: typing, kind }); setTyping(null); after(`${typing.length} confirmed as ${kind}${typing.length === 1 ? '' : 's'} and sent to the bookkeepers.`); }} />}
-      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one on the Mailboxes tab.</p></div> : (
+      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one under Administration, Mailboxes.</p></div> : (
         <div ref={fill} className="mailpane">
           <div className="row"><MailboxPick mailboxes={boxes} value={boxId} onChange={setBoxId} /><span className="spacer" /><span className="muted small">{boxes.find((m) => m.id === boxId)?.mine ? 'You are the connector of this mailbox' : `Connected by ${boxes.find((m) => m.id === boxId)?.connectorName ?? 'someone'}`}</span></div>
           <Err msg={error ?? data.error} />
@@ -651,7 +655,7 @@ function Senders({ boxes }: { boxes: Mailbox[] }) {
     <>
       <div className="mailhead"><h1>Senders</h1><MailboxPick mailboxes={boxes} value={boxId} onChange={setBoxId} /></div>
       <p className="muted mailsub">Decide what happens to mail from a sender, in this mailbox only. Trusted senders skip the 7-day hold. Mail from a never-capture sender is turned away and only a count is kept, never the email.</p>
-      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one on the Mailboxes tab.</p></div> : (
+      {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one under Administration, Mailboxes.</p></div> : (
         <div ref={fill} className="mailpane">
           <Err msg={error ?? data.error} />
           <div className="card mailfill" style={{ flex: 1 }}>

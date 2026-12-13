@@ -35,13 +35,13 @@ import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx'
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
-import { MailScreen, useMailBadge } from './Mail.tsx';
+import { MailScreen, MailboxesScreen, useMailBadge } from './Mail.tsx';
 import { PostmarkApp } from './MailClient.tsx';
 import { AppSwitcher, loadApp, saveApp, type AppName } from './AppSwitcher.tsx';
 import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
-type Tab = 'mail' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
+type Tab = 'mail' | 'mailboxes' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 type Boot =
@@ -257,7 +257,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     { title: 'Accounting', items: alpha([['journal', 'Journal'], ['bank', 'Bank'], ['recurring', label.recurring], ['accounts', 'Accounts'], ['periods', 'Periods']]) },
     ...(mailAllowed ? [{ title: 'Ingestion', items: [['mail', label.mail] as NavItem] }] : []),
     { title: 'Reports', items: alpha([['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])], 1) },
-    { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('users.manage') && !spoke ? [['computers', 'Connected computers'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
+    { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(postmarkAllowed ? [['mailboxes', 'Mailboxes'] as NavItem] : []), ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('users.manage') && !spoke ? [['computers', 'Connected computers'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
   ];
 
   const isCurrent = ([t, , p]: NavItem) => t === tab && (!p || (params?.report ?? 'home') === p.report);
@@ -351,13 +351,14 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
           {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} onAccountsChanged={reload} />}
+          {tab === 'mailboxes' && postmarkAllowed && <MailboxesScreen me={me} onChanged={() => mailBadge.check()} />}
           {tab === 'mail' && mailAllowed && <MailScreen me={me} companyName={session.companyName} onChanged={() => mailBadge.check()} go={go} />}
           {tab === 'data' && <DataScreen fmt={fmt} />}
           {tab === 'journal' && <Journal key={JSON.stringify(params)} accounts={accounts} settings={settings} fmt={fmt} create={!!params?.create} />}
           {tab === 'accounts' && <Accounts key={JSON.stringify(params)} accounts={accounts} onChanged={reload} create={!!params?.create} />}
           {tab === 'periods' && <Periods fmt={fmt} />}
           {tab === 'reports' && <Reports key={params?.report ?? 'home'} report={(params?.report ?? 'home') as ReportTab} fmt={fmt} accounts={accounts} settings={settings} go={go} />}
-          {tab === 'admin' && <AdminHome go={go} healthBad={!!health && !health.ok} spoke={spoke} devOpen={devOpen} onToggleDev={() => setDevOpen(!devOpen)} />}
+          {tab === 'admin' && <AdminHome mailboxes={postmarkAllowed} go={go} healthBad={!!health && !health.ok} spoke={spoke} devOpen={devOpen} onToggleDev={() => setDevOpen(!devOpen)} />}
           {tab === 'audit' && <Audit />}
           {tab === 'users' && <Users me={me} onChanged={() => { void reload(); }} onProfile={(u) => { if (u.id === me.id) setMeNow(u); }} />}
           {tab === 'computers' && can('users.manage') && !spoke && <Computers onSignedOut={onSignedOut} />}
@@ -1071,12 +1072,13 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
 // ---------------------------------------------------------------- Admin overview
 
 /** The landing page of the Administration group: every admin page this person may open, each with a line about what it is for. */
-function AdminHome({ go, healthBad, spoke, devOpen, onToggleDev }: { go: (t: string, p?: unknown) => void; healthBad: boolean; spoke: boolean; devOpen: boolean; onToggleDev: () => void }) {
+function AdminHome({ mailboxes, go, healthBad, spoke, devOpen, onToggleDev }: { mailboxes: boolean; go: (t: string, p?: unknown) => void; healthBad: boolean; spoke: boolean; devOpen: boolean; onToggleDev: () => void }) {
   const can = useCan();
   const pages: [Tab, string, string, boolean][] = [
     ['health', 'Health', 'Runs “Check my books”: proof that the books agree with themselves, and what to do about any problem.', true],
     ['audit', 'Audit trail', 'Every change made to these books, newest first: who did it, when, and what it was. It cannot be edited.', true],
     ['data', 'Import & export', 'Take your books out in open formats, or bring customers, vendors and balances in from a spreadsheet.', true],
+    ['mailboxes', 'Mailboxes', 'Connect a Microsoft mailbox, approve it, sign in again, and choose what it may do. Invoices, receipts and statements are captured from approved mailboxes.', mailboxes],
     ['users', 'Users', 'Who can sign in, what each person may do, passwords, names and pictures.', can('users.manage')],
     ['computers', 'Connected computers', 'Let other computers on your network work in these books: turn the server on, make a code for a new computer, and remove one.', can('users.manage') && !spoke],
     ['company', 'Company', 'The company file these books live in: back it up, or open or start another company.', can('files.manage')],

@@ -493,6 +493,8 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/type`))) return service.setType(m[1], body);
     if (method === 'GET' && path === '/api/mail/outside-ai') return service.outsideAiStatus();
     if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/folders`))) return service.browseFolders(m[1]);
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/cleanup`))) return service.cleanupOptions(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/cleanup`))) return service.planCleanup(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/move`))) return service.moveMessages(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/folders`))) return service.createFolder(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/folders/rename`))) return service.renameFolder(m[1], body);
