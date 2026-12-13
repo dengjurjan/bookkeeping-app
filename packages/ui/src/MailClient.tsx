@@ -3,7 +3,9 @@
 // depend on it): nothing in an email can run, load a picture (which would tell the sender it was opened) or send anything.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { frameDocument } from '@shared';
-import { api, downloadFilePost } from './api.ts';
+import { api, downloadFilePost, type PublicUser } from './api.ts';
+import { MailboxesScreen } from './Mail.tsx';
+import { NavIcon } from './NavIcon.tsx';
 import { AppSwitcher, type AppName } from './AppSwitcher.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -44,7 +46,8 @@ const when = (iso: string) => (iso ? fd(iso.slice(0, 10)) : '');
 const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** PostMark: its own whole layout (no Books menu). Side column: the application switcher, the mailbox and its folders; main: the messages beside the email being read. */
-export function PostmarkApp({ app, apps, onApp }: { app: AppName; apps: AppName[]; onApp: (a: AppName) => void }) {
+export function PostmarkApp({ me, app, apps, onApp }: { me: PublicUser; app: AppName; apps: AppName[]; onApp: (a: AppName) => void }) {
+  const [page, setPage] = useState<'mail' | 'admin'>('mail');
   const boxesGet = useGet<(Box & { status?: string })[]>('/api/mail/mailboxes');
   const boxes = (boxesGet.data ?? []).filter((m) => m.status === 'approved');
   const [boxId, setBoxId] = useState('');
@@ -161,14 +164,17 @@ export function PostmarkApp({ app, apps, onApp }: { app: AppName; apps: AppName[
         {canOrganize && <div className="pmfolderbar"><button type="button" className="btn small" onClick={() => setDialog('new')}>New folder</button>{renamable && <button type="button" className="btn small" onClick={() => setDialog('rename')}>Rename</button>}<button type="button" className="btn small" onClick={() => setDialog('history')}>History</button><button type="button" className="btn small" disabled={!folderId || ['deleteditems', 'sentitems', 'drafts'].includes(folders?.find((f) => f.id === folderId)?.wellKnown ?? '')} onClick={() => setDialog('cleanup')} title="Propose where this folder's emails could go. Nothing moves until you approve it.">Clean up…</button></div>}
         {busy === 'folders' && <p className="muted pad">Loading…</p>}
         {rows.map(({ folder: f, depth }) => (
-          <button key={f.id} type="button" className={'mfolder' + (f.id === folderId ? ' on' : '') + (dropOn === f.id ? ' drop' : '')} style={{ paddingLeft: 12 + depth * 14 }} onClick={() => setFolderId(f.id)} aria-current={f.id === folderId}
+          <button key={f.id} type="button" className={'mfolder' + (page === 'mail' && f.id === folderId ? ' on' : '') + (dropOn === f.id ? ' drop' : '')} style={{ paddingLeft: 12 + depth * 14 }} onClick={() => { setPage('mail'); setFolderId(f.id); }} aria-current={page === 'mail' && f.id === folderId}
             onDragOver={canOrganize ? (e) => { if (e.dataTransfer.types.includes(DRAG)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (dropOn !== f.id) setDropOn(f.id); } } : undefined}
             onDragLeave={canOrganize ? () => { if (dropOn === f.id) setDropOn(''); } : undefined} onDrop={canOrganize ? (e) => dropOnFolder(f, e) : undefined}>
             <span className="mfolder-name">{f.name}</span>{f.unread > 0 && <span className="mfolder-n">{f.unread}</span>}
           </button>
         ))}
+        <div className="navgroup bottom"><button type="button" className={'navtop' + (page === 'admin' ? ' on' : '')} title="Administration" aria-current={page === 'admin' ? 'page' : undefined} onClick={() => setPage('admin')}><NavIcon name="Administration" /><span>Administration</span></button></div>
       </nav>
-      <main id="main" tabIndex={-1} className="pmmain">
+      <main id="main" tabIndex={-1} className={'pmmain' + (page === 'admin' ? ' pmadmin' : '')}>
+        {page === 'admin' && <div className="pmadminpage"><MailboxesScreen me={me} onChanged={() => boxesGet.reload()} /></div>}
+        {page === 'mail' && <>
         {boxesGet.error && <Err msg={boxesGet.error} />}
         {!box && boxesGet.data && <p className="muted pad">No mailbox is approved yet. Connect a mailbox in Books, under Administration, Mailboxes, and ask the owner to approve it.</p>}
         {box && <>
@@ -217,6 +223,7 @@ export function PostmarkApp({ app, apps, onApp }: { app: AppName; apps: AppName[
               </>
             )}
           </section>
+        </>}
         </>}
       </main>
       {box && dialog === 'new' && folders && <FolderDialog mailboxId={box.id} folders={folders} parentId={folderId} onClose={() => setDialog(null)} onDone={(f) => { setDialog(null); toast(`Folder “${f}” made.`); void refreshFolders(); }} />}
