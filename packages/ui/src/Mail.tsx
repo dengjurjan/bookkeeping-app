@@ -25,6 +25,7 @@ type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
   releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  entryDraft: { entryId: string } | null;
   draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
   message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
 };
@@ -483,6 +484,35 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
 }
 
 // ---------------------------------------------------------------- Documents
+type Acct = { id: string; code: string; name: string; type: string; archived: boolean };
+/** Which accounts a receipt is charged to and paid from: a receipt does not reliably say, so the bookkeeper chooses. */
+function ReceiptDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void; onDone: (m: string) => void }) {
+  const accts = useGet<Acct[]>('/api/accounts');
+  const [charge, setCharge] = useState('');
+  const [paid, setPaid] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const live = (accts.data ?? []).filter((a) => !a.archived);
+  const expense = live.filter((a) => a.type === 'expense');
+  const from = live.filter((a) => (a.type === 'asset' || a.type === 'liability') && !/receivable|deposits?\b|payable/i.test(a.name));
+  const go = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const r = await api<{ vendor: string; total: string; warnings: string[] }>('POST', `/api/mail/captures/${c.id}/read-receipt`, { chargeAccountId: charge, paidFromAccountId: paid });
+      onDone(`Draft entry made for ${r.vendor} (${r.total}).${r.warnings.length ? ' Check it: ' + r.warnings[0] : ''}`);
+    } catch (e) { fail(e, setErr); setBusy(false); }
+  };
+  return (
+    <Modal title="Read receipt into a draft entry" onClose={onClose} dismissible={false} sharp>
+      {err && <div className="banner err" role="alert">{err}</div>}
+      <p style={{ marginTop: 0 }}>Books reads the receipt and makes a draft entry, never posted for you. A receipt is already paid, so say which account it is charged to and which account paid it.</p>
+        <label className="field">Charged to<Combobox value={charge} onChange={setCharge}><option value="">Choose an expense account</option>{expense.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
+        <label className="field">Paid from<Combobox value={paid} onChange={setPaid}><option value="">Choose the bank, card or cash account</option>{from.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}</Combobox></label>
+      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+        <button type="button" className="btn primary" disabled={!charge || !paid || busy} onClick={go}>{busy ? 'Reading…' : 'Read receipt'}</button></ModalActions>
+    </Modal>
+  );
+}
 function Documents({ companyName, items, error, onChanged }: { companyName: string; items: Capture[] | null; error: string | null; onChanged: () => void }) {
   const [kind, setKind] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -493,6 +523,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
   const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
   const [dlg, setDlg] = useState<{ c: Capture; mode: 'type' | 'done' } | null>(null);
   const full = (c: Capture) => c.mailbox.access === 'full';
+  const [rdlg, setRdlg] = useState<Capture | null>(null);
   const [reading, setReading] = useState<{ id: string; stage: string } | null>(null);
   /** Reads an invoice into a DRAFT bill with the bill reader. Nothing is posted: the bookkeeper opens the draft in Bills, checks it and posts it. */
   const readBill = async (c: Capture) => {
@@ -522,9 +553,10 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
     <>
       <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
         <Combobox aria-label="Show kind" value={kind} onChange={setKind}><option value="">All kinds</option><option value="invoice">Invoices</option><option value="receipt">Receipts</option><option value="statement">Statements</option><option value="unknown">Unknown</option></Combobox></div>
-      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill, which is never posted for you; receipts and statements are still entered by hand. Each company has its own documents.</p>
+      <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. Statements are still entered by hand. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
+      {rdlg && <ReceiptDialog c={rdlg} onClose={() => setRdlg(null)} onDone={(m) => { toast(m); setRdlg(null); onChanged(); }} />}
       {dlg && <TypeDialog title={dlg.mode === 'type' ? 'Set the type' : 'Mark done'} intro={dlg.mode === 'type' ? 'This was released without a type. What is it? It is set once.' : 'You can also say what this is, so the email is filed by its type.'} full={full(dlg.c)} optional={dlg.mode === 'done'} action={dlg.mode === 'type' ? 'Set type' : 'Mark done'} onClose={() => setDlg(null)}
         onSubmit={async (kind) => { if (dlg.mode === 'type') await api('POST', `/api/mail/captures/${dlg.c.id}/type`, { kind }); else await api('POST', `/api/mail/captures/${dlg.c.id}/resolve`, kind ? { kind } : {}); toast(dlg.mode === 'type' ? 'Type set.' : 'Marked done.'); setDlg(null); onChanged(); }} />}
       <div ref={fill} className="mailpane docs">
@@ -539,7 +571,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
-                  <td>{c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
+                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <Chip tone="info">Draft entry made</Chip> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
                     <Chip tone={c.draft.review === 'clear' || c.draft.confirmedAt ? 'info' : 'warn'}>{c.draft.review === 'clear' || c.draft.confirmedAt ? 'Draft bill made' : 'Confirm sender'}</Chip>
                     {c.draft.review === 'needs_confirmation' && !c.draft.confirmedAt && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
                   </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}</td>

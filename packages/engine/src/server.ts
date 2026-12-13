@@ -492,6 +492,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/resolve`))) return service.resolveFlag(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/type`))) return service.setType(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read`))) return service.startRead(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read-receipt`))) return service.readReceipt(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/confirm-sender`))) return service.confirmSender(m[1]);
     if (method === 'GET' && (m = at(`/api/mail/captures/${ID}/file`))) { const f = service.getCaptureFile(m[1]); return { binary: f.data, filename: f.filename, contentType: f.contentType, download: true } satisfies Binary; }
     // ---- M7: attachments, recurring templates, data in and out

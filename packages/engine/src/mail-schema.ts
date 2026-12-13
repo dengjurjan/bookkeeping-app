@@ -413,3 +413,33 @@ WHEN NEW.status = 'posted' AND OLD.status = 'draft'
   AND EXISTS (SELECT 1 FROM mail_drafts WHERE bill_id = NEW.id AND review = 'needs_confirmation' AND confirmed_at IS NULL)
 BEGIN SELECT RAISE(ABORT, 'a bill read from mail needs its sender confirmed before it is posted'); END;
 `;
+
+// Migration 27: a captured receipt read into a draft expense entry (PLAN.md MI-26, MI-27, decided 2026-12-13).
+// A receipt is already paid, so the draft debits the expense account the bookkeeper chose and credits the account it was paid from, also chosen by them.
+// The draft is an ordinary draft journal entry; it is never posted by the program.
+export const MAIL_RECEIPT_MIGRATION = `
+CREATE TABLE mail_entry_drafts(
+  capture_id TEXT PRIMARY KEY REFERENCES mail_captures(id),
+  entry_id TEXT NOT NULL UNIQUE REFERENCES journal_entries(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL CHECK(created_at GLOB ${ISO}),
+  charge_account_id TEXT NOT NULL REFERENCES accounts(id),
+  paid_from_account_id TEXT NOT NULL REFERENCES accounts(id),
+  CHECK(charge_account_id <> paid_from_account_id)
+);
+CREATE TRIGGER mail_entry_drafts_capture_ok BEFORE INSERT ON mail_entry_drafts
+WHEN NOT EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'receipt' AND document_id IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'only a released receipt with a file is read into a draft entry'); END;
+CREATE TRIGGER mail_entry_drafts_maker_ok BEFORE INSERT ON mail_entry_drafts
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.created_by AND active = 1 AND role IN ('owner','bookkeeper'))
+BEGIN SELECT RAISE(ABORT, 'a draft is made by an owner or a bookkeeper'); END;
+CREATE TRIGGER mail_entry_drafts_entry_is_draft BEFORE INSERT ON mail_entry_drafts
+WHEN NOT EXISTS (SELECT 1 FROM journal_entries WHERE id = NEW.entry_id AND status = 'draft')
+BEGIN SELECT RAISE(ABORT, 'a draft from mail is linked to a draft entry'); END;
+CREATE TRIGGER mail_entry_drafts_accounts_ok BEFORE INSERT ON mail_entry_drafts
+WHEN NOT EXISTS (SELECT 1 FROM accounts WHERE id = NEW.charge_account_id AND type = 'expense' AND archived = 0)
+  OR NOT EXISTS (SELECT 1 FROM accounts WHERE id = NEW.paid_from_account_id AND type IN ('asset','liability') AND archived = 0)
+BEGIN SELECT RAISE(ABORT, 'a receipt is charged to an expense account and paid from an asset or liability account'); END;
+CREATE TRIGGER mail_entry_drafts_never_changed BEFORE UPDATE ON mail_entry_drafts
+BEGIN SELECT RAISE(ABORT, 'the link between a receipt and its draft is not changed'); END;
+`;
