@@ -17,13 +17,13 @@ type Access = 'read_only' | 'full';
 type MailboxStatus = 'waiting_approval' | 'approved' | 'needs_reconnect' | 'disconnected';
 export type Mailbox = {
   id: string; address: string; displayName: string; access: Access; status: MailboxStatus; connectorId: string; connectorName: string | null; mine: boolean;
-  signedInAt: string | null; needsSignIn: boolean; approvedAt: string | null; backfillFrom: string | null; lastCheckedAt: string | null; lastError: string | null; createdAt: string; held: number;
+  signedInAt: string | null; needsSignIn: boolean; approvedAt: string | null; backfillFrom: string | null; lastCheckedAt: string | null; lastError: string | null; createdAt: string; held: number; filing: { waiting: number; failed: number } | null;
 };
 type Flag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
 type Kind = 'invoice' | 'receipt' | 'statement' | 'unknown';
 type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
-  releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string };
+  releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
   message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
 };
@@ -164,8 +164,9 @@ const CHECK_PROBLEM: Record<string, string> = {
   microsoft_busy: 'Microsoft asked Books to slow down. It tries again shortly.',
   microsoft_refused: 'Microsoft refused the last check. If this keeps happening, sign in again.',
   microsoft_error: 'Microsoft gave an answer Books could not use. It tries again at the next check.',
+  microsoft_forbidden: 'Microsoft did not allow Books to move mail. Sign in again with full access.',
 };
-type CheckResult = { status: 'done' | 'more' | 'busy' | 'waiting' | 'failed' | 'stopped'; why?: string; messages: number; captured: number; skipped: number };
+type CheckResult = { status: 'done' | 'more' | 'busy' | 'waiting' | 'failed' | 'stopped'; why?: string; messages: number; captured: number; skipped: number; filed: number; filingFailed: number };
 const checkedAt = (iso: string) => { const d = new Date(iso); return `${fd(iso.slice(0, 10))} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
 
 function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] | null; onChanged: () => void }) {
@@ -176,7 +177,8 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
     setChecking(m.id);
     try {
       const r = await api<CheckResult>('POST', `/api/mail/mailboxes/${m.id}/check`, {});
-      if (r.status === 'done') toast(r.captured > 0 ? `${r.captured} new ${r.captured === 1 ? 'item' : 'items'} captured and held for review.` : 'Checked. Nothing new.');
+      if (r.status === 'done' && r.filingFailed > 0) toast(`${r.filingFailed} ${r.filingFailed === 1 ? 'move' : 'moves'} in the mailbox failed. The next check tries again.`, 'warn');
+      else if (r.status === 'done') toast(r.captured > 0 ? `${r.captured} new ${r.captured === 1 ? 'item' : 'items'} captured and held for review.` : 'Checked. Nothing new.');
       else if (r.status === 'more') toast(`${r.captured} new ${r.captured === 1 ? 'item' : 'items'} so far. The rest of the mailbox carries on at the next check.`);
       else if (r.status === 'busy') toast('A check of this mailbox is already running.');
       else if (r.status === 'waiting') toast('Microsoft asked Books to wait. It tries again shortly.', 'warn');
@@ -221,6 +223,7 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
           {m.status === 'needs_reconnect' && <div className="banner err small">The saved sign-in stopped working. Nothing new is captured until someone signs in again. What was already captured is untouched.</div>}
           {m.status === 'approved' && m.lastError && CHECK_PROBLEM[m.lastError] && <div className="banner warn small" role="status">{CHECK_PROBLEM[m.lastError]}</div>}
           {m.status === 'approved' && !m.lastCheckedAt && !m.lastError && <div className="muted small">The first check runs within 15 minutes. Use the refresh button to check now.</div>}
+          {m.status === 'approved' && m.filing && (m.filing.waiting > 0 || m.filing.failed > 0) && <div className="muted small" role="status">{m.filing.waiting > 0 && `${m.filing.waiting} ${m.filing.waiting === 1 ? 'email is' : 'emails are'} waiting to be filed. `}{m.filing.failed > 0 && `${m.filing.failed} ${m.filing.failed === 1 ? 'move' : 'moves'} in the mailbox failed. A check tries again.`}</div>}
           {m.status === 'approved' && m.held > 0 && <div className="row"><Chip tone="info">{m.held} held for review</Chip><span className="muted small">Items wait 7 days for the connector, then go to bookkeepers automatically.</span></div>}
         </div>
       ))}
@@ -335,6 +338,40 @@ function ApproveDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => 
   );
 }
 
+/** The type a person gives what they confirm. Books never guesses one (decided 2026-12-13). */
+type PickKind = 'invoice' | 'receipt' | 'statement';
+const PICK_KINDS: { kind: PickKind; label: string; folder: string }[] = [
+  { kind: 'invoice', label: 'Invoice', folder: 'Invoices' }, { kind: 'receipt', label: 'Receipt', folder: 'Receipts' }, { kind: 'statement', label: 'Statement', folder: 'Statements' },
+];
+function TypeDialog({ title, intro, full, optional, action, onClose, onSubmit }: {
+  title: string; intro: string; full: boolean; optional?: boolean; action: string; onClose: () => void; onSubmit: (kind: PickKind | null) => Promise<void>;
+}) {
+  const [kind, setKind] = useState<PickKind | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); setError(null); try { await onSubmit(kind); } catch (e) { fail(e, setError); setBusy(false); } };
+  return (
+    <Modal title={title} onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      <p style={{ marginTop: 0 }}>{intro}</p>
+      <div role="radiogroup" aria-label="Type" className="typepick">
+        {PICK_KINDS.map((k) => (
+          <label key={k.kind} className={`opt${kind === k.kind ? ' on' : ''}`}>
+            <input type="radio" name="kind" checked={kind === k.kind} onChange={() => setKind(k.kind)} />
+            <span><b>{k.label}</b>{full && <span className="muted small"> — the email goes to {k.folder}</span>}</span>
+          </label>
+        ))}
+      </div>
+      <p className="muted small" style={{ marginBottom: 0 }}>{full ? 'Books moves the email into that folder under your Inbox, and never changes anything else about it. Flagged items stay in Needs attention until they are marked done.' : 'This mailbox is read only, so no mail is moved. The type is kept as a record.'}</p>
+      <ModalActions>
+        <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+        {optional && <button type="button" className="btn" onClick={() => { setBusy(true); setError(null); onSubmit(null).catch((e) => { fail(e, setError); setBusy(false); }); }} disabled={busy}>{action} without a type</button>}
+        <button type="button" className="btn primary" onClick={go} disabled={busy || kind === null}>{action}</button>
+      </ModalActions>
+    </Modal>
+  );
+}
+
 function AccessDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => void; onDone: () => void }) {
   const other: Access = box.access === 'full' ? 'read_only' : 'full';
   const [error, setError] = useState<string | null>(null);
@@ -376,7 +413,9 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
   const groups = data.data?.bySender ?? [];
   const after = (msg: string) => { setPicked(new Set()); toast(msg); data.reload(); onChanged(); };
   const act = async (fn: () => Promise<unknown>, msg: string) => { setError(null); try { await fn(); after(msg); } catch (e) { fail(e, setError); } };
-  const confirm = (ids: string[]) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/confirm`, { ids }), `${ids.length} sent to the bookkeepers.`);
+  const [typing, setTyping] = useState<string[] | null>(null);
+  const fullBox = boxes.find((m) => m.id === boxId)?.access === 'full';
+  const confirm = (ids: string[]) => setTyping(ids);
   const reject = (ids: string[], neverSender?: string) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/reject`, { ids, neverSender }), `${ids.length} marked not financial${neverSender ? `, and ${neverSender} is never captured` : ''}.`);
   const trust = (sender: string) => act(() => api('POST', `/api/mail/mailboxes/${boxId}/senders`, { address: sender, rule: 'trusted' }), `${sender} is trusted: its future mail skips the hold.`);
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -388,6 +427,8 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
       <div className="mailhead"><h1>Review held items</h1></div>
       <p className="muted mailsub">New captures wait here for you. Confirm what is financial and it goes to the bookkeepers; anything you leave is released automatically after 7 days. Only the items you choose are touched. Each company keeps its own mailboxes, senders and held items, and mail is captured for every company all the time, not only the one open here.</p>
       <CompanyTabs name={companyName} count={held} />
+      {typing && <TypeDialog title="Confirm as" intro={`${typing.length === 1 ? 'What is this item?' : `What are these ${typing.length} items?`} Choose a type. Books does not guess.`} full={!!fullBox} action={`Confirm ${typing.length}`} onClose={() => setTyping(null)}
+        onSubmit={async (kind) => { await api('POST', `/api/mail/mailboxes/${boxId}/confirm`, { ids: typing, kind }); setTyping(null); after(`${typing.length} confirmed as ${kind}${typing.length === 1 ? '' : 's'} and sent to the bookkeepers.`); }} />}
       {boxes.length === 0 ? <div className="card mailempty"><b>No mailbox is connected.</b><p className="muted" style={{ margin: '4px 0 0' }}>Connect one on the Mailboxes tab.</p></div> : (
         <div ref={fill} className="mailpane">
           <div className="row"><MailboxPick mailboxes={boxes} value={boxId} onChange={setBoxId} /><span className="spacer" /><span className="muted small">{boxes.find((m) => m.id === boxId)?.mine ? 'You are the connector of this mailbox' : `Connected by ${boxes.find((m) => m.id === boxId)?.connectorName ?? 'someone'}`}</span></div>
@@ -449,7 +490,9 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
   const files = all.filter((c) => c.document && (!kind || c.kind === kind));
   const needs = all.filter((c) => !c.document && c.flag !== 'none' && !c.flagResolvedAt);
   const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
-  const done = async (c: Capture) => { setProblem(null); try { await api('POST', `/api/mail/captures/${c.id}/resolve`, {}); toast('Marked done.'); onChanged(); } catch (e) { fail(e, setProblem); } };
+  const [dlg, setDlg] = useState<{ c: Capture; mode: 'type' | 'done' } | null>(null);
+  const full = (c: Capture) => c.mailbox.access === 'full';
+  const done = async (c: Capture) => { if (c.kind === 'unknown') { setDlg({ c, mode: 'done' }); return; } setProblem(null); try { await api('POST', `/api/mail/captures/${c.id}/resolve`, {}); toast('Marked done.'); onChanged(); } catch (e) { fail(e, setProblem); } };
   return (
     <>
       <div className="mailhead"><h1>Captured documents</h1><span className="spacer" />
@@ -457,6 +500,8 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
       <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. Reading them into bills and entries comes later, so for now you open each one and enter it yourself. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
+      {dlg && <TypeDialog title={dlg.mode === 'type' ? 'Set the type' : 'Mark done'} intro={dlg.mode === 'type' ? 'This was released without a type. What is it? It is set once.' : 'You can also say what this is, so the email is filed by its type.'} full={full(dlg.c)} optional={dlg.mode === 'done'} action={dlg.mode === 'type' ? 'Set type' : 'Mark done'} onClose={() => setDlg(null)}
+        onSubmit={async (kind) => { if (dlg.mode === 'type') await api('POST', `/api/mail/captures/${dlg.c.id}/type`, { kind }); else await api('POST', `/api/mail/captures/${dlg.c.id}/resolve`, kind ? { kind } : {}); toast(dlg.mode === 'type' ? 'Type set.' : 'Marked done.'); setDlg(null); onChanged(); }} />}
       <div ref={fill} className="mailpane docs">
         <div className="card mailfill" style={{ flex: 3 }}>
           <div className="mailscroll flat"><table className="mailtable stickyhead">
@@ -465,7 +510,7 @@ function Documents({ companyName, items, error, onChanged }: { companyName: stri
               {files.map((c) => (
                 <tr key={c.id}>
                   <td><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div></td>
-                  <td><Chip tone="info">{KIND[c.kind]}</Chip></td>
+                  <td><Chip tone="info">{KIND[c.kind]}</Chip>{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => setDlg({ c, mode: 'type' })}>Set type</button>}</td>
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>

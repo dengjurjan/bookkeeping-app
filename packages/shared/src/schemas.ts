@@ -494,6 +494,11 @@ export const startSignInInput = z.object({ access: mailAccess, mailboxId: record
 export const changeMailAccessInput = z.object({ access: mailAccess });
 /** Items acted on by id: only the ones named, never "everything from this sender from now on" (MI-36). */
 export const mailCaptureIdsInput = z.object({ ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time') });
+/** The type a person gives what they confirm (decided 2026-12-13: always pick a type). Books never guesses one. */
+export const mailKind = z.enum(['invoice', 'receipt', 'statement']);
+export const mailConfirmInput = z.object({ ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time'), kind: mailKind });
+export const mailSetTypeInput = z.object({ kind: mailKind });
+export const mailResolveInput = z.object({ kind: mailKind.optional() });
 export const rejectCapturesInput = z.object({
   ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time'),
   /** Also stop capturing this sender (the "never capture" decision, in one action). */

@@ -61,7 +61,7 @@ function world() {
       mailboxId, providerMessageId: o.id ?? `msg-${++seq}`, senderAddress: o.sender ?? 'billing@vendor.com', senderName: 'Vendor Billing', receivedAt: o.at ?? '2026-06-20T10:00:00Z',
       subject: 'Your invoice', originalFolderId: 'inbox-id', originalFolderName: 'Inbox', bodyText: o.body, items: items.map((i) => ({ kind: i.kind ?? 'invoice', ...i })),
     }) as Extract<ReturnType<typeof svc.recordCapture>, { messageId: string }>;
-  return { db, svc, ms, secrets, signInAgain, OWNER, ann, bo, vi, vc, as, advanceDays, request, approved, capture, nowIso: () => new Date(now).toISOString() };
+  return { db, svc, ms, secrets, signInAgain, OWNER, ann, bo, vi, vc, as, advanceDays, request, approved, capture, count: (sql: string) => (db.prepare(sql).get() as { n: number }).n, nowIso: () => new Date(now).toISOString() };
 }
 const refusedAsync = async (fn: () => Promise<unknown>, status: number, why?: string) =>
   assert.rejects(fn, (e: { status?: number; code?: string }) => e.status === status && (why === undefined || e.code === why), `expected ${status}${why ? ' ' + why : ''}`);
@@ -148,7 +148,7 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   w.as(own, () => w.svc.listHeld(m3)); w.as(own, () => w.svc.getCaptureFile(c3.id));
   assert.equal(count(w.db, "SELECT COUNT(*) n FROM change_log WHERE action = 'mail_owner_read'"), before + 2, 'the owner reading their own mailbox leaves no extra record');
   // released: bookkeepers and the owner see it, a viewer does not, a viewer-connector sees their own mailbox's captures in any state
-  w.as(w.ann, () => w.svc.confirmCaptures(a, { ids: [cap.id] }));
+  w.as(w.ann, () => w.svc.confirmCaptures(a, { ids: [cap.id], kind: 'invoice' }));
   const docs = w.as(w.bo, () => w.svc.listDocuments());
   assert.equal(docs.length, 1);
   assert.equal((docs[0] as any).message.subject, 'Your invoice');
@@ -156,7 +156,7 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   assert.equal(w.as(w.bo, () => w.svc.getCaptureFile(cap.id)).data.equals(PDF), true);
   refused(() => w.as(w.vi, () => w.svc.getCaptureFile(cap.id)), 403);
   const vcap = w.capture(v, [{ file: { filename: 'v.pdf', data: PNG } }]).captures[0];
-  w.as(w.vc, () => w.svc.confirmCaptures(v, { ids: [vcap.id] }));
+  w.as(w.vc, () => w.svc.confirmCaptures(v, { ids: [vcap.id], kind: 'invoice' }));
   assert.equal(w.as(w.vc, () => w.svc.listMailboxCaptures(v)).length, 1, 'a viewer who is the connector sees their own mailbox, released or not');
   assert.equal(w.as(w.vc, () => w.svc.getCaptureFile(vcap.id)).data.equals(PNG), true);
 });
@@ -214,15 +214,15 @@ test('P1 a decision is final: nothing is reopened, rejected, released again or e
   const w = world();
   const id = await w.approved(w.ann);
   const [a, b] = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }, { file: { filename: 'b.pdf', data: PDF2 } }]).captures;
-  refused(() => w.as(w.bo, () => w.svc.confirmCaptures(id, { ids: [a.id] })), 403); // not a connector
-  refused(() => w.as(w.vc, () => w.svc.confirmCaptures(id, { ids: [a.id] })), 404);
-  assert.deepEqual(w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [a.id] })), { confirmed: 1 });
-  refused(() => w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [a.id] })), 409, 'not_held');
+  refused(() => w.as(w.bo, () => w.svc.confirmCaptures(id, { ids: [a.id], kind: 'invoice' })), 403); // not a connector
+  refused(() => w.as(w.vc, () => w.svc.confirmCaptures(id, { ids: [a.id], kind: 'invoice' })), 404);
+  assert.deepEqual(w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [a.id], kind: 'invoice' })), { confirmed: 1 });
+  refused(() => w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [a.id], kind: 'invoice' })), 409, 'not_held');
   refused(() => w.as(w.ann, () => w.svc.rejectCaptures(id, { ids: [a.id] })), 409, 'not_held');
   assert.deepEqual(w.as(w.ann, () => w.svc.rejectCaptures(id, { ids: [b.id] })), { rejected: 1 });
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='held', released_at=NULL, released_by=NULL, reviewed_by=NULL WHERE id=?").run(a.id), /cannot be reopened|decided capture is not changed|CHECK/);
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='released', released_at=?, released_by=?, reviewed_by=?, rejected_at=NULL WHERE id=?").run(w.nowIso(), w.ann, w.ann, b.id), /cannot be reopened|decided capture is not changed/);
-  dbRefuses(() => w.db.prepare("UPDATE mail_captures SET kind='receipt' WHERE id=?").run(a.id), /decided capture is not changed/);
+  dbRefuses(() => w.db.prepare("UPDATE mail_captures SET kind='receipt' WHERE id=?").run(a.id), /set once, from unknown/);
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET document_id=NULL WHERE id=?").run(a.id), /never changed/);
   dbRefuses(() => w.db.prepare('DELETE FROM mail_captures WHERE id=?').run(a.id), /never deleted/);
   dbRefuses(() => w.db.prepare('DELETE FROM mail_messages').run(), /never removed/);
@@ -232,9 +232,9 @@ test('P1 a decision is final: nothing is reopened, rejected, released again or e
   // a stranger to the mailbox cannot decide it, even straight in the database
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='released', released_at=?, released_by=?, reviewed_by=? WHERE id=?").run(w.nowIso(), w.bo, w.bo, c.id), /connector or an owner/);
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='rejected', rejected_at=?, reviewed_by=? WHERE id=?").run(w.nowIso(), w.vi, c.id), /connector or an owner/);
-  refused(() => w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: ['not-there'] })), 404);
+  refused(() => w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: ['not-there'], kind: 'invoice' })), 404);
   const other = await w.approved(w.OWNER, 'other@example.com');
-  refused(() => w.as(w.OWNER, () => w.svc.confirmCaptures(other, { ids: [c.id] })), 404, 'not_found'); // an item of another mailbox
+  refused(() => w.as(w.OWNER, () => w.svc.confirmCaptures(other, { ids: [c.id], kind: 'invoice' })), 404, 'not_found'); // an item of another mailbox
 });
 
 test('P1 a replayed email changes nothing, and an unchanged file is stored once', async () => {
@@ -265,7 +265,7 @@ test('P1 a repeat of a file follows that file inside one mailbox, and another ma
   const rep1 = w.capture(a, file('2.pdf')).captures[0];
   assert.equal(rep1.state, 'held');
   // released through mailbox A: a later repeat in A is released at once, linked to the same document
-  w.as(w.ann, () => w.svc.confirmCaptures(a, { ids: [first.id, rep1.id] }));
+  w.as(w.ann, () => w.svc.confirmCaptures(a, { ids: [first.id, rep1.id], kind: 'invoice' }));
   const rep2 = w.capture(a, file('3.pdf')).captures[0];
   assert.equal(rep2.state, 'released');
   assert.equal(rep2.documentId, first.documentId);
@@ -341,7 +341,7 @@ test('P1 a person who connects a mailbox cannot be removed or lose the right unt
   assert.equal(new Date(releaseAt).getTime() - Date.parse(w.nowIso()), HOLD_DAYS * 24 * 3600 * 1000);
   assert.equal(count(w.db, "SELECT COUNT(*) n FROM change_log WHERE action = 'mailbox_handed_over'"), 1);
   // the owner now reviews what the connector had
-  assert.deepEqual(w.as(w.OWNER, () => w.svc.confirmCaptures(id, { ids: [held.id] })), { confirmed: 1 });
+  assert.deepEqual(w.as(w.OWNER, () => w.svc.confirmCaptures(id, { ids: [held.id], kind: 'invoice' })), { confirmed: 1 });
   // a mailbox can only be handed to an owner or a connector
   dbRefuses(() => w.db.prepare('UPDATE mailboxes SET connector_id = ? WHERE id = ?').run(w.bo, id), /handed only to/);
   dbRefuses(() => w.db.prepare('UPDATE mailboxes SET connector_id = ? WHERE id = ?').run(w.vi, id), /handed only to/);
@@ -362,7 +362,7 @@ test('P1 disconnecting: the connector or the owner may; captures stay and held i
   refused(() => w.as(w.ann, () => w.svc.disconnectMailbox(id)), 404); // no longer theirs
   refused(() => w.as(w.OWNER, () => w.svc.disconnectMailbox(id)), 409, 'disconnected');
   dbRefuses(() => w.db.prepare("UPDATE mailboxes SET status='approved', disconnected_at=NULL WHERE id=?").run(id), /disconnected mailbox is connected afresh|CHECK/);
-  assert.deepEqual(w.as(w.OWNER, () => w.svc.confirmCaptures(id, { ids: [held.id] })), { confirmed: 1 });
+  assert.deepEqual(w.as(w.OWNER, () => w.svc.confirmCaptures(id, { ids: [held.id], kind: 'invoice' })), { confirmed: 1 });
   // the same address can be connected afresh
   assert.equal((await w.request(w.ann)).status, 'waiting_approval');
 });
@@ -372,12 +372,12 @@ test('P1 filings are only for a full mailbox, belong to its own mail, and are ne
   const ro = await w.approved(w.ann, 'ro@example.com', 'read_only');
   const full = await w.approved(w.ann, 'full@example.com', 'full');
   const cRo = w.capture(ro, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
-  const cFull = w.capture(full, [{ file: { filename: 'b.pdf', data: PDF2 } }]).captures[0];
+  const cFull = w.capture(full, [{ flag: 'link_only' }]).captures[0]; // a flag: the email is queued for Needs attention at once
   const ins = (cap: string, mailbox: string) => w.db.prepare("INSERT INTO mail_filings(id, capture_id, mailbox_id, from_folder_id, from_folder_name, to_folder, state, at) VALUES (?, ?, ?, 'f', 'Inbox', 'Invoices', 'pending', '2026-06-30T00:00:00.000Z')").run(`f-${cap}-${mailbox}`, cap, mailbox);
-  dbRefuses(() => ins(cRo.id, ro), /full access/);
-  dbRefuses(() => ins(cFull.id, ro), /full access|belongs to the mailbox/);
-  dbRefuses(() => ins(cRo.id, full), /belongs to the mailbox/);
-  ins(cFull.id, full);
+  dbRefuses(() => ins(cRo.id, ro), /full access|filed where its capture says/);
+  dbRefuses(() => ins(cFull.id, ro), /full access|belongs to the mailbox|filed where its capture says/);
+  dbRefuses(() => ins(cRo.id, full), /belongs to the mailbox|filed where its capture says/);
+  assert.equal(w.count("SELECT count(*) AS n FROM mail_filings WHERE capture_id = '" + cFull.id + "' AND state = 'pending'"), 1, 'the flag queued exactly one move');
   dbRefuses(() => w.db.prepare("UPDATE mail_filings SET to_folder = 'Receipts'").run(), /keeps the folder/);
   dbRefuses(() => w.db.prepare("UPDATE mail_filings SET state = 'undone', undone_at = '2026-06-30T00:00:00.000Z'").run(), /not a step/); // pending cannot be undone
   w.db.prepare("UPDATE mail_filings SET state = 'done'").run();
@@ -437,7 +437,7 @@ test('P1 a flag is marked done once, by people who may see documents, and stays 
   const link = w.capture(id, [{ flag: 'link_only', kind: 'unknown' }]).captures[0];
   const plain = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   refused(() => w.as(w.bo, () => w.svc.resolveFlag(link.id)), 404, 'not_found'); // still held
-  w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [link.id, plain.id] }));
+  w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: [link.id, plain.id], kind: 'invoice' }));
   refused(() => w.as(w.vi, () => w.svc.resolveFlag(link.id)), 403);
   refused(() => w.as(w.bo, () => w.svc.resolveFlag(plain.id)), 409, 'no_flag');
   assert.deepEqual(w.as(w.bo, () => w.svc.resolveFlag(link.id)), { resolved: true });

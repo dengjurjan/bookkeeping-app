@@ -22,7 +22,7 @@ import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
 import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
 import {
-  changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailSenderRuleInput, rejectCapturesInput,
+  changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailConfirmInput, mailSetTypeInput, mailResolveInput, mailSenderRuleInput, rejectCapturesInput,
 } from '../../shared/src/schemas.ts';
 
 type Row = Record<string, any>;
@@ -34,6 +34,11 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
 
 export type MailKind = 'invoice' | 'receipt' | 'statement' | 'unknown';
+/** The folder under the Inbox each type goes to (MI-18). */
+const TYPE_FOLDER = { invoice: 'Invoices', receipt: 'Receipts', statement: 'Statements' } as const;
+type BooksFolder = 'Invoices' | 'Receipts' | 'Statements' | 'Needs attention';
+/** A move that has failed this many times is left alone by the timer and shown to a person; a person asking for a check tries it again. */
+const MAX_AUTO_ATTEMPTS = 10;
 export type MailFlag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
 export type MailContentType = 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/heic' | 'text/csv';
 
@@ -79,6 +84,9 @@ export type CaptureResult =
 /** What one check of one mailbox did. 'more' means a big mailbox carries on at the next run; 'failed' carries a short reason (never an address or token). */
 export type CheckResult = { status: 'done' | 'more' | 'busy' | 'waiting' | 'failed' | 'stopped'; why?: string; messages: number; captured: number; skipped: number };
 
+/** What one pass of filing did. */
+export type FilingResult = { status: 'done' | 'failed' | 'busy' | 'waiting' | 'stopped'; why?: string; moved: number; failed: number };
+
 export type MailCtx = {
   db: Db;
   tx: <T>(fn: () => T) => T;
@@ -94,6 +102,8 @@ export type MailCtx = {
   graph: GraphClient;
   /** Whether this company file is encrypted. Mail is never captured into one that is not (MI-16). */
   isEncrypted: () => boolean;
+  /** Runs a piece of work soon, outside the request that asked for it (a move in the mailbox). Tests collect it and run it when they choose. */
+  defer: (work: () => Promise<unknown>) => void;
   now: () => string;
   today: () => string;
   /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
@@ -146,6 +156,10 @@ export function createMail(ctx: MailCtx) {
     signedInAt: m.signed_in_at, needsSignIn: m.status !== 'disconnected' && m.signed_in_access !== m.access,
     approvedAt: m.approved_at, approvedBy: m.approved_by, backfillFrom: m.backfill_from, lastCheckedAt: m.last_checked_at, lastError: m.last_error,
     createdAt: m.created_at, disconnectedAt: m.disconnected_at,
+    filing: m.status === 'approved' && m.access === 'full' ? {
+      waiting: Number((db.prepare("SELECT COUNT(*) n FROM mail_filings WHERE mailbox_id = ? AND state = 'pending'").get(m.id) as Row).n),
+      failed: Number((db.prepare("SELECT COUNT(*) n FROM mail_filings WHERE mailbox_id = ? AND state = 'failed'").get(m.id) as Row).n),
+    } : null,
     held: Number((db.prepare(`SELECT COUNT(*) n FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE g.mailbox_id = ? AND c.state = 'held'`).get(m.id) as Row).n),
   });
 
@@ -489,6 +503,7 @@ export function createMail(ctx: MailCtx) {
           .run(id, message.id, item.kind, flag, state, at, addDays(at, HOLD_DAYS), state === 'released' ? at : null, releasedBy, reviewedBy, state === 'rejected' ? at : null, documentId, fileName, fileType);
         out.captures.push({ id, state, flag, documentId, isNew: true });
       }
+      reconcileMessage(message.id);
       log('mailboxes', m.id, 'mail_captured', { messageId: message.id, captures: out.captures.filter((c) => c.isNew).length }, 'system');
       return out;
     });
@@ -580,13 +595,15 @@ export function createMail(ctx: MailCtx) {
   }
 
   /** The connector or the owner asks for a check now, instead of waiting for the next one. */
-  async function checkNow(mailboxId: string): Promise<CheckResult> {
+  async function checkNow(mailboxId: string): Promise<CheckResult & { filed: number; filingFailed: number }> {
     const u = me();
     const m = ownMailbox(u, mailboxId);
     if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'Only an approved mailbox is checked.');
     if (!ctx.isEncrypted()) throw new ApiError(409, 'encryption_needed', 'This company file is not encrypted. Switch on encryption before mail is captured into it.');
     log('mailboxes', m.id, 'mail_check_requested', { mailbox: m.address });
-    return syncMailbox(m.id);
+    const r = await syncMailbox(m.id);
+    const f = await fileMail(m.id, { manual: true });
+    return { ...r, filed: f.moved, filingFailed: f.failed };
   }
 
   /** What runs every 15 minutes (MI-13): release what has waited its 7 days, then check every approved mailbox, one after the other. */
@@ -594,20 +611,159 @@ export function createMail(ctx: MailCtx) {
     const { released } = releaseDue();
     const ids = (db.prepare("SELECT id FROM mailboxes WHERE status = 'approved' ORDER BY created_at, id").all() as Row[]).map((r) => r.id as string);
     let checked = 0;
-    for (const id of ids) { const r = await syncMailbox(id); if (r.status === 'done' || r.status === 'more') checked++; }
+    for (const id of ids) {
+      const r = await syncMailbox(id); if (r.status === 'done' || r.status === 'more') checked++;
+      await fileMail(id, { manual: false });
+    }
     return { released, checked };
+  }
+
+  // ---------------------------------------------------------------- filing the email in the mailbox (MI-17 to MI-22, decided 2026-12-13)
+  // The mailbox is filed only when a PERSON has decided something: a type picked at confirm (or set later), or a flag that needs attention. Books never
+  // guesses a type. What should be true of each email is worked out from its captures (reconcileMessage) and written down as a pending move; a separate
+  // step (fileMail) carries the moves out through Graph, so a stop, a refusal or a throttle leaves a pending or failed move to try again, never a lost one.
+  const fullMailbox = (m: Row | undefined) => !!m && m.status === 'approved' && m.access === 'full' && m.signed_in_access === 'full';
+
+  /**
+   * Decides where one email should be and, if it is not there, queues exactly one move. Where it should be:
+   *   - Needs attention while one of its captures has a flag nobody has marked done;
+   *   - otherwise the folder of the type a person gave the earliest released capture;
+   *   - otherwise nowhere new: it stays where it is.
+   * An email whose captures were all rejected as "not financial" goes back to where it came from; that is carried out by fileMail (it needs no new record).
+   */
+  function reconcileMessage(messageId: string): void {
+    const g = db.prepare('SELECT id, mailbox_id, original_folder_id, original_folder_name FROM mail_messages WHERE id = ?').get(messageId) as Row | undefined;
+    if (!g || !fullMailbox(mailboxRow(g.mailbox_id))) return;
+    const filings = db.prepare('SELECT state, to_folder FROM mail_filings WHERE capture_id IN (SELECT id FROM mail_captures WHERE message_id = ?) ORDER BY rowid').all(messageId) as Row[];
+    if (filings.some((f) => f.state === 'pending' || f.state === 'failed')) return; // one move at a time: the next is decided when this one is settled
+    const live = (db.prepare('SELECT id, state, kind, flag, flag_resolved_at, released_at FROM mail_captures WHERE message_id = ? AND state <> ? ORDER BY held_at, id').all(messageId, 'rejected') as Row[]);
+    if (live.length === 0) return;
+    const done = filings.filter((f) => f.state === 'done');
+    const current: string | null = done.length ? done[done.length - 1].to_folder : null; // null: still where it came from
+    const flagged = live.find((c) => c.flag !== 'none' && !c.flag_resolved_at);
+    let target: { folder: BooksFolder; captureId: string } | null = null;
+    if (flagged) target = { folder: 'Needs attention', captureId: flagged.id };
+    else {
+      const typed = live.filter((c) => c.state === 'released' && c.kind !== 'unknown').sort((a, b) => String(a.released_at).localeCompare(String(b.released_at)) || String(a.id).localeCompare(String(b.id)))[0];
+      if (typed) target = { folder: TYPE_FOLDER[typed.kind as keyof typeof TYPE_FOLDER], captureId: typed.id };
+    }
+    if (!target || target.folder === current) return;
+    db.prepare(`INSERT INTO mail_filings(id, capture_id, mailbox_id, from_folder_id, from_folder_name, to_folder, state, attempts, at) VALUES (?,?,?,?,?,?, 'pending', 0, ?)`)
+      .run(randomUUID(), target.captureId, g.mailbox_id, current ? `books:${current}` : g.original_folder_id, current ?? g.original_folder_name, target.folder, now());
+  }
+
+  /** Carries out what is queued soon, after the request that caused it has answered. A failure is kept on the move itself, never thrown at the person. */
+  function kickFiling(mailboxId: string): void {
+    const m = mailboxRow(mailboxId);
+    if (!fullMailbox(m)) return;
+    ctx.defer(() => fileMail(mailboxId, { manual: false }));
+  }
+
+  const filingRunning = new Set<string>();
+  const filingError = (e: GraphError): string => e.kind === 'throttled' ? 'microsoft_busy' : e.kind === 'unreachable' ? 'microsoft_unreachable' : e.kind === 'unauthorized' ? 'microsoft_refused'
+    : e.kind === 'forbidden' ? 'microsoft_forbidden' : e.kind === 'gone' ? 'not_found' : 'microsoft_error';
+
+
+  /**
+   * Makes the Books folders under the Inbox if they are missing and carries out every waiting move, then every move back for mail the connector
+   * decided is not financial. `manual` (a person asked for a check) tries again moves the timer has given up on.
+   */
+  async function fileMail(mailboxId: string, o: { manual: boolean }): Promise<FilingResult> {
+    const out: FilingResult = { status: 'done', moved: 0, failed: 0 };
+    if (!fullMailbox(mailboxRow(mailboxId))) return { ...out, status: 'stopped', why: 'not_full_access' };
+    if (!ctx.isEncrypted()) return { ...out, status: 'stopped', why: 'encryption_needed' };
+    if (filingRunning.has(mailboxId)) return { ...out, status: 'busy' };
+    if ((holdOff.get(mailboxId) ?? 0) > clockMs()) return { ...out, status: 'waiting', why: 'microsoft_busy' };
+    filingRunning.add(mailboxId);
+    try {
+      let token = await accessToken(mailboxId);
+      if (!token) return { ...out, status: 'failed', why: mailboxRow(mailboxId)?.last_error ?? 'no_sign_in' };
+      let folders: { id: string; name: string }[] | null = null;
+      const listFolders = async () => { folders = await graph.inboxFolders(token!); return folders; };
+      const folderId = async (name: BooksFolder, fresh = false): Promise<string> => {
+        const have = (fresh || !folders ? await listFolders() : folders).find((f) => f.name.toLowerCase() === name.toLowerCase());
+        if (have) return have.id;
+        try { const made = await graph.createInboxFolder(token!, name); folders = [...(folders ?? []), made]; return made.id; }
+        catch (e) { // another run, or the person, may have made it a moment ago: look again before giving up
+          if (!(e instanceof GraphError) || e.kind === 'throttled' || e.kind === 'unreachable' || e.kind === 'unauthorized') throw e;
+          const again = (await listFolders()).find((f) => f.name.toLowerCase() === name.toLowerCase());
+          if (again) return again.id;
+          throw e;
+        }
+      };
+      for (let round = 0; round < 20; round++) {
+        const open = db.prepare(`SELECT f.id, f.to_folder, f.attempts, g.id AS message_id, g.provider_message_id FROM mail_filings f JOIN mail_captures c ON c.id = f.capture_id JOIN mail_messages g ON g.id = c.message_id
+                                 WHERE f.mailbox_id = ? AND f.state IN ('pending','failed') ${o.manual ? '' : `AND f.attempts < ${MAX_AUTO_ATTEMPTS}`} ORDER BY f.at, f.rowid LIMIT 200`).all(mailboxId) as Row[];
+        if (open.length === 0) break;
+        let progressed = false;
+        for (const f of open) {
+          const stillFull = mailboxRow(mailboxId); if (!fullMailbox(stillFull)) return { ...out, status: 'stopped', why: 'not_full_access' };
+          token = (await accessToken(mailboxId)) ?? token;
+          const fail = (why: string) => { db.prepare("UPDATE mail_filings SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ? AND state IN ('pending','failed')").run(why, f.id); out.failed++; };
+          try {
+            let dest = await folderId(f.to_folder as BooksFolder);
+            try { await graph.moveMessage(token, f.provider_message_id, dest); }
+            catch (e) {
+              // "Not found" can mean the folder was deleted since the list was read. Look again, make it if missing, and try once more.
+              if (!(e instanceof GraphError) || e.kind !== 'gone') throw e;
+              dest = await folderId(f.to_folder as BooksFolder, true);
+              await graph.moveMessage(token, f.provider_message_id, dest);
+            }
+            db.prepare("UPDATE mail_filings SET state = 'done', attempts = attempts + 1, last_error = NULL WHERE id = ? AND state IN ('pending','failed')").run(f.id);
+            log('mailboxes', mailboxId, 'mail_filed', { messageId: f.message_id, to: f.to_folder }, 'system');
+            out.moved++; progressed = true;
+            tx(() => reconcileMessage(f.message_id)); // the next move for this email, if what it should be has changed meanwhile
+          } catch (e) {
+            if (!(e instanceof GraphError)) throw e;
+            const why = filingError(e);
+            if (e.kind === 'throttled') holdOff.set(mailboxId, clockMs() + (e.retryAfterSeconds ?? 300) * 1000);
+            fail(e.kind === 'gone' ? 'message_gone' : why);
+            if (e.kind === 'throttled' || e.kind === 'unreachable' || e.kind === 'unauthorized' || e.kind === 'forbidden') { noteError(mailboxId, why); return { ...out, status: 'failed', why }; }
+          }
+        }
+        if (!progressed) break;
+      }
+      // Mail the connector decided is not financial goes back to the folder it came from (MI-19). It needs no new record: the move is undone.
+      const back = db.prepare(`SELECT g.id AS message_id, g.provider_message_id FROM mail_messages g WHERE g.mailbox_id = ?
+        AND EXISTS (SELECT 1 FROM mail_filings f JOIN mail_captures c ON c.id = f.capture_id WHERE c.message_id = g.id AND f.state = 'done')
+        AND NOT EXISTS (SELECT 1 FROM mail_captures c WHERE c.message_id = g.id AND c.state <> 'rejected') LIMIT 200`).all(mailboxId) as Row[];
+      for (const b of back) {
+        const first = db.prepare(`SELECT f.from_folder_id FROM mail_filings f JOIN mail_captures c ON c.id = f.capture_id WHERE c.message_id = ? ORDER BY f.rowid LIMIT 1`).get(b.message_id) as Row;
+        token = (await accessToken(mailboxId)) ?? token;
+        const note = (why: string | null) => db.prepare("UPDATE mail_filings SET last_error = ? WHERE state = 'done' AND capture_id IN (SELECT id FROM mail_captures WHERE message_id = ?)").run(why, b.message_id);
+        try {
+          try { await graph.moveMessage(token, b.provider_message_id, first.from_folder_id); }
+          catch (e) { // the folder it came from is gone: the Inbox is the safe place, and the email is still back where a person will see it (E4)
+            if (!(e instanceof GraphError) || e.kind !== 'gone') throw e;
+            await graph.moveMessage(token, b.provider_message_id, 'inbox');
+          }
+          tx(() => {
+            db.prepare("UPDATE mail_filings SET state = 'undone', undone_at = ?, last_error = NULL WHERE state = 'done' AND capture_id IN (SELECT id FROM mail_captures WHERE message_id = ?)").run(now(), b.message_id);
+            log('mailboxes', mailboxId, 'mail_filing_undone', { messageId: b.message_id }, 'system');
+          });
+          out.moved++;
+        } catch (e) {
+          if (!(e instanceof GraphError)) throw e;
+          const why = e.kind === 'gone' ? 'message_gone' : filingError(e);
+          if (e.kind === 'throttled') holdOff.set(mailboxId, clockMs() + (e.retryAfterSeconds ?? 300) * 1000);
+          note(why); out.failed++;
+          if (e.kind !== 'gone') { noteError(mailboxId, why); return { ...out, status: 'failed', why }; }
+        }
+      }
+      return { ...out, status: out.failed ? 'failed' : 'done', ...(out.failed ? { why: 'some_moves_failed' } : {}) };
+    } finally { filingRunning.delete(mailboxId); }
   }
 
   // ---------------------------------------------------------------- reading captures
   const captureRow = (c: Row) => ({
     id: c.id, kind: c.kind, flag: c.flag, state: c.state, heldAt: c.held_at, releaseAt: c.state === 'held' ? c.release_at : null,
     releasedAt: c.released_at, releasedBy: c.released_by, releasedByName: c.released_by_name ?? null, rejectedAt: c.rejected_at, flagResolvedAt: c.flag_resolved_at,
-    mailbox: { id: c.mailbox_id, address: c.mailbox_address },
+    mailbox: { id: c.mailbox_id, address: c.mailbox_address, access: c.mailbox_access },
     document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
     fileName: c.file_name, fileType: c.file_type,
     message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
   });
-  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address,
+  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name
     FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id`;
 
@@ -682,20 +838,47 @@ export function createMail(ctx: MailCtx) {
   }
 
   /** A person has dealt with what a flag was about (they fetched the file, followed the link): it leaves the "needs a person" list, and stays on record. */
-  function resolveFlag(captureId: string) {
+  function resolveFlag(captureId: string, input: unknown = {}) {
     const u = me();
     const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
     const m = c ? mailboxRow(c.mailbox_id) : undefined;
     const may = u.role === 'owner' || u.role === 'bookkeeper' || (!!m && m.connector_id === u.id);
     if (!may) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const { kind } = validate(mailResolveInput, input ?? {});
     if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
     if (c.flag === 'none') throw new ApiError(409, 'no_flag', 'That item has nothing to deal with.');
     if (c.flag_resolved_at) throw new ApiError(409, 'already_done', 'That item was already marked done.');
-    return tx(() => {
-      db.prepare('UPDATE mail_captures SET flag_resolved_at = ?, flag_resolved_by = ? WHERE id = ?').run(now(), u.id, c.id);
-      log('mailboxes', c.mailbox_id, 'mail_flag_resolved', { captureId: c.id, flag: c.flag });
+    if (kind && c.kind !== 'unknown' && c.kind !== kind) throw new ApiError(409, 'already_typed', 'That item already has a different type.');
+    const out = tx(() => {
+      const at = now();
+      if (kind && c.kind === 'unknown') db.prepare('UPDATE mail_captures SET kind = ?, kind_set_by = ?, kind_set_at = ? WHERE id = ?').run(kind, u.id, at, c.id);
+      db.prepare('UPDATE mail_captures SET flag_resolved_at = ?, flag_resolved_by = ? WHERE id = ?').run(at, u.id, c.id);
+      reconcileMessage(c.message_id);
+      log('mailboxes', c.mailbox_id, 'mail_flag_resolved', { captureId: c.id, flag: c.flag, kind: kind ?? null });
       return { resolved: true };
     });
+    kickFiling(c.mailbox_id);
+    return out;
+  }
+
+  /** Sets the type of a released item that has none (it came through a trusted sender or the 7-day release). Once set it is not changed. */
+  function setType(captureId: string, input: unknown) {
+    const u = me();
+    const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
+    const m = c ? mailboxRow(c.mailbox_id) : undefined;
+    const may = u.role === 'owner' || u.role === 'bookkeeper' || (!!m && m.connector_id === u.id);
+    if (!may) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const { kind } = validate(mailSetTypeInput, input);
+    if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
+    if (c.kind !== 'unknown') throw new ApiError(409, 'already_typed', 'That item already has a type.');
+    const out = tx(() => {
+      db.prepare('UPDATE mail_captures SET kind = ?, kind_set_by = ?, kind_set_at = ? WHERE id = ?').run(kind, u.id, now(), c.id);
+      reconcileMessage(c.message_id);
+      log('mailboxes', c.mailbox_id, 'mail_type_set', { captureId: c.id, kind });
+      return { kind };
+    });
+    kickFiling(c.mailbox_id);
+    return out;
   }
 
   // ---------------------------------------------------------------- the hold
@@ -703,18 +886,24 @@ export function createMail(ctx: MailCtx) {
   function confirmCaptures(mailboxId: string, input: unknown) {
     const u = requireConnecting();
     const m = ownMailbox(u, mailboxId);
-    const { ids } = validate(mailCaptureIdsInput, input);
-    return tx(() => {
+    const { ids, kind } = validate(mailConfirmInput, input);
+    const out = tx(() => {
       const at = now();
       const done: string[] = [];
       for (const id of ids) {
         const c = ownHeld(m.id, id);
-        db.prepare("UPDATE mail_captures SET state = 'released', released_at = ?, released_by = ?, reviewed_by = ? WHERE id = ?").run(at, u.id, u.id, c.id);
+        const had = (db.prepare('SELECT kind FROM mail_captures WHERE id = ?').get(c.id) as Row).kind as MailKind;
+        if (had !== 'unknown' && had !== kind) throw new ApiError(409, 'already_typed', 'One of those items already has a different type.');
+        db.prepare("UPDATE mail_captures SET state = 'released', released_at = ?, released_by = ?, reviewed_by = ?, kind = ?, kind_set_by = CASE WHEN kind = 'unknown' THEN ? ELSE kind_set_by END, kind_set_at = CASE WHEN kind = 'unknown' THEN ? ELSE kind_set_at END WHERE id = ?")
+          .run(at, u.id, u.id, kind, u.id, at, c.id);
         done.push(c.id);
       }
-      log('mailboxes', m.id, 'mail_captures_confirmed', { ids: done });
+      for (const id of done) reconcileMessage((db.prepare('SELECT message_id FROM mail_captures WHERE id = ?').get(id) as Row).message_id);
+      log('mailboxes', m.id, 'mail_captures_confirmed', { ids: done, kind });
       return { confirmed: done.length };
     });
+    kickFiling(m.id);
+    return out;
   }
 
   /**
@@ -725,7 +914,7 @@ export function createMail(ctx: MailCtx) {
     const u = requireConnecting();
     const m = ownMailbox(u, mailboxId);
     const { ids, neverSender } = validate(rejectCapturesInput, input);
-    return tx(() => {
+    const out = tx(() => {
       const at = now();
       const done: string[] = [];
       for (const id of ids) {
@@ -741,6 +930,8 @@ export function createMail(ctx: MailCtx) {
       log('mailboxes', m.id, 'mail_captures_rejected', { ids: done, neverSender: neverSender ?? null });
       return { rejected: done.length };
     });
+    kickFiling(m.id);
+    return out;
   }
   /** One held capture of this mailbox, or the reason it cannot be acted on. */
   const ownHeld = (mailboxId: string, captureId: string): Row => {
@@ -802,7 +993,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, releaseDue, checkNow,
   };
-  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick };
+  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail };
 }

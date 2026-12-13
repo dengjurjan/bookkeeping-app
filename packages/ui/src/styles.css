@@ -552,3 +552,4 @@ td.inline-ledger table { font-size: 13px; }
 .signincode a { color: var(--accent); }
 
 .codeRow { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; } .codeRow .usercode { margin: 0; }
+.typepick { display: grid; gap: 6px; margin: 0 0 12px; } .typepick .opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; } .typepick .opt.on { border-color: var(--accent); } .linkbtn { background: none; border: 0; padding: 0 0 0 8px; color: var(--accent); cursor: pointer; font: inherit; } .linkbtn:hover { text-decoration: underline; }

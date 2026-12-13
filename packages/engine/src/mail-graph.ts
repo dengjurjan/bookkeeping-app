@@ -1,4 +1,5 @@
-// Reading a mailbox through Microsoft Graph (PLAN.md 15.2, MI-13, MI-21). Read only: this file never sends, moves, changes or deletes anything.
+// Talking to a mailbox through Microsoft Graph (PLAN.md 15.2, MI-13, MI-17 to MI-22). Reading is the default. The only things written are the Books folders
+// under the Inbox (created if missing) and moving one email between folders; nothing is sent, deleted, marked read or flagged (MI-20).
 // It holds no tokens and no state. The engine passes in an access token for one call and keeps the sync cursor itself.
 // `fetch` is passed in so tests can stand in for Microsoft, and no test ever reaches the network.
 
@@ -35,10 +36,11 @@ export type DeltaPage = {
 
 /** What went wrong, with no address, subject or token in it. */
 export class GraphError extends Error {
-  kind: 'unauthorized' | 'gone' | 'reset' | 'throttled' | 'unreachable' | 'failed';
+  kind: 'unauthorized' | 'forbidden' | 'gone' | 'reset' | 'throttled' | 'unreachable' | 'failed';
   retryAfterSeconds: number | null;
   constructor(kind: GraphError['kind'], retryAfterSeconds: number | null = null) {
     super(kind === 'unauthorized' ? 'Microsoft refused the sign-in for this mailbox.'
+      : kind === 'forbidden' ? 'Microsoft did not allow that change.'
       : kind === 'gone' ? 'Microsoft no longer has that email.'
       : kind === 'reset' ? 'Microsoft asked for the mailbox to be read again from the start.'
       : kind === 'throttled' ? 'Microsoft asked Books to slow down.'
@@ -53,6 +55,12 @@ export type GraphClient = {
   /** One page of the Inbox's changes. `link` is the next or delta link Microsoft gave before; null starts from `since` (a day, YYYY-MM-DD). */
   inboxPage(accessToken: string, link: string | null, since: string): Promise<DeltaPage>;
   attachments(accessToken: string, messageId: string): Promise<GraphAttachment[]>;
+  /** The folders directly under the Inbox. Matched by name here, not by a query, because the docs do not promise a name filter. */
+  inboxFolders(accessToken: string): Promise<{ id: string; name: string }[]>;
+  /** Creates a folder under the Inbox. Needs full access. */
+  createInboxFolder(accessToken: string, name: string): Promise<{ id: string; name: string }>;
+  /** Moves one email to a folder (an id, or the well-known name "inbox"). Needs full access. Ids are immutable (see below), so the email keeps its id. */
+  moveMessage(accessToken: string, messageId: string, destinationId: string): Promise<void>;
   /** The raw bytes of a file attachment, or null when it is bigger than `maxBytes` (it is then not downloaded past that point). */
   attachmentBytes(accessToken: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer | null>;
 };
@@ -72,16 +80,23 @@ async function readCapped(res: Response, cap: number): Promise<Buffer | null> {
 export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphClient {
   const fetchFn = opts.fetch ?? fetch;
 
-  async function call(accessToken: string, url: string, headers: Record<string, string> = {}): Promise<Response> {
+  /** Every request asks for immutable ids, so an email keeps the same id when it is moved between folders and a move can never look like new mail. */
+  async function call(accessToken: string, url: string, o: { method?: 'GET' | 'POST'; body?: unknown; prefer?: string; accept?: string } = {}): Promise<Response> {
     if (!url.startsWith(GRAPH + '/')) throw new GraphError('failed');
+    const prefer = [o.prefer, 'IdType="ImmutableId"'].filter(Boolean).join(', ');
     let res: Response;
     try {
-      res = await fetchFn(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(REQUEST_MS), headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', ...headers } });
+      res = await fetchFn(url, {
+        method: o.method ?? 'GET', redirect: 'error', signal: AbortSignal.timeout(REQUEST_MS),
+        headers: { authorization: `Bearer ${accessToken}`, accept: o.accept ?? 'application/json', prefer, ...(o.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        ...(o.body !== undefined ? { body: JSON.stringify(o.body) } : {}),
+      });
     } catch { throw new GraphError('unreachable'); }
     if (res.ok) return res;
     try { await res.body?.cancel(); } catch { /* nothing to cancel */ }
     const retry = Number(res.headers.get('retry-after'));
     if (res.status === 401) throw new GraphError('unauthorized');
+    if (res.status === 403) throw new GraphError('forbidden');
     if (res.status === 404) throw new GraphError('gone');
     if (res.status === 410) throw new GraphError('reset');
     if (res.status === 429 || res.status === 503) throw new GraphError('throttled', Number.isFinite(retry) && retry > 0 ? Math.min(retry, 3600) : null);
@@ -132,6 +147,28 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
           kind: t === 'fileAttachment' ? 'file' : t === 'referenceAttachment' ? 'reference' : 'item' });
       }
       return out;
+    },
+
+    async inboxFolders(accessToken) {
+      const out: { id: string; name: string }[] = [];
+      let url: string | null = `${GRAPH}/v1.0/me/mailFolders/inbox/childFolders?$select=id,displayName&$top=100`;
+      for (let page = 0; url && page < 20; page++) {
+        const body = await json(await call(accessToken, url));
+        for (const f of Array.isArray(body.value) ? body.value as Record<string, unknown>[] : []) { const id = str(f?.id, 512); const name = str(f?.displayName, 255); if (id && name) out.push({ id, name }); }
+        url = link(body['@odata.nextLink']);
+      }
+      return out;
+    },
+
+    async createInboxFolder(accessToken, name) {
+      const body = await json(await call(accessToken, `${GRAPH}/v1.0/me/mailFolders/inbox/childFolders`, { method: 'POST', body: { displayName: name } }));
+      const id = str(body.id, 512); if (!id) throw new GraphError('failed');
+      return { id, name: str(body.displayName, 255) || name };
+    },
+
+    async moveMessage(accessToken, messageId, destinationId) {
+      const res = await call(accessToken, `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/move`, { method: 'POST', body: { destinationId } });
+      try { await res.body?.cancel(); } catch { /* the answer is not needed: the id does not change */ }
     },
 
     async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {

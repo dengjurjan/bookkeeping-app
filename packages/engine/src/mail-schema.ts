@@ -316,3 +316,47 @@ CREATE TRIGGER mailboxes_disconnect_drops_signin BEFORE UPDATE OF status ON mail
 WHEN NEW.status = 'disconnected' AND (NEW.signed_in_at IS NOT NULL OR NEW.signed_in_access IS NOT NULL)
 BEGIN SELECT RAISE(ABORT, 'disconnecting a mailbox ends its sign-in'); END;
 `;
+
+// Migration 25: filing mail in the mailbox (PLAN.md MI-17 to MI-22, MI-52 and the decisions of 2026-12-13).
+// A person picks a type (invoice, receipt, statement) when confirming a held item, or later for one released without a type (a trusted sender, the
+// 7-day release). Books never guesses a type. A type is set once, from "unknown", by someone who may look after the mailbox. A filing may only put
+// an email where its capture's own type or flag says it belongs.
+export const MAIL_FILING_MIGRATION = `
+ALTER TABLE mail_captures ADD COLUMN kind_set_by TEXT REFERENCES users(id);
+ALTER TABLE mail_captures ADD COLUMN kind_set_at TEXT CHECK(kind_set_at IS NULL OR kind_set_at GLOB ${ISO});
+
+CREATE TRIGGER mail_captures_kind_pair_insert BEFORE INSERT ON mail_captures
+WHEN (NEW.kind_set_by IS NULL) <> (NEW.kind_set_at IS NULL) OR (NEW.kind_set_by IS NOT NULL AND NEW.kind = 'unknown')
+BEGIN SELECT RAISE(ABORT, 'a type set by a person has the person, the time and a real type'); END;
+CREATE TRIGGER mail_captures_kind_pair_update BEFORE UPDATE OF kind, kind_set_by, kind_set_at ON mail_captures
+WHEN (NEW.kind_set_by IS NULL) <> (NEW.kind_set_at IS NULL) OR (NEW.kind_set_by IS NOT NULL AND NEW.kind = 'unknown')
+BEGIN SELECT RAISE(ABORT, 'a type set by a person has the person, the time and a real type'); END;
+
+-- Replaces the rule of migration 23 that froze "kind" with everything else once decided: the type may be set once, from unknown, and nothing else changes.
+DROP TRIGGER mail_captures_decided_is_final;
+CREATE TRIGGER mail_captures_decided_is_final BEFORE UPDATE ON mail_captures
+WHEN OLD.state IN ('released','rejected') AND (NEW.flag <> OLD.flag OR NEW.release_at <> OLD.release_at
+  OR NEW.released_at IS NOT OLD.released_at OR NEW.released_by IS NOT OLD.released_by OR NEW.reviewed_by IS NOT OLD.reviewed_by OR NEW.rejected_at IS NOT OLD.rejected_at)
+BEGIN SELECT RAISE(ABORT, 'a decided capture is not changed'); END;
+CREATE TRIGGER mail_captures_kind_set_once BEFORE UPDATE OF kind ON mail_captures
+WHEN NEW.kind <> OLD.kind AND NOT (
+  OLD.kind = 'unknown' AND NEW.kind <> 'unknown' AND OLD.state <> 'rejected'
+  AND NEW.kind_set_by IS NOT NULL AND NEW.kind_set_by IS NOT OLD.kind_set_by
+  AND EXISTS (SELECT 1 FROM users u JOIN mailboxes b ON b.id = ${mailboxOfMessage('NEW.message_id')}
+              WHERE u.id = NEW.kind_set_by AND u.active = 1 AND (u.role IN ('owner','bookkeeper') OR u.id = b.connector_id)))
+BEGIN SELECT RAISE(ABORT, 'the type of a captured item is set once, from unknown, by someone who looks after the mailbox'); END;
+CREATE TRIGGER mail_captures_rejected_keeps_kind BEFORE UPDATE OF kind ON mail_captures
+WHEN OLD.state = 'rejected' AND NEW.kind <> OLD.kind
+BEGIN SELECT RAISE(ABORT, 'a rejected capture is not changed'); END;
+
+-- An email goes to a type folder only for a released capture of that type, and to Needs attention only for a capture that has a flag.
+CREATE TRIGGER mail_filings_folder_matches_capture BEFORE INSERT ON mail_filings
+WHEN NOT (
+  (NEW.to_folder = 'Invoices' AND EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'invoice'))
+  OR (NEW.to_folder = 'Receipts' AND EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'receipt'))
+  OR (NEW.to_folder = 'Statements' AND EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state = 'released' AND kind = 'statement'))
+  OR (NEW.to_folder = 'Needs attention' AND EXISTS (SELECT 1 FROM mail_captures WHERE id = NEW.capture_id AND state IN ('held','released') AND flag <> 'none')))
+BEGIN SELECT RAISE(ABORT, 'an email is filed where its capture says it belongs: a type folder for a confirmed type, Needs attention for a flag'); END;
+-- A capture has at most one move waiting or failing at a time; the next is made only when that one is settled.
+CREATE UNIQUE INDEX idx_mail_filings_open ON mail_filings(capture_id) WHERE state IN ('pending','failed');
+`;
