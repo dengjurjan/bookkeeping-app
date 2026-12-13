@@ -157,9 +157,34 @@ export function MailScreen({ me, companyName, onChanged }: { me: PublicUser; com
 }
 
 // ---------------------------------------------------------------- Mailboxes
+/** What Microsoft or the company file last stopped a check on, in plain words (the engine keeps only a short code, never an address). */
+const CHECK_PROBLEM: Record<string, string> = {
+  encryption_needed: 'This company file is not encrypted, so no mail is captured. Switch on encryption on the Company screen.',
+  microsoft_unreachable: 'Microsoft could not be reached. Books tries again at the next check.',
+  microsoft_busy: 'Microsoft asked Books to slow down. It tries again shortly.',
+  microsoft_refused: 'Microsoft refused the last check. If this keeps happening, sign in again.',
+  microsoft_error: 'Microsoft gave an answer Books could not use. It tries again at the next check.',
+};
+type CheckResult = { status: 'done' | 'more' | 'busy' | 'waiting' | 'failed' | 'stopped'; why?: string; messages: number; captured: number; skipped: number };
+const checkedAt = (iso: string) => { const d = new Date(iso); return `${fd(iso.slice(0, 10))} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
+
 function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] | null; onChanged: () => void }) {
   const [dialog, setDialog] = useState<{ kind: 'connect' } | { kind: 'approve' | 'access' | 'handover' | 'signin'; box: Mailbox } | null>(null);
   const owner = me.role === 'owner';
+  const [checking, setChecking] = useState<string | null>(null);
+  const checkNow = async (m: Mailbox) => {
+    setChecking(m.id);
+    try {
+      const r = await api<CheckResult>('POST', `/api/mail/mailboxes/${m.id}/check`, {});
+      if (r.status === 'done') toast(r.captured > 0 ? `${r.captured} new ${r.captured === 1 ? 'item' : 'items'} captured and held for review.` : 'Checked. Nothing new.');
+      else if (r.status === 'more') toast(`${r.captured} new ${r.captured === 1 ? 'item' : 'items'} so far. The rest of the mailbox carries on at the next check.`);
+      else if (r.status === 'busy') toast('A check of this mailbox is already running.');
+      else if (r.status === 'waiting') toast('Microsoft asked Books to wait. It tries again shortly.', 'warn');
+      else if (r.status === 'failed') toast(CHECK_PROBLEM[r.why ?? ''] ?? 'The check did not finish.', 'warn');
+      else toast('This mailbox is not approved.', 'warn');
+      onChanged();
+    } catch (e) { toast(e instanceof ApiFailure ? e.message : 'Something went wrong.', 'warn'); } finally { setChecking(null); }
+  };
   const run = async (fn: () => Promise<unknown>, done: string) => { try { await fn(); toast(done); onChanged(); } catch (e) { toast(e instanceof ApiFailure ? e.message : 'Something went wrong.', 'warn'); } };
   const disconnect = async (m: Mailbox, word: 'Disconnect' | 'Decline') => {
     const text = word === 'Decline' ? `Decline ${m.address}? Nothing will be captured from it, and it is disconnected.` : `Disconnect ${m.address}? Capture stops. What was already captured stays, and held items go to the owner.`;
@@ -180,7 +205,7 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
             {m.status === 'waiting_approval' && m.needsSignIn && (m.mine || owner) && <IconBtn icon="refresh" label="Sign in with Microsoft" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}
             {m.status === 'waiting_approval' && owner && <><IconBtn icon="x" label="Decline" kind="danger" onClick={() => disconnect(m, 'Decline')} /><IconBtn icon="check" label={m.needsSignIn ? 'Waiting for the connector to sign in' : `Approve ${m.access === 'full' ? 'full access' : 'read only access'}`} kind="primary" disabled={m.needsSignIn} onClick={() => setDialog({ kind: 'approve', box: m })} /></>}
             {m.status === 'waiting_approval' && !owner && <IconBtn icon="x" label="Withdraw the request" kind="danger" onClick={() => disconnect(m, 'Decline')} />}
-            {m.status === 'approved' && <><IconBtn icon="lock" label="Change access" onClick={() => setDialog({ kind: 'access', box: m })} />{!owner && <IconBtn icon="handover" label="Hand over to the owner" onClick={() => setDialog({ kind: 'handover', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
+            {m.status === 'approved' && <>{(m.mine || owner) && <IconBtn icon="refresh" label={checking === m.id ? 'Checking…' : 'Check for new mail now'} disabled={checking !== null} onClick={() => checkNow(m)} />}<IconBtn icon="lock" label="Change access" onClick={() => setDialog({ kind: 'access', box: m })} />{!owner && <IconBtn icon="handover" label="Hand over to the owner" onClick={() => setDialog({ kind: 'handover', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
             {m.status === 'needs_reconnect' && <>{(m.mine || owner) && <IconBtn icon="refresh" label="Sign in again" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
           </div>
           <div className="muted small mailmeta">
@@ -188,12 +213,14 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
             {m.approvedAt && <span>Approved {fd(m.approvedAt.slice(0, 10))}</span>}
             {m.backfillFrom && <span>{m.status === 'approved' ? 'Taking' : 'Took'} mail from {fd(m.backfillFrom)}</span>}
             {m.status === 'waiting_approval' && <span>Asked {fd(m.createdAt.slice(0, 10))}</span>}
-            {m.lastCheckedAt && <span>Checked {fd(m.lastCheckedAt.slice(0, 10))}</span>}
+            {m.status === 'approved' && <span>{m.lastCheckedAt ? `Checked ${checkedAt(m.lastCheckedAt)}` : 'Not checked yet'}</span>}
           </div>
           {m.status === 'waiting_approval' && m.needsSignIn && <div className="banner warn small">{m.signedInAt ? 'The level of access changed, so Microsoft must be asked again.' : 'Microsoft has not confirmed this mailbox yet.'} {(m.mine || owner) ? 'Use the sign-in button, then the owner can approve it.' : 'The connector needs to sign in before you can approve it.'}</div>}
           {m.status === 'waiting_approval' && m.access === 'full' && <div className="banner warn small">Full access means Books may move mail into Invoices, Receipts and Statements folders in this mailbox. Every move can be undone. Approve only if you want that.</div>}
           {m.status === 'waiting_approval' && owner && m.access === 'read_only' && <div className="muted small">Read only: Books can read mail but never moves or changes anything.</div>}
           {m.status === 'needs_reconnect' && <div className="banner err small">The saved sign-in stopped working. Nothing new is captured until someone signs in again. What was already captured is untouched.</div>}
+          {m.status === 'approved' && m.lastError && CHECK_PROBLEM[m.lastError] && <div className="banner warn small" role="status">{CHECK_PROBLEM[m.lastError]}</div>}
+          {m.status === 'approved' && !m.lastCheckedAt && !m.lastError && <div className="muted small">The first check runs within 15 minutes. Use the refresh button to check now.</div>}
           {m.status === 'approved' && m.held > 0 && <div className="row"><Chip tone="info">{m.held} held for review</Chip><span className="muted small">Items wait 7 days for the connector, then go to bookkeepers automatically.</span></div>}
         </div>
       ))}

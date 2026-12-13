@@ -20,6 +20,7 @@ import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import type { SecretStore } from './secrets.ts';
 import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
+import { GraphError, type GraphClient, type GraphMessage } from './mail-graph.ts';
 import {
   changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailSenderRuleInput, rejectCapturesInput,
 } from '../../shared/src/schemas.ts';
@@ -54,6 +55,8 @@ export type CaptureItem = {
   kind: MailKind;
   /** The attachment. Left out for a flag that has nothing to store (a link, a body that is the document). */
   file?: { filename: string; declaredType?: string; data: Buffer };
+  /** A file that was left on the server, by name only: too big to take (flagged oversize), or a link to a file kept elsewhere (flagged link_only). */
+  notFetched?: { filename: string; declaredType?: string };
   flag?: MailFlag;
 };
 export type CaptureInput = {
@@ -73,6 +76,9 @@ export type CaptureResult =
   | { skipped: 'sender_never' | 'before_start' }
   | { messageId: string; captures: { id: string; state: 'held' | 'released' | 'rejected'; flag: MailFlag; documentId: string | null; isNew: boolean }[] };
 
+/** What one check of one mailbox did. 'more' means a big mailbox carries on at the next run; 'failed' carries a short reason (never an address or token). */
+export type CheckResult = { status: 'done' | 'more' | 'busy' | 'waiting' | 'failed' | 'stopped'; why?: string; messages: number; captured: number; skipped: number };
+
 export type MailCtx = {
   db: Db;
   tx: <T>(fn: () => T) => T;
@@ -84,6 +90,10 @@ export type MailCtx = {
   /** Where this computer keeps sign-in tokens, outside every company file (secrets.ts). Null when nothing can keep them safely. */
   secrets: SecretStore | null;
   microsoft: MicrosoftClient;
+  /** Reads a mailbox through Microsoft Graph. Never writes (mail-graph.ts). */
+  graph: GraphClient;
+  /** Whether this company file is encrypted. Mail is never captured into one that is not (MI-16). */
+  isEncrypted: () => boolean;
   now: () => string;
   today: () => string;
   /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
@@ -91,7 +101,7 @@ export type MailCtx = {
 };
 
 export function createMail(ctx: MailCtx) {
-  const { db, tx, validate, log, actor, now, secrets, microsoft } = ctx;
+  const { db, tx, validate, log, actor, now, secrets, microsoft, graph } = ctx;
   const iso = (ms: number) => new Date(ms).toISOString();
   const addDays = (at: string, days: number) => iso(new Date(at).getTime() + days * DAY_MS);
   const clockMs = () => Date.parse(now());
@@ -412,6 +422,7 @@ export function createMail(ctx: MailCtx) {
     const m = mailboxRow(input.mailboxId);
     if (!m) throw new ApiError(404, 'not_found', 'That mailbox is not known.');
     if (m.status !== 'approved') throw new ApiError(409, 'mailbox_not_approved', 'Nothing is captured from a mailbox the owner has not approved.');
+    if (!ctx.isEncrypted()) throw new ApiError(409, 'encryption_needed', 'This company file is not encrypted. Switch on encryption before mail is captured into it.');
     const sender = validate(mailAddress, input.senderAddress);
     const received = new Date(input.receivedAt);
     if (Number.isNaN(received.getTime())) throw new ApiError(422, 'validation_failed', 'The date the email arrived is not a date.');
@@ -452,6 +463,9 @@ export function createMail(ctx: MailCtx) {
             documentId = have?.id ?? randomUUID();
             if (!have) db.prepare('INSERT INTO mail_documents(id, filename, content_type, size, sha256, data, created_at) VALUES (?,?,?,?,?,?,?)').run(documentId, cleanFileName(f.filename), type, f.data.length, sum, f.data, at);
           }
+        } else if (item.notFetched) {
+          fileName = cleanFileName(item.notFetched.filename); fileType = cleanText(item.notFetched.declaredType ?? '').slice(0, 100) || null;
+          if (flag === 'none') flag = 'oversize';
         } else if (flag === 'body_document' && !body) {
           throw new ApiError(422, 'validation_failed', 'A body document needs the text of the email.');
         }
@@ -478,6 +492,110 @@ export function createMail(ctx: MailCtx) {
       log('mailboxes', m.id, 'mail_captured', { messageId: message.id, captures: out.captures.filter((c) => c.isNew).length }, 'system');
       return out;
     });
+  }
+
+  // ---------------------------------------------------------------- the monitor (MI-13, MI-21, MI-40)
+  /** The most pages of changes one run reads. A bigger mailbox carries on at the next run, from where this one stopped. */
+  const MAX_PAGES_PER_RUN = 100;
+  const running = new Set<string>();
+  /** Microsoft asked us to wait: the mailbox is left alone until this time (the service clock, in ms). */
+  const holdOff = new Map<string, number>();
+  const noteError = (id: string, why: string | null) => { db.prepare("UPDATE mailboxes SET last_error = ? WHERE id = ? AND status = 'approved'").run(why, id); };
+
+
+  /**
+   * One message: what it brought is handed to recordCapture. Only real attachments count (a picture inside the text, such as a logo, is not one),
+   * a file over the size limit is left on the server and flagged, a link to a file kept elsewhere is flagged and never opened (MI-10), and an attached
+   * email is not taken. Returns how many captures were new.
+   */
+  async function captureOne(m: Row, msg: GraphMessage, token: string): Promise<{ captured: number } | { skipped: true }> {
+    if (msg.isDraft || !msg.hasAttachments) return { skipped: true };
+    const atts = await graph.attachments(token, msg.id);
+    const items: CaptureItem[] = [];
+    for (const a of atts) {
+      if (a.isInline || a.kind === 'item') continue;
+      if (a.kind === 'reference') { items.push({ kind: 'unknown', flag: 'link_only', notFetched: { filename: a.name } }); continue; }
+      if (a.size > MAX_FILE_BYTES) { items.push({ kind: 'unknown', flag: 'oversize', notFetched: { filename: a.name, declaredType: a.contentType } }); continue; }
+      const data = await graph.attachmentBytes(token, msg.id, a.id, MAX_FILE_BYTES);
+      if (!data) items.push({ kind: 'unknown', flag: 'oversize', notFetched: { filename: a.name, declaredType: a.contentType } });
+      else items.push({ kind: 'unknown', file: { filename: a.name, declaredType: a.contentType, data } });
+    }
+    if (items.length === 0) return { skipped: true };
+    try {
+      const r = recordCapture({ mailboxId: m.id, providerMessageId: msg.id, senderAddress: msg.senderAddress, senderName: msg.senderName, receivedAt: msg.receivedAt, subject: msg.subject,
+        originalFolderId: msg.parentFolderId || 'inbox', originalFolderName: 'Inbox', items });
+      return 'captures' in r ? { captured: r.captures.filter((c) => c.isNew).length } : { skipped: true };
+    } catch (e) {
+      // An email whose sender or date cannot be stored cannot be recorded. It is counted as skipped, never silently: the connector sees the count.
+      if (e instanceof ApiError && e.status === 422) return { skipped: true };
+      throw e;
+    }
+  }
+
+  /**
+   * Reads the Inbox's changes since last time and captures what they brought. The cursor moves only after a whole page is recorded, so a stop at
+   * any moment (the program quits, Microsoft is unreachable) loses nothing and a replay changes nothing (C1, MI-13).
+   */
+  async function syncMailbox(mailboxId: string): Promise<CheckResult> {
+    const out: CheckResult = { status: 'done', messages: 0, captured: 0, skipped: 0 };
+    const first = mailboxRow(mailboxId);
+    if (!first || first.status !== 'approved') return { ...out, status: 'stopped', why: 'not_approved' };
+    if (!ctx.isEncrypted()) { noteError(mailboxId, 'encryption_needed'); return { ...out, status: 'failed', why: 'encryption_needed' }; }
+    if (running.has(mailboxId)) return { ...out, status: 'busy' };
+    if ((holdOff.get(mailboxId) ?? 0) > clockMs()) return { ...out, status: 'waiting', why: 'microsoft_busy' };
+    running.add(mailboxId);
+    try {
+      let restarted = false;
+      for (let page = 0; page < MAX_PAGES_PER_RUN; page++) {
+        const token = await accessToken(mailboxId);
+        const m = mailboxRow(mailboxId);
+        if (!m || m.status === 'disconnected' || m.status === 'waiting_approval') return { ...out, status: 'stopped', why: 'not_approved' };
+        if (!token) return { ...out, status: 'failed', why: m.last_error ?? 'no_sign_in' };
+        if (m.status !== 'approved') return { ...out, status: 'stopped', why: 'not_approved' };
+        let p;
+        try {
+          p = await graph.inboxPage(token, m.delta_token, m.backfill_from);
+          for (const msg of p.messages) {
+            out.messages++;
+            try { const r = await captureOne(m, msg, token); if ('captured' in r) out.captured += r.captured; else out.skipped++; }
+            catch (e) { if (e instanceof GraphError && e.kind === 'gone') out.skipped++; else throw e; }
+          }
+        } catch (e) {
+          if (!(e instanceof GraphError)) throw e;
+          if (e.kind === 'reset' && !restarted) { restarted = true; db.prepare("UPDATE mailboxes SET delta_token = NULL WHERE id = ? AND status = 'approved'").run(mailboxId); continue; }
+          if (e.kind === 'throttled') holdOff.set(mailboxId, clockMs() + (e.retryAfterSeconds ?? 300) * 1000);
+          const why = e.kind === 'throttled' ? 'microsoft_busy' : e.kind === 'unreachable' ? 'microsoft_unreachable' : e.kind === 'unauthorized' ? 'microsoft_refused' : 'microsoft_error';
+          noteError(mailboxId, why);
+          return { ...out, status: 'failed', why };
+        }
+        const done = p.delta !== null;
+        tx(() => {
+          db.prepare("UPDATE mailboxes SET delta_token = ?, last_error = NULL, last_checked_at = COALESCE(?, last_checked_at) WHERE id = ? AND status = 'approved'")
+            .run(p.delta ?? p.next, done ? now() : null, mailboxId);
+        });
+        if (done) return out;
+      }
+      return { ...out, status: 'more' };
+    } finally { running.delete(mailboxId); }
+  }
+
+  /** The connector or the owner asks for a check now, instead of waiting for the next one. */
+  async function checkNow(mailboxId: string): Promise<CheckResult> {
+    const u = me();
+    const m = ownMailbox(u, mailboxId);
+    if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'Only an approved mailbox is checked.');
+    if (!ctx.isEncrypted()) throw new ApiError(409, 'encryption_needed', 'This company file is not encrypted. Switch on encryption before mail is captured into it.');
+    log('mailboxes', m.id, 'mail_check_requested', { mailbox: m.address });
+    return syncMailbox(m.id);
+  }
+
+  /** What runs every 15 minutes (MI-13): release what has waited its 7 days, then check every approved mailbox, one after the other. */
+  async function tick(): Promise<{ released: number; checked: number }> {
+    const { released } = releaseDue();
+    const ids = (db.prepare("SELECT id FROM mailboxes WHERE status = 'approved' ORDER BY created_at, id").all() as Row[]).map((r) => r.id as string);
+    let checked = 0;
+    for (const id of ids) { const r = await syncMailbox(id); if (r.status === 'done' || r.status === 'more') checked++; }
+    return { released, checked };
   }
 
   // ---------------------------------------------------------------- reading captures
@@ -684,7 +802,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, releaseDue,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, releaseDue, checkNow,
   };
-  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken };
+  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick };
 }

@@ -1,0 +1,142 @@
+// Reading a mailbox through Microsoft Graph (PLAN.md 15.2, MI-13, MI-21). Read only: this file never sends, moves, changes or deletes anything.
+// It holds no tokens and no state. The engine passes in an access token for one call and keeps the sync cursor itself.
+// `fetch` is passed in so tests can stand in for Microsoft, and no test ever reaches the network.
+
+/** Graph is the only host an access token is ever sent to. A link that points anywhere else is refused, so a hostile reply cannot steer a token away. */
+const GRAPH = 'https://graph.microsoft.com';
+const REQUEST_MS = 30_000;
+const MAX_JSON = 8 * 1024 * 1024;
+/** Microsoft's own page size for a round of changes; a small page keeps one slow answer from holding a whole round. */
+const PAGE_SIZE = 50;
+
+export type GraphMessage = {
+  id: string;
+  subject: string;
+  senderAddress: string;
+  senderName: string;
+  receivedAt: string;
+  hasAttachments: boolean;
+  isDraft: boolean;
+  parentFolderId: string;
+  /** The body exactly as Microsoft gave it (HTML or text). Only used when the body is itself the document. */
+  bodyType: 'html' | 'text';
+  body: string;
+};
+export type GraphAttachment = { id: string; name: string; contentType: string; size: number; isInline: boolean; kind: 'file' | 'item' | 'reference' };
+export type DeltaPage = {
+  messages: GraphMessage[];
+  /** Messages Microsoft says left the Inbox (moved or deleted). Nothing is ever deleted here because of it (MI-40); only counted. */
+  removed: number;
+  /** More changes remain in this round. */
+  next: string | null;
+  /** The round is complete: keep this and ask from it next time. */
+  delta: string | null;
+};
+
+/** What went wrong, with no address, subject or token in it. */
+export class GraphError extends Error {
+  kind: 'unauthorized' | 'gone' | 'reset' | 'throttled' | 'unreachable' | 'failed';
+  retryAfterSeconds: number | null;
+  constructor(kind: GraphError['kind'], retryAfterSeconds: number | null = null) {
+    super(kind === 'unauthorized' ? 'Microsoft refused the sign-in for this mailbox.'
+      : kind === 'gone' ? 'Microsoft no longer has that email.'
+      : kind === 'reset' ? 'Microsoft asked for the mailbox to be read again from the start.'
+      : kind === 'throttled' ? 'Microsoft asked Books to slow down.'
+      : kind === 'unreachable' ? 'Microsoft could not be reached. Check the internet connection.'
+      : 'Microsoft gave an answer this program could not use.');
+    this.kind = kind;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+export type GraphClient = {
+  /** One page of the Inbox's changes. `link` is the next or delta link Microsoft gave before; null starts from `since` (a day, YYYY-MM-DD). */
+  inboxPage(accessToken: string, link: string | null, since: string): Promise<DeltaPage>;
+  attachments(accessToken: string, messageId: string): Promise<GraphAttachment[]>;
+  /** The raw bytes of a file attachment, or null when it is bigger than `maxBytes` (it is then not downloaded past that point). */
+  attachmentBytes(accessToken: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer | null>;
+};
+
+const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+
+async function readCapped(res: Response, cap: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += c.length;
+    if (size > cap) { try { await res.body?.cancel(); } catch { /* already closed */ } return null; }
+    chunks.push(Buffer.from(c));
+  }
+  return Buffer.concat(chunks);
+}
+
+export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphClient {
+  const fetchFn = opts.fetch ?? fetch;
+
+  async function call(accessToken: string, url: string, headers: Record<string, string> = {}): Promise<Response> {
+    if (!url.startsWith(GRAPH + '/')) throw new GraphError('failed');
+    let res: Response;
+    try {
+      res = await fetchFn(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(REQUEST_MS), headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', ...headers } });
+    } catch { throw new GraphError('unreachable'); }
+    if (res.ok) return res;
+    try { await res.body?.cancel(); } catch { /* nothing to cancel */ }
+    const retry = Number(res.headers.get('retry-after'));
+    if (res.status === 401) throw new GraphError('unauthorized');
+    if (res.status === 404) throw new GraphError('gone');
+    if (res.status === 410) throw new GraphError('reset');
+    if (res.status === 429 || res.status === 503) throw new GraphError('throttled', Number.isFinite(retry) && retry > 0 ? Math.min(retry, 3600) : null);
+    if (res.status >= 500) throw new GraphError('unreachable');
+    throw new GraphError('failed');
+  }
+  async function json(res: Response): Promise<Record<string, unknown>> {
+    const buf = await readCapped(res, MAX_JSON);
+    if (!buf) throw new GraphError('failed');
+    try { const v = JSON.parse(buf.toString('utf8')); if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>; } catch { /* below */ }
+    throw new GraphError('failed');
+  }
+  const link = (v: unknown): string | null => (typeof v === 'string' && v.startsWith(GRAPH + '/') && v.length <= 8192 ? v : null);
+
+  return {
+    async inboxPage(accessToken, from, since) {
+      const select = 'id,subject,from,receivedDateTime,hasAttachments,isDraft,parentFolderId,body';
+      const url = from ?? `${GRAPH}/v1.0/me/mailFolders/inbox/messages/delta?$select=${select}&$filter=${encodeURIComponent(`receivedDateTime ge ${since}T00:00:00Z`)}`;
+      const body = await json(await call(accessToken, url, { prefer: `odata.maxpagesize=${PAGE_SIZE}` }));
+      const value = Array.isArray(body.value) ? body.value as Record<string, unknown>[] : [];
+      const messages: GraphMessage[] = []; let removed = 0;
+      for (const m of value) {
+        if (!m || typeof m !== 'object') continue;
+        if (m['@removed']) { removed++; continue; }
+        const id = str(m.id, 512); if (!id) continue;
+        const f = (m.from as { emailAddress?: { address?: unknown; name?: unknown } } | undefined)?.emailAddress;
+        const b = m.body as { contentType?: unknown; content?: unknown } | undefined;
+        messages.push({
+          id, subject: str(m.subject, 300), senderAddress: str(f?.address, 254).toLowerCase(), senderName: str(f?.name, 200),
+          receivedAt: str(m.receivedDateTime, 40), hasAttachments: m.hasAttachments === true, isDraft: m.isDraft === true, parentFolderId: str(m.parentFolderId, 512),
+          bodyType: String(b?.contentType ?? '').toLowerCase() === 'text' ? 'text' : 'html', body: str(b?.content, 200_000),
+        });
+      }
+      const next = link(body['@odata.nextLink']); const delta = link(body['@odata.deltaLink']);
+      if (!next && !delta) throw new GraphError('failed');
+      return { messages, removed, next, delta };
+    },
+
+    async attachments(accessToken, messageId) {
+      const url = `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`;
+      const body = await json(await call(accessToken, url));
+      const value = Array.isArray(body.value) ? body.value as Record<string, unknown>[] : [];
+      const out: GraphAttachment[] = [];
+      for (const a of value) {
+        const id = str(a?.id, 512); if (!id) continue;
+        const t = str(a['@odata.type'], 100).replace(/^#?microsoft\.graph\./, '');
+        out.push({ id, name: str(a.name, 255) || 'file', contentType: str(a.contentType, 100), size: typeof a.size === 'number' && a.size >= 0 ? a.size : 0, isInline: a.isInline === true,
+          kind: t === 'fileAttachment' ? 'file' : t === 'referenceAttachment' ? 'reference' : 'item' });
+      }
+      return out;
+    },
+
+    async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {
+      const url = `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/$value`;
+      return readCapped(await call(accessToken, url, { accept: '*/*' }), maxBytes);
+    },
+  };
+}

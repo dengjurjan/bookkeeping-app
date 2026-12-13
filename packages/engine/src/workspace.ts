@@ -155,7 +155,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, lock: HeldLock, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, ...(init as object) });
+    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, isEncrypted: () => !!cur && cur.service === service && !!cur.key, ...(init as object) });
     if (hub) service.prepareForHub();
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     const previous = cur;

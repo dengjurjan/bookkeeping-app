@@ -40,6 +40,8 @@ export const BIG_BODY = 15_000_000;
 export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
 const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof|device.?code|user.?code/i;
 /** Answers that are secret as a whole, whatever their fields are called: the join code. */
+/** How often the mail monitor looks (MI-13). */
+const MAIL_CHECK_MS = 15 * 60 * 1000;
 const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
 
 type LogEntry = {
@@ -473,6 +475,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/signins/${ID}/check`))) return service.checkSignIn(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/approve`))) return service.approveMailbox(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/access`))) return service.changeMailboxAccess(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/check`))) return service.checkNow(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/disconnect`))) return service.disconnectMailbox(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/hand-over`))) return service.handOverMailbox(m[1]);
     if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/senders`))) return service.listSenders(m[1]);
@@ -882,6 +885,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub, hubControl }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
+  // The mail monitor (MI-13): every 15 minutes, on the company that is open. One run at a time; a run that is still going when the next is due is simply not repeated.
+  let mailBusy = false;
+  const mailTimer = setInterval(() => {
+    const open = workspace.service; if (!open || mailBusy) return;
+    mailBusy = true;
+    open.mailTick().catch((e: unknown) => console.error(`The mail check failed: ${e instanceof Error ? e.message : 'unknown error'}`)).finally(() => { mailBusy = false; });
+  }, MAIL_CHECK_MS);
+  mailTimer.unref();
   // The second listener: off unless the owner turned it on (<company folder>/private/hub.json remembers it; see network.ts).
   hubControl.startFromFile()
     .then(() => { if (hubControl.running()) console.log('Network listener is on'); })

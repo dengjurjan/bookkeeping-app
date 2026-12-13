@@ -22,7 +22,7 @@ function world() {
   let clockNow = () => 0;
   const ms = fakeMicrosoft(() => clockNow());
   const secrets = memorySecrets();
-  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10), secrets, microsoft: ms.client });
+  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10), secrets, microsoft: ms.client, isEncrypted: () => true });
   secureOwner(svc);
   const OWNER = 'user-owner';
   const mk = (username: string, role: 'owner' | 'bookkeeper' | 'viewer', connector = false) => svc.createUser({ username, role, password: PW, connector }).id;

@@ -16,7 +16,7 @@ function world(opts: { vault?: boolean } = {}) {
   const db = openDb(':memory:');
   const ms = fakeMicrosoft(() => now);
   const secrets = memorySecrets();
-  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10), secrets: opts.vault === false ? undefined : secrets, microsoft: ms.client });
+  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10), secrets: opts.vault === false ? undefined : secrets, microsoft: ms.client, isEncrypted: () => true });
   secureOwner(svc);
   const mk = (username: string, role: 'owner' | 'bookkeeper' | 'viewer', connector = false) => svc.createUser({ username, role, password: PW, connector }).id;
   const ann = mk('annie', 'bookkeeper', true);

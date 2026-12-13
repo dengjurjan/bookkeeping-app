@@ -45,3 +45,79 @@ export function fakeMicrosoft(clock: () => number = Date.now) {
   };
   return f;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// A stand-in for Microsoft Graph: one Inbox whose changes are numbered, handed out a page at a time exactly the way the real service does
+// (a next link while more changes remain, a delta link when the round is complete). No test reaches the network.
+import { GraphError, type GraphClient, type GraphAttachment, type DeltaPage } from '../src/mail-graph.ts';
+
+export type FakeAttachment = GraphAttachment & { data?: Buffer };
+export type FakeMessage = {
+  id: string; subject: string; from: string; name: string; receivedAt: string; hasAttachments: boolean; isDraft: boolean; parentFolderId: string;
+  attachments: FakeAttachment[];
+};
+const BASE = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta';
+
+export function fakeGraph() {
+  let rev = 0;
+  const revs = new Map<string, number>();
+  const f = {
+    messages: [] as FakeMessage[],
+    pageSize: 2,
+    /** The Inbox leaves out nothing for the day asked; set to true to prove the program's own guard also holds. */
+    ignoreSince: false,
+    /** Every call, in order, with the token it was made with. */
+    calls: [] as { what: 'page' | 'attachments' | 'bytes'; token: string; link?: string | null; since?: string; messageId?: string }[],
+    /** Fails the next N page calls (or all, when -1) with this error. */
+    failPages: null as { error: GraphError; times: number } | null,
+    failAttachmentsFor: new Map<string, GraphError>(),
+    /** Every link Microsoft gave before has expired. */
+    expired: false,
+    downloaded: [] as string[],
+    add(m: Partial<FakeMessage> & { id: string }): FakeMessage {
+      const msg: FakeMessage = { subject: 'Your invoice', from: 'billing@vendor.com', name: 'Vendor Billing', receivedAt: '2026-06-20T10:00:00Z', hasAttachments: true, isDraft: false, parentFolderId: 'inbox-id', attachments: [], ...m };
+      f.messages.push(msg); revs.set(msg.id, ++rev);
+      return msg;
+    },
+    attachment(name: string, data: Buffer, o: Partial<FakeAttachment> = {}): FakeAttachment {
+      return { id: `att-${name}`, name, contentType: 'application/octet-stream', size: data.length, isInline: false, kind: 'file', data, ...o };
+    },
+    client: null as unknown as GraphClient,
+  };
+  const token = (b: number, i: number) => `${BASE}?$skiptoken=${b}:${i}`;
+  f.client = {
+    async inboxPage(accessToken, link, since): Promise<DeltaPage> {
+      f.calls.push({ what: 'page', token: accessToken, link, since });
+      if (f.failPages && f.failPages.times !== 0) { if (f.failPages.times > 0) f.failPages.times--; throw f.failPages.error; }
+      if (link && f.expired) throw new GraphError('reset');
+      let base = 0; let from = 0;
+      if (link) {
+        const sk = /\$skiptoken=(\d+):(\d+)/.exec(link); const dt = /\$deltatoken=(\d+)/.exec(link);
+        if (sk) { base = Number(sk[1]); from = Number(sk[2]); } else if (dt) { base = Number(dt[1]); } else throw new GraphError('failed');
+      }
+      const list = f.messages.filter((m) => (revs.get(m.id) ?? 0) > base && (link || f.ignoreSince || m.receivedAt.slice(0, 10) >= since)).sort((a, b) => (revs.get(a.id) ?? 0) - (revs.get(b.id) ?? 0));
+      const slice = list.slice(from, from + f.pageSize);
+      const more = from + f.pageSize < list.length;
+      return {
+        messages: slice.map((m) => ({ id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isDraft: m.isDraft, parentFolderId: m.parentFolderId, bodyType: 'text' as const, body: '' })),
+        removed: 0,
+        next: more ? token(base, from + f.pageSize) : null,
+        delta: more ? null : `${BASE}?$deltatoken=${rev}`,
+      };
+    },
+    async attachments(accessToken, messageId) {
+      f.calls.push({ what: 'attachments', token: accessToken, messageId });
+      const e = f.failAttachmentsFor.get(messageId); if (e) throw e;
+      const m = f.messages.find((x) => x.id === messageId); if (!m) throw new GraphError('gone');
+      return m.attachments.map(({ data: _d, ...a }) => a);
+    },
+    async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {
+      f.calls.push({ what: 'bytes', token: accessToken, messageId });
+      const a = f.messages.find((x) => x.id === messageId)?.attachments.find((x) => x.id === attachmentId);
+      if (!a?.data) throw new GraphError('gone');
+      f.downloaded.push(a.name);
+      return a.data.length > maxBytes ? null : a.data;
+    },
+  };
+  return f;
+}
