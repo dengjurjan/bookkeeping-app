@@ -471,6 +471,155 @@ M0 was started as a walking skeleton that already included the UI. A first deliv
 
 "Live editing" is interpreted as: in development, UI changes show instantly (hot reload), and in the running app, users can edit drafts and master data (customers, vendors, accounts, settings) live, while posted entries stay immutable and are corrected only by reversal. If you meant something else, tell me and I will adjust.
 
+## 15. Mail intake and the Postmark merge (planned, nothing built)
+
+Status: planning only, agreed in a design conversation on 2026-12-13. No code exists for this section. It extends M10 (document intake) with a mail client that finds financial email and feeds the books. Decisions here are labelled MI-n so they do not collide with the numbers in section 2.
+
+### 15.1 Shape
+
+- **Books is the base.** The mail client is a module inside it. The Postmark app (a separate Tauri app, at `PostmarkCross`) is ported in as a shared package and is **kept as a standalone lightweight mail client** for people who do not need the ledger. Linking standalone Postmark to a hub is deferred.
+- **Monorepo.** One repository holds Books and Postmark, plus a **shared TypeScript mail package** (Graph client, classification, cleanup engine, review logic). Each app supplies thin adapters: sign-in, token storage, AI, file storage. This keeps the two apps from drifting apart.
+- **The hub is an always-on Mac.** It runs the engine, holds every mail token, watches the mailboxes and runs the AI extraction. Windows is a client over the existing hub-and-spoke mode and never holds a mail token.
+- **Microsoft only at launch** (Outlook.com and Microsoft 365), built behind a provider interface so Gmail or IMAP can be added later.
+- **Several mailboxes, several company files.** A business mailbox feeds the business file, a personal mailbox feeds a personal file. One mailbox feeds one file at launch.
+
+### 15.2 Decisions
+
+**Mailboxes and access**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-1 | Connecting | Microsoft device-code sign-in: the person signs in on microsoft.com in their own browser and the hub receives the token directly. A token never touches a client. |
+| MI-2 | Access level | Chosen per mailbox when it is connected: "read only" (ingest only) or "full" (also organize, file and clean up). Only that permission is requested from Microsoft. Enforced by the engine and the database, not only by the screen. |
+| MI-3 | Who sees mail | The owner sees every connected mailbox. A person with the connector role sees only the mailboxes they connected. The connect screen says the owner can see it. Every owner read of another person's mailbox is recorded in the audit trail. |
+| MI-4 | Feeding a file | A connector requests a feed from a mailbox to a company file and the owner approves it. Nothing is captured before approval. Changing the file or the access level needs a new approval. |
+| MI-5 | Disconnecting | Tokens are deleted and capture stops. Captured documents and posted entries stay (they are accounting records). Held items go to the owner. |
+| MI-6 | Hub loss | Tokens are in the Mac's keychain, never in a company file or backup, so a stolen backup cannot hold mail access. After a restore everyone reconnects. Mappings and approvals travel with the company file. |
+| MI-7 | Mailbox rights vs Books roles | Mailbox access is its own layer, separate from the Books roles. A bookkeeper can see captured documents without seeing any mail. |
+
+**Capture**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-8 | Document types | Invoices, receipts, and bank or card statements. |
+| MI-9 | Attachments | PDF, images (JPG, PNG, HEIC) and CSV only. Anything else (Word, Excel, ZIP and so on) is captured as a flagged item for a person to handle. |
+| MI-10 | Link-only invoices | Captured as a flagged item ("invoice is online, download and drop it in"). Links in email are never opened. |
+| MI-11 | Foreign currency | Captured and flagged for manual handling, because a company file has one currency (decision 10). |
+| MI-12 | First connection | Backfill from the start of the current fiscal year of the company file the mailbox feeds (MI-35). |
+| MI-13 | Monitoring | Every 15 minutes, using Microsoft's delta sync, so a restart or outage loses nothing. |
+| MI-14 | Duplicates | Exact duplicates (same file) are linked automatically and recorded as one document. Likely duplicates (same vendor, invoice number and amount, different file) go to a person. |
+| MI-15 | What is kept | The document, always, with a reference to the message (sender, date, subject, message id). The email body only when the body is itself the document, such as an emailed receipt. |
+| MI-16 | Encryption | A company file cannot receive mail captures unless encryption (decision on password encryption) is switched on. |
+
+**Filing the email in the mailbox**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-17 | Who can file | Only "full" mailboxes. A "read only" mailbox is never changed: capture works, the email stays where it is. |
+| MI-18 | Folders | Under the Inbox: `Invoices`, `Receipts`, `Statements` and `Needs attention` (link-only, foreign currency, unsupported attachment, possible duplicate). Books creates them if missing. |
+| MI-19 | When | At capture. If the connector marks it "not financial", Books moves it back to where it came from, so the original folder is stored for every move. |
+| MI-20 | Marking | Move only. Read or unread state, flags and categories are left untouched. |
+| MI-21 | Backfill | Only mail still in the Inbox is moved. Mail already filed elsewhere is captured and left in place. |
+| MI-22 | Resolving a flag | When a person resolves a `Needs attention` item, the email moves to its proper type folder. |
+
+**Privacy, trust and review**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-23 | Hold step | A new capture is visible only to the connector (and the owner) until the connector confirms it is a financial document. After **7 days** without review it releases automatically to the company file's bookkeepers. |
+| MI-24 | Trusted senders | Per mailbox, set by its connector. A trusted sender skips the hold. A sender can be marked "never capture". |
+| MI-25 | Visibility after release | Captured documents and the entries made from them are visible by Books role on the company file, whichever mailbox they came from. The mail itself stays with the connector and the owner. |
+| MI-26 | Confirming entries | Bookkeepers and the owner confirm an entry made from a document. Connectors confirm only that a document is financial. |
+| MI-27 | Auto-posting | Never. A person always confirms. Drafts are never posted automatically. |
+| MI-28 | AI | On the Mac first (Apple's on-device model plus the deterministic readers, as in M10). Outside AI (ChatGPT through Codex, or the person's own key) is a fallback only: the owner turns the feature on, and the connector approves it per sender or per document for their own mailbox. Consent is recorded. |
+| MI-29 | Fraud checks | A bill from a **new** vendor, a **changed** bank detail, or a sender whose domain does not match the vendor's earlier mail needs an explicit bookkeeper confirmation. |
+| MI-30 | Email is hostile | Model output is data, parsed against a fixed schema, with no tools. Every figure must appear verbatim in the extracted text (Rule 1 of M10). Links are never followed (MI-10). |
+| MI-31 | Notifications | In-app badges and counts only. Nothing is sent outside Books. |
+| MI-32 | Tax time | A combined tax-year report across the business and personal files, with drill-down to source documents (a later phase). |
+
+**Second pass (open questions settled 2026-12-13)**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-33 | Connector | "Connector" is a right that can be added to any existing Books role, not a role of its own. The mail layer stays independent of the accounting roles. |
+| MI-34 | Read and organize | One right. On a "full" mailbox, reading and organizing (moving mail, creating the Books folders, undoing a move) go together. |
+| MI-35 | Tax year | The fiscal year set in the company file the mailbox feeds. |
+| MI-36 | Reviewing held items | The held queue groups items by sender, so a connector can confirm or "never capture" a sender in one action, and can still open any item on its own. This is how a large backfill is reviewed. The hold applies to the backfill too. |
+| MI-37 | A connector who leaves | Their held items go to the owner at once, the owner reviews them as the connector would, and the 7-day timer restarts from the hand-over. |
+| MI-38 | Owner as connector | The hold applies to every mailbox, including one the owner connected. One rule, easier to test. |
+| MI-39 | Personal file | Same engine, with a personal starter chart of accounts (groceries, utilities, medical and so on) and the same Books roles. Only the people added to that file see its captured documents. |
+| MI-40 | Size and retention | Attachments over 10 MB (the existing PDF limit) are captured as flagged items. Nothing is ever deleted, because posted entries need their source documents. |
+| MI-41 | Account types | Both personal Microsoft accounts (Outlook.com, Hotmail) and work or school accounts. The Microsoft app registration must therefore be multi-tenant and allow personal accounts, with public client flows on for device-code sign-in. |
+| MI-42 | Remote clients | Windows clients may connect from outside the local network, through the owner's own site-to-site VPN. The hub is never exposed to the internet, and the client-to-hub encryption and certificate pinning stay on inside the tunnel. |
+| MI-43 | Testing extraction | The owner supplies a real document set (see 15.7), kept on the Mac outside the repository. Anything saved into the repository is scrubbed of names and account numbers first. |
+| MI-44 | Who builds it | Claude writes the code. This changes nothing in the product: the outside-AI fallback in MI-28 is unchanged (ChatGPT through the Codex sign-in already in Postmark, or the person's own key). |
+
+**Third pass (settled with the owner 2026-12-13, see `docs/MAIL-INTAKE-PHASE-1.md` section 8)**
+
+| # | Topic | Decision |
+|---|-------|----------|
+| MI-45 | Several companies | The hub keeps several companies open at once so every company with an approved mailbox captures all the time. One is active (what the window and clients see); the others are watching. A prerequisite step before capture (Phase 1.5). |
+| MI-46 | Reopening encrypted companies | File passwords for companies with an approved mailbox are kept in the hub Mac's keychain so the hub reopens them unattended. This protects the file from a stolen copy, not from someone already signed in to the hub; the screen says so. |
+| MI-47 | Where a mailbox lives | In the company file it was connected from, so approval, holds and captures travel with the file and its backups. Tokens and file passwords stay in the keychain. |
+| MI-48 | Viewers | Released captures are visible to bookkeepers and the owner, not viewers. |
+| MI-49 | The message reference | A bookkeeper sees the sender, date and subject of the message a document came from; never the body unless the body is the document. |
+| MI-50 | A connector who leaves | The owner becomes the connector at once and capture continues; held items go to the owner and the 7-day timer restarts (MI-37). This replaces the pause in the first reading of MI-37. |
+
+### 15.3 Draft mail rights (settled in `docs/MAIL-INTAKE-PHASE-1.md` section 4)
+
+| Right | Who |
+|-------|-----|
+| Connect a mailbox and request a feed | Anyone given the connector right (MI-33) |
+| Read, organize and file mail (one right; organizing only on full mailboxes) | Its connector, and the owner |
+| Approve or change a feed, disconnect any mailbox | Owner |
+| Review held captures | The connector, and the owner |
+| See captured documents | Anyone with a Books role on that file |
+| Confirm an entry made from a document | Bookkeeper, owner |
+| Enable outside AI | Owner |
+| Approve a document or sender for outside AI | The connector |
+
+### 15.4 Phases
+
+1. **Contract and groundwork.** Records for mailbox, access list, feed approval, capture, hold and sender trust, with the failure scenarios written first (section 12: every rule in the database, the engine, the screen mirror, the health check and tests). Restructure into a monorepo and create the shared mail package. Settle the rights in 15.3.
+2. **First milestone: capture and filing.** Device-code sign-in, token vault, per-mailbox scopes, owner approval, the hold step with its 7-day release, the 15-minute monitor, the detector (rules first, the on-device model second), attachment and duplicate handling, folder creation and filing with undo, and the captured-documents queue for bookkeepers on Mac and Windows. No extraction and no full mail client yet: this proves the hardest parts (security, permissions, capture) first.
+3. **Extraction (M10c, extended to mail).** Deterministic readers, the on-device model, the verified-against-source rule, the outside-AI fallback with consent, and the fraud checks. Produces draft bills and expense entries for a bookkeeper to confirm.
+4. **Full mail client in Books.** Port Postmark's folders, reader, drag and drop and AI cleanup through the shared package, honouring "read only" and "full" mailboxes.
+5. **Match and reconcile.** Link receipts and invoices to statement lines. Statements are the source of truth, so nothing is counted twice.
+6. **Combined tax-year report** across the business and personal files.
+
+### 15.5 Parked
+
+- An iOS mail app (offline queue, hand-off when on the home Wi-Fi), kept possible by writing the mail core in plain TypeScript.
+- Gmail and IMAP.
+- One mailbox routing to several company files.
+- Linking standalone Postmark to a Books hub.
+- Automatic foreign-currency conversion.
+- Notifications outside the app.
+- Following links from approved vendors.
+
+### 15.6 Risks and unverified
+
+- **Mail tokens on the hub** are the highest-value target. They must never reach a client, and keychain protection on the hub needs to be checked.
+- **Visibility rules** are the likeliest place for a leak. They need direct-database and route-by-route tests, as the other rights have.
+- **"Read only" must hold** even if a bug asks to write. The permission scope guarantees it, and a test must prove it.
+- **Microsoft app registration.** Device-code sign-in needs public client flows allowed on the registration, which must cover every mailbox, including any personal Outlook.com one. Moving a mailbox from "read only" to "full" needs a new consent.
+- **Auto-release after 7 days** can expose a wrongly captured private email to bookkeepers. This is a deliberate trade-off.
+- **Owner access to all mail** is deliberate. It is disclosed on connect and audited.
+- **Filing can surprise.** The connect screen must say filing happens on "full" mailboxes. Folders can be deleted or renamed, a person can move a filed email, and Microsoft can throttle moves: capture must never be blocked by a failed move, and the "last checked" indicator should show pending and failed filings. The undo needs the stored original folder and a test that "not financial" always restores it.
+- **Always-on Mac.** Monitoring stops if the Mac sleeps or the app is not running. The app launches at login and shows when it last checked.
+- **Extraction accuracy** on real invoices, receipts and statements is untested. Phase 3 should start with a test set of the owner's own documents.
+- **Remote clients over a VPN.** Local discovery (multicast DNS) does not cross a routed tunnel, so a client needs to join the hub by typed address. Whether Books' join flow supports that is not yet checked. The VPN is one layer, not the only one.
+- **App registration.** The owner confirms the existing Microsoft app registration is multi-tenant and supports personal accounts (MI-41). Not yet checked: that public client flows are allowed, which device-code sign-in needs. Nobody has inspected the registration itself.
+- **Porting Postmark** to the shared package is real work. Postmark's Rust parts (Microsoft sign-in, Graph proxy, the Codex client, the cleanup journal) become TypeScript adapters.
+
+### 15.7 Test document set (supplied by the owner)
+
+About 30 real documents, kept on the Mac outside the repository (for example `~/Claude/bookkeeping-test-docs`), mixing business and personal, with at least three vendors that appear more than once. For each, the owner writes the correct answer (kind, vendor, date, number, total, currency) in a small answer sheet, so accuracy can be measured rather than judged by eye.
+
+- **Invoices (about 8):** a text PDF from a large vendor; a small vendor with an unusual layout; a multi-page invoice with many lines; one with sales tax; a scanned or photographed one; a credit note; a foreign-currency one; an email that only links to the invoice.
+- **Receipts (about 8):** an emailed receipt with no attachment; a PDF receipt from an online store; a subscription or app-store receipt; a photo of a paper receipt (JPG or HEIC); a utility auto-pay confirmation; one with tip and tax lines; a refund.
+- **Statements (about 6):** a bank statement PDF with text; a credit card statement PDF; a scanned one; a CSV export; two different banks; one with two lines per transaction.
+- **Traps (about 8):** a marketing email that says "invoice" or "statement"; a newsletter; an order confirmation that is not an invoice; the same invoice emailed twice; a password-protected PDF; an oversized attachment; a phishing-style fake invoice (one you actually received, never a live one to act on); an invoice from a known vendor with changed bank details (made by editing a copy).
 
 ## Security audit
 A full attacker's-eye review is in `SECURITY-AUDIT.md` (S1 to S16, two high, six medium). All findings are fixed or consciously deferred (approvals and separation of duties; signing certificates at release time); see the status line under each one. Pinned by `security-fixes.test.ts`. The desktop shell gives the engine a per-launch secret (`x-books-secret`), so the engine answers only its own window.
