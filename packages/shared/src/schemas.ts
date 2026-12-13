@@ -178,10 +178,13 @@ export const createUserInput = z.object({
   lastName: namePart.optional().transform((v) => v ?? null),
   role: roleEnum,
   password: passwordField.optional(),
+  /** The connector right: may connect a mailbox (an owner always may, with or without it). */
+  connector: z.boolean().optional().transform((v) => v ?? false),
 }).superRefine(bothNames);
 export const updateUserInput = z.object({
   role: roleEnum.optional(),
   active: z.boolean().optional(),
+  connector: z.boolean().optional(),
 });
 export const loginInput = z.object({ username: usernameField, password: z.string().min(1, 'Enter your password').max(200) });
 export const setPasswordInput = z.object({ newPassword: passwordField, currentPassword: z.string().max(200).optional() });
@@ -473,3 +476,26 @@ export const bankApplyInput = z.object({
   })).min(1, 'Choose at least one line').max(5000),
 });
 export const bankIgnoreInput = z.object({ reason: z.string().trim().min(1, 'Say why this line is being ignored').max(200) });
+
+// ---- mail intake (PLAN.md section 15) ----
+export const mailAccess = z.enum(['read_only', 'full']);
+export type MailAccess = z.infer<typeof mailAccess>;
+const recordId = z.string().regex(/^[\w-]{1,64}$/, 'Not a valid id');
+/** An email address as it is stored: lower case, one @, only the characters real addresses use. */
+export const mailAddress = z.string().transform((v) => v.trim().toLowerCase())
+  .pipe(z.string().min(3).max(254).regex(/^[a-z0-9._+-]+@[a-z0-9.-]+$/, 'Not an email address'));
+export const requestMailboxInput = z.object({
+  address: mailAddress,
+  displayName: text(120).optional().transform((v) => v ?? ''),
+  access: mailAccess,
+});
+export const changeMailAccessInput = z.object({ access: mailAccess });
+/** Items acted on by id: only the ones named, never "everything from this sender from now on" (MI-36). */
+export const mailCaptureIdsInput = z.object({ ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time') });
+export const rejectCapturesInput = z.object({
+  ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time'),
+  /** Also stop capturing this sender (the "never capture" decision, in one action). */
+  neverSender: mailAddress.optional(),
+});
+export const mailSenderRuleInput = z.object({ address: mailAddress, rule: z.enum(['trusted', 'never']).nullable() });
+export const mailHeldQuery = z.object({ mailboxId: recordId });

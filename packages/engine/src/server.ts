@@ -38,7 +38,7 @@ export const DEFAULT_BODY = 1_000_000;
 export const BIG_BODY = 15_000_000;
 /** The routes that take a large body (a file). */
 export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
-const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof/i;
+const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof|device.?code|user.?code/i;
 /** Answers that are secret as a whole, whatever their fields are called: the join code. */
 const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
 
@@ -467,6 +467,24 @@ export function createApp(workspace: Workspace, opts: {
     // ---------------------------------------------------------------- sales
     const ID = '([\\w-]{1,64})';
     const at = (re: string) => path.match(new RegExp(`^${re}$`));
+    // ---- mail intake (PLAN.md section 15): the mailboxes a company has approved, and what was captured from them. Nothing here reads mail yet.
+    if (method === 'GET' && path === '/api/mail/mailboxes') return service.listMailboxes();
+    if (method === 'POST' && path === '/api/mail/mailboxes') return service.requestMailbox(body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/approve`))) return service.approveMailbox(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/access`))) return service.changeMailboxAccess(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/disconnect`))) return service.disconnectMailbox(m[1]);
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/senders`))) return service.listSenders(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/senders`))) return service.setSenderRule(m[1], body);
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/held`))) return service.listHeld(m[1]);
+    if (method === 'GET' && (m = at(`/api/mail/mailboxes/${ID}/captures`))) {
+      const st = query.get('state');
+      if (st !== null && st !== 'held' && st !== 'released' && st !== 'rejected') throw new ApiError(422, 'validation_failed', 'The state must be held, released or rejected.');
+      return service.listMailboxCaptures(m[1], (st as 'held' | 'released' | 'rejected' | null) ?? undefined);
+    }
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/confirm`))) return service.confirmCaptures(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/reject`))) return service.rejectCaptures(m[1], body);
+    if (method === 'GET' && path === '/api/mail/documents') return service.listDocuments();
+    if (method === 'GET' && (m = at(`/api/mail/captures/${ID}/file`))) { const f = service.getCaptureFile(m[1]); return { binary: f.data, filename: f.filename, contentType: f.contentType, download: true } satisfies Binary; }
     // ---- M7: attachments, recurring templates, data in and out
     if (method === 'POST' && path === '/api/attachments') return service.addAttachment(body);
     if (method === 'GET' && path === '/api/attachments') return service.listAttachments(String(query.get('parentKind') ?? ''), String(query.get('parentId') ?? ''));

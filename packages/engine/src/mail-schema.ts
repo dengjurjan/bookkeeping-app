@@ -1,0 +1,289 @@
+// Migration 23: the records behind mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md). No mail is read by this migration or by anything
+// that uses it yet: it holds the mailboxes a company has approved, what was captured from them, and the rules that keep that safe.
+//
+// Every rule is here first, as a database rule, so that it holds even when the engine or a screen has a bug (decision 12). Applied migrations are
+// frozen: never edit this one, add a new one.
+//
+// What is NOT stored here, on purpose: the access and refresh tokens, the device sign-in code, and the company file's password. They stay in the
+// hub computer's protected store (secrets.ts), so a copy of this file, a backup or an export can never carry access to anyone's mail.
+
+/** True when the text has no control characters and no NUL (a name, a subject, a folder: a line of ordinary text). */
+const clean = (c: string) => `(instr(${c}, char(0)) = 0 AND ${c} NOT GLOB ('*[' || char(1) || '-' || char(31) || char(127) || ']*'))`;
+const ISO = "'????-??-??T??:??:??*Z'";
+/** SQL that is true when the user is active and may review this mailbox: its own connector, or an owner. */
+const mayReview = (user: string, mailbox: string) =>
+  `EXISTS (SELECT 1 FROM users u JOIN mailboxes b ON b.id = ${mailbox} WHERE u.id = ${user} AND u.active = 1 AND (u.role = 'owner' OR u.id = b.connector_id))`;
+const mailboxOfMessage = (msg: string) => `(SELECT mailbox_id FROM mail_messages WHERE id = ${msg})`;
+
+export const MAIL_MIGRATION = `
+-- The connector right (MI-33): a flag on any user, not a role of its own. Owners may connect a mailbox without it (decided 2026-12-13).
+ALTER TABLE users ADD COLUMN connector INTEGER NOT NULL DEFAULT 0 CHECK(connector IN (0,1));
+
+-- A mailbox lives in the company file it was connected from (MI-47).
+CREATE TABLE mailboxes(
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('microsoft')),
+  address TEXT NOT NULL CHECK(length(address) BETWEEN 3 AND 254 AND address = lower(address) AND address GLOB '*?@?*'
+    AND address NOT GLOB '*[^a-z0-9@._+-]*' AND length(address) - length(replace(address, '@', '')) = 1),
+  display_name TEXT NOT NULL DEFAULT '' CHECK(length(display_name) <= 120 AND ${clean('display_name')}),
+  connector_id TEXT NOT NULL REFERENCES users(id),
+  access TEXT NOT NULL CHECK(access IN ('read_only','full')),
+  status TEXT NOT NULL CHECK(status IN ('waiting_approval','approved','needs_reconnect','disconnected')),
+  approved_by TEXT REFERENCES users(id),
+  approved_at TEXT CHECK(approved_at IS NULL OR approved_at GLOB ${ISO}),
+  approved_access TEXT CHECK(approved_access IS NULL OR approved_access IN ('read_only','full')),
+  -- The first day mail is taken from (the start of the fiscal year when the mailbox was first approved, MI-12). Set once, never moved.
+  backfill_from TEXT CHECK(backfill_from IS NULL OR backfill_from GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  delta_token TEXT CHECK(delta_token IS NULL OR length(delta_token) <= 8192),
+  last_checked_at TEXT CHECK(last_checked_at IS NULL OR last_checked_at GLOB ${ISO}),
+  last_error TEXT CHECK(last_error IS NULL OR (length(last_error) BETWEEN 1 AND 60 AND last_error NOT GLOB '*[^a-z0-9_]*')),
+  created_at TEXT NOT NULL CHECK(created_at GLOB ${ISO}),
+  disconnected_at TEXT CHECK(disconnected_at IS NULL OR disconnected_at GLOB ${ISO}),
+  -- Waiting for approval means nothing is approved. Approved (or only waiting to be reconnected) means an owner approved exactly this access level.
+  CHECK(status <> 'waiting_approval' OR (approved_by IS NULL AND approved_at IS NULL AND approved_access IS NULL)),
+  CHECK(status NOT IN ('approved','needs_reconnect') OR (approved_by IS NOT NULL AND approved_at IS NOT NULL AND approved_access IS NOT NULL
+    AND approved_access = access AND backfill_from IS NOT NULL)),
+  CHECK((status = 'disconnected') = (disconnected_at IS NOT NULL)),
+  CHECK(status <> 'disconnected' OR delta_token IS NULL)
+);
+CREATE UNIQUE INDEX idx_mailboxes_address ON mailboxes(provider, address) WHERE status <> 'disconnected';
+CREATE INDEX idx_mailboxes_connector ON mailboxes(connector_id);
+
+CREATE TRIGGER mailboxes_start_waiting BEFORE INSERT ON mailboxes WHEN NEW.status <> 'waiting_approval'
+BEGIN SELECT RAISE(ABORT, 'a mailbox starts out waiting for the owner to approve it'); END;
+CREATE TRIGGER mailboxes_connector_valid_insert BEFORE INSERT ON mailboxes
+WHEN NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.connector_id AND active = 1 AND (role = 'owner' OR connector = 1))
+BEGIN SELECT RAISE(ABORT, 'only an owner or someone with the connector right can connect a mailbox'); END;
+CREATE TRIGGER mailboxes_connector_valid_update BEFORE UPDATE OF connector_id ON mailboxes
+WHEN NEW.connector_id <> OLD.connector_id AND NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.connector_id AND active = 1 AND (role = 'owner' OR connector = 1))
+BEGIN SELECT RAISE(ABORT, 'a mailbox can be handed only to an active owner or someone with the connector right'); END;
+CREATE TRIGGER mailboxes_fixed_columns BEFORE UPDATE ON mailboxes
+WHEN NEW.id <> OLD.id OR NEW.provider <> OLD.provider OR NEW.address <> OLD.address OR NEW.created_at <> OLD.created_at
+BEGIN SELECT RAISE(ABORT, 'a mailbox keeps its address'); END;
+CREATE TRIGGER mailboxes_status_moves BEFORE UPDATE OF status ON mailboxes
+WHEN NEW.status <> OLD.status AND NOT (
+  (OLD.status = 'waiting_approval' AND NEW.status IN ('approved','disconnected'))
+  OR (OLD.status = 'approved' AND NEW.status IN ('waiting_approval','needs_reconnect','disconnected'))
+  OR (OLD.status = 'needs_reconnect' AND NEW.status IN ('approved','waiting_approval','disconnected')))
+BEGIN SELECT RAISE(ABORT, 'that is not a step a mailbox can take (a disconnected mailbox is connected afresh, never revived)'); END;
+CREATE TRIGGER mailboxes_owner_approves BEFORE UPDATE ON mailboxes
+WHEN NEW.status = 'approved' AND OLD.status = 'waiting_approval'
+  AND NOT EXISTS (SELECT 1 FROM users WHERE id = NEW.approved_by AND role = 'owner' AND active = 1)
+BEGIN SELECT RAISE(ABORT, 'only an owner can approve a mailbox'); END;
+CREATE TRIGGER mailboxes_reconnect_keeps_approval BEFORE UPDATE ON mailboxes
+WHEN OLD.status = 'needs_reconnect' AND NEW.status = 'approved'
+  AND (NEW.approved_by IS NOT OLD.approved_by OR NEW.approved_at IS NOT OLD.approved_at OR NEW.approved_access IS NOT OLD.approved_access OR NEW.access <> OLD.access)
+BEGIN SELECT RAISE(ABORT, 'reconnecting a mailbox does not change what the owner approved'); END;
+CREATE TRIGGER mailboxes_access_change_needs_approval BEFORE UPDATE OF access ON mailboxes
+WHEN NEW.access <> OLD.access AND NEW.status NOT IN ('waiting_approval','disconnected')
+BEGIN SELECT RAISE(ABORT, 'a changed access level needs the owner to approve it again'); END;
+CREATE TRIGGER mailboxes_backfill_set_once BEFORE UPDATE OF backfill_from ON mailboxes
+WHEN OLD.backfill_from IS NOT NULL AND NEW.backfill_from IS NOT OLD.backfill_from
+BEGIN SELECT RAISE(ABORT, 'the day mail is taken from is set once and never moved'); END;
+CREATE TRIGGER mailboxes_never_deleted BEFORE DELETE ON mailboxes
+BEGIN SELECT RAISE(ABORT, 'a mailbox is disconnected, never deleted: captured documents refer to it'); END;
+
+-- Nobody who still holds a live mailbox can be deactivated, or lose the connector right, until the mailbox has been handed to an owner (MI-50).
+CREATE TRIGGER users_keep_mailbox_connectors BEFORE UPDATE OF active, connector, role ON users
+WHEN (NEW.active = 0 OR (NEW.connector = 0 AND NEW.role <> 'owner'))
+  AND EXISTS (SELECT 1 FROM mailboxes WHERE connector_id = NEW.id AND status <> 'disconnected')
+BEGIN SELECT RAISE(ABORT, 'this person still connects a mailbox: hand it to the owner first'); END;
+
+-- Senders a connector has decided about, per mailbox (MI-24).
+CREATE TABLE mail_senders(
+  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),
+  address TEXT NOT NULL CHECK(length(address) BETWEEN 3 AND 254 AND address = lower(address) AND address GLOB '*?@?*'
+    AND address NOT GLOB '*[^a-z0-9@._+-]*' AND length(address) - length(replace(address, '@', '')) = 1),
+  domain TEXT NOT NULL,
+  rule TEXT NOT NULL CHECK(rule IN ('trusted','never')),
+  set_by TEXT NOT NULL REFERENCES users(id),
+  set_at TEXT NOT NULL CHECK(set_at GLOB ${ISO}),
+  -- How many emails a 'never' rule has turned away, so the connector can see it work without anything of the email being kept (MI-24).
+  suppressed_count INTEGER NOT NULL DEFAULT 0 CHECK(suppressed_count >= 0),
+  last_suppressed_at TEXT CHECK(last_suppressed_at IS NULL OR last_suppressed_at GLOB ${ISO}),
+  PRIMARY KEY(mailbox_id, address),
+  CHECK(domain = substr(address, instr(address, '@') + 1))
+);
+CREATE TRIGGER mail_senders_set_by_reviewer_insert BEFORE INSERT ON mail_senders WHEN NOT ${mayReview('NEW.set_by', 'NEW.mailbox_id')}
+BEGIN SELECT RAISE(ABORT, 'only the mailbox''s connector or an owner decides about a sender'); END;
+CREATE TRIGGER mail_senders_set_by_reviewer_update BEFORE UPDATE ON mail_senders WHEN NOT ${mayReview('NEW.set_by', 'NEW.mailbox_id')}
+BEGIN SELECT RAISE(ABORT, 'only the mailbox''s connector or an owner decides about a sender'); END;
+CREATE TRIGGER mail_senders_fixed_key BEFORE UPDATE ON mail_senders WHEN NEW.mailbox_id <> OLD.mailbox_id OR NEW.address <> OLD.address
+BEGIN SELECT RAISE(ABORT, 'a sender rule keeps its mailbox and address'); END;
+
+-- The reference to a message (MI-15): who sent it, when, and where it was, never the whole message. Written once, never edited or removed.
+CREATE TABLE mail_messages(
+  id TEXT PRIMARY KEY,
+  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),
+  provider_message_id TEXT NOT NULL CHECK(length(provider_message_id) BETWEEN 1 AND 512 AND ${clean('provider_message_id')}),
+  sender_address TEXT NOT NULL CHECK(length(sender_address) BETWEEN 3 AND 254 AND sender_address = lower(sender_address) AND sender_address GLOB '*?@?*'
+    AND sender_address NOT GLOB '*[^a-z0-9@._+-]*' AND length(sender_address) - length(replace(sender_address, '@', '')) = 1),
+  sender_name TEXT NOT NULL DEFAULT '' CHECK(length(sender_name) <= 200 AND ${clean('sender_name')}),
+  received_at TEXT NOT NULL CHECK(received_at GLOB ${ISO}),
+  subject TEXT NOT NULL DEFAULT '' CHECK(length(subject) <= 300 AND ${clean('subject')}),
+  original_folder_id TEXT NOT NULL CHECK(length(original_folder_id) BETWEEN 1 AND 512 AND ${clean('original_folder_id')}),
+  original_folder_name TEXT NOT NULL CHECK(length(original_folder_name) BETWEEN 1 AND 255 AND ${clean('original_folder_name')}),
+  -- The email's own text, kept only when the text is itself the document (an emailed receipt). Plain text, never HTML that is shown as HTML.
+  body_text TEXT CHECK(body_text IS NULL OR (length(body_text) BETWEEN 1 AND 100000 AND instr(body_text, char(0)) = 0)),
+  captured_at TEXT NOT NULL CHECK(captured_at GLOB ${ISO}),
+  UNIQUE(mailbox_id, provider_message_id)
+);
+CREATE INDEX idx_mail_messages_mailbox ON mail_messages(mailbox_id, received_at);
+CREATE TRIGGER mail_messages_mailbox_approved BEFORE INSERT ON mail_messages
+WHEN NOT EXISTS (SELECT 1 FROM mailboxes WHERE id = NEW.mailbox_id AND status = 'approved')
+BEGIN SELECT RAISE(ABORT, 'nothing is captured from a mailbox the owner has not approved'); END;
+CREATE TRIGGER mail_messages_not_before_backfill BEFORE INSERT ON mail_messages
+WHEN substr(NEW.received_at, 1, 10) < (SELECT backfill_from FROM mailboxes WHERE id = NEW.mailbox_id)
+BEGIN SELECT RAISE(ABORT, 'mail from before the day this mailbox is taken from is not captured'); END;
+CREATE TRIGGER mail_messages_never_edited BEFORE UPDATE ON mail_messages
+BEGIN SELECT RAISE(ABORT, 'a message reference is never edited'); END;
+CREATE TRIGGER mail_messages_never_deleted BEFORE DELETE ON mail_messages
+BEGIN SELECT RAISE(ABORT, 'a message reference is never removed: the documents refer to it'); END;
+
+-- A captured file, stored once however many emails brought it (MI-14). Its type is decided by its own first bytes, never by its name.
+CREATE TABLE mail_documents(
+  id TEXT PRIMARY KEY,
+  filename TEXT NOT NULL CHECK(length(filename) BETWEEN 1 AND 200 AND ${clean('filename')} AND filename NOT GLOB '*[/\\]*' AND filename NOT IN ('.','..')),
+  content_type TEXT NOT NULL CHECK(content_type IN ('application/pdf','image/jpeg','image/png','image/heic','text/csv')),
+  size INTEGER NOT NULL CHECK(size > 0 AND size <= 10485760),
+  sha256 TEXT NOT NULL CHECK(length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+  data BLOB NOT NULL CHECK(length(data) = size),
+  created_at TEXT NOT NULL CHECK(created_at GLOB ${ISO}),
+  UNIQUE(sha256)
+);
+CREATE TRIGGER mail_documents_type_matches_bytes BEFORE INSERT ON mail_documents
+WHEN NOT (
+  (NEW.content_type = 'application/pdf' AND hex(substr(NEW.data, 1, 5)) = '255044462D')
+  OR (NEW.content_type = 'image/jpeg' AND hex(substr(NEW.data, 1, 3)) = 'FFD8FF')
+  OR (NEW.content_type = 'image/png' AND hex(substr(NEW.data, 1, 8)) = '89504E470D0A1A0A')
+  OR (NEW.content_type = 'image/heic' AND hex(substr(NEW.data, 5, 4)) = '66747970'
+      AND hex(substr(NEW.data, 9, 4)) IN ('68656963','68656978','68657663','68657678','6D696631','6D736631'))
+  OR (NEW.content_type = 'text/csv' AND instr(NEW.data, x'00') = 0))
+BEGIN SELECT RAISE(ABORT, 'the file is not what its type says it is'); END;
+CREATE TRIGGER mail_documents_never_edited BEFORE UPDATE ON mail_documents
+BEGIN SELECT RAISE(ABORT, 'a captured file is never edited'); END;
+CREATE TRIGGER mail_documents_never_deleted BEFORE DELETE ON mail_documents
+BEGIN SELECT RAISE(ABORT, 'a captured file is never deleted: entries may rest on it'); END;
+
+-- One row per captured thing: a document, or a flag that something needs a person (MI-8 to MI-11, MI-23).
+CREATE TABLE mail_captures(
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES mail_messages(id),
+  kind TEXT NOT NULL CHECK(kind IN ('invoice','receipt','statement','unknown')),
+  flag TEXT NOT NULL DEFAULT 'none' CHECK(flag IN ('none','link_only','foreign_currency','unsupported_attachment','oversize','unreadable','possible_duplicate','body_document')),
+  state TEXT NOT NULL CHECK(state IN ('held','released','rejected')),
+  held_at TEXT NOT NULL CHECK(held_at GLOB ${ISO}),
+  release_at TEXT NOT NULL CHECK(release_at GLOB ${ISO} AND release_at > held_at),
+  released_at TEXT CHECK(released_at IS NULL OR released_at GLOB ${ISO}),
+  released_by TEXT CHECK(released_by IS NULL OR length(released_by) BETWEEN 1 AND 64),
+  reviewed_by TEXT REFERENCES users(id),
+  rejected_at TEXT CHECK(rejected_at IS NULL OR rejected_at GLOB ${ISO}),
+  flag_resolved_at TEXT CHECK(flag_resolved_at IS NULL OR flag_resolved_at GLOB ${ISO}),
+  flag_resolved_by TEXT REFERENCES users(id),
+  document_id TEXT REFERENCES mail_documents(id),
+  -- What was not stored as a file, by name only, so a person can see what to go and get (an unsupported or oversize attachment).
+  file_name TEXT CHECK(file_name IS NULL OR (length(file_name) BETWEEN 1 AND 200 AND ${clean('file_name')} AND file_name NOT GLOB '*[/\\]*')),
+  file_type TEXT CHECK(file_type IS NULL OR (length(file_type) BETWEEN 1 AND 100 AND ${clean('file_type')})),
+  -- A capture has a stored file unless it is one of the flags that has nothing to store.
+  CHECK((document_id IS NOT NULL) = (flag NOT IN ('link_only','unsupported_attachment','oversize','body_document'))),
+  -- Held, released and rejected each carry exactly their own facts. 'auto' is the 7-day release; 'linked' is a repeat of a file already released (MI-14); 'trusted' is a sender the connector trusts (MI-24).
+  CHECK((state = 'held' AND released_at IS NULL AND released_by IS NULL AND rejected_at IS NULL AND reviewed_by IS NULL)
+     OR (state = 'released' AND released_at IS NOT NULL AND released_by IS NOT NULL AND rejected_at IS NULL
+         AND ((released_by IN ('auto','linked','trusted') AND reviewed_by IS NULL) OR (released_by NOT IN ('auto','linked','trusted') AND reviewed_by = released_by)))
+     OR (state = 'rejected' AND rejected_at IS NOT NULL AND released_at IS NULL AND released_by IS NULL AND reviewed_by IS NOT NULL)),
+  CHECK((flag_resolved_at IS NULL) = (flag_resolved_by IS NULL)),
+  CHECK(flag_resolved_at IS NULL OR flag <> 'none')
+);
+-- One capture of a given file from a given message, and one of each flag per message and name, so a replayed sync cannot double anything (C1).
+CREATE UNIQUE INDEX idx_mail_captures_message_document ON mail_captures(message_id, document_id) WHERE document_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_mail_captures_message_flag ON mail_captures(message_id, flag, COALESCE(file_name, '')) WHERE document_id IS NULL;
+CREATE INDEX idx_mail_captures_state ON mail_captures(state, release_at);
+CREATE INDEX idx_mail_captures_document ON mail_captures(document_id);
+
+CREATE TRIGGER mail_captures_mailbox_approved BEFORE INSERT ON mail_captures
+WHEN NOT EXISTS (SELECT 1 FROM mail_messages m JOIN mailboxes b ON b.id = m.mailbox_id WHERE m.id = NEW.message_id AND b.status = 'approved')
+BEGIN SELECT RAISE(ABORT, 'nothing is captured from a mailbox the owner has not approved'); END;
+CREATE TRIGGER mail_captures_body_needs_body BEFORE INSERT ON mail_captures
+WHEN NEW.flag = 'body_document' AND (SELECT body_text FROM mail_messages WHERE id = NEW.message_id) IS NULL
+BEGIN SELECT RAISE(ABORT, 'a body document needs the message text it came from'); END;
+-- A new capture is held. It may arrive decided in two cases only: it comes from a sender the connector trusts, or it repeats a file that is already
+-- decided in the SAME mailbox (the owner's rule, 2026-12-13): released if one copy is released, rejected only if every copy was rejected.
+CREATE TRIGGER mail_captures_start_held BEFORE INSERT ON mail_captures
+WHEN NEW.state <> 'held' AND NOT (
+  (NEW.state = 'released' AND NEW.released_by = 'trusted' AND EXISTS (
+     SELECT 1 FROM mail_messages m JOIN mail_senders s ON s.mailbox_id = m.mailbox_id AND s.address = m.sender_address
+     WHERE m.id = NEW.message_id AND s.rule = 'trusted'))
+  OR NEW.document_id IS NOT NULL AND (
+    (NEW.state = 'released' AND NEW.released_by = 'linked' AND EXISTS (
+       SELECT 1 FROM mail_captures c JOIN mail_messages m ON m.id = c.message_id
+       WHERE c.document_id = NEW.document_id AND c.state = 'released' AND m.mailbox_id = ${mailboxOfMessage('NEW.message_id')}))
+    OR (NEW.state = 'rejected' AND EXISTS (
+       SELECT 1 FROM mail_captures c JOIN mail_messages m ON m.id = c.message_id
+       WHERE c.document_id = NEW.document_id AND c.state = 'rejected' AND m.mailbox_id = ${mailboxOfMessage('NEW.message_id')})
+       AND NOT EXISTS (
+       SELECT 1 FROM mail_captures c JOIN mail_messages m ON m.id = c.message_id
+       WHERE c.document_id = NEW.document_id AND c.state <> 'rejected' AND m.mailbox_id = ${mailboxOfMessage('NEW.message_id')})
+       AND ${mayReview('NEW.reviewed_by', mailboxOfMessage('NEW.message_id'))})))
+BEGIN SELECT RAISE(ABORT, 'a new capture is held until the connector has seen it'); END;
+CREATE TRIGGER mail_captures_fixed_columns BEFORE UPDATE ON mail_captures
+WHEN NEW.id <> OLD.id OR NEW.message_id <> OLD.message_id OR NEW.document_id IS NOT OLD.document_id OR NEW.held_at <> OLD.held_at
+  OR NEW.file_name IS NOT OLD.file_name OR NEW.file_type IS NOT OLD.file_type
+BEGIN SELECT RAISE(ABORT, 'what was captured is never changed'); END;
+CREATE TRIGGER mail_captures_states_only_forward BEFORE UPDATE ON mail_captures
+WHEN OLD.state <> 'held' AND NEW.state <> OLD.state
+BEGIN SELECT RAISE(ABORT, 'a decided capture cannot be reopened, released after being rejected, or the other way round'); END;
+CREATE TRIGGER mail_captures_decided_is_final BEFORE UPDATE ON mail_captures
+WHEN OLD.state IN ('released','rejected') AND (NEW.kind <> OLD.kind OR NEW.flag <> OLD.flag OR NEW.release_at <> OLD.release_at
+  OR NEW.released_at IS NOT OLD.released_at OR NEW.released_by IS NOT OLD.released_by OR NEW.reviewed_by IS NOT OLD.reviewed_by OR NEW.rejected_at IS NOT OLD.rejected_at)
+BEGIN SELECT RAISE(ABORT, 'a decided capture is not changed'); END;
+CREATE TRIGGER mail_captures_release_by_connector BEFORE UPDATE ON mail_captures
+WHEN OLD.state = 'held' AND NEW.state = 'released'
+  AND NOT (NEW.released_by = 'auto' AND NEW.released_at >= OLD.release_at)
+  AND NOT ${mayReview('NEW.released_by', mailboxOfMessage('NEW.message_id'))}
+BEGIN SELECT RAISE(ABORT, 'a capture is released by its connector or an owner, or by the program once its 7 days are over'); END;
+CREATE TRIGGER mail_captures_reject_by_connector BEFORE UPDATE ON mail_captures
+WHEN OLD.state = 'held' AND NEW.state = 'rejected' AND NOT ${mayReview('NEW.reviewed_by', mailboxOfMessage('NEW.message_id'))}
+BEGIN SELECT RAISE(ABORT, 'a capture is rejected by its connector or an owner'); END;
+CREATE TRIGGER mail_captures_hold_only_extends BEFORE UPDATE ON mail_captures
+WHEN NEW.release_at <> OLD.release_at AND (OLD.state <> 'held' OR NEW.release_at < OLD.release_at)
+BEGIN SELECT RAISE(ABORT, 'the time a held capture is released can only be moved later'); END;
+CREATE TRIGGER mail_captures_never_deleted BEFORE DELETE ON mail_captures
+BEGIN SELECT RAISE(ABORT, 'a capture is never deleted: entries may rest on it'); END;
+
+-- Every move of an email in the mailbox, with the folder it came from, so each can be undone (MI-19). Only a full mailbox is ever filed (MI-17).
+CREATE TABLE mail_filings(
+  id TEXT PRIMARY KEY,
+  capture_id TEXT NOT NULL REFERENCES mail_captures(id),
+  mailbox_id TEXT NOT NULL REFERENCES mailboxes(id),
+  from_folder_id TEXT NOT NULL CHECK(length(from_folder_id) BETWEEN 1 AND 512 AND ${clean('from_folder_id')}),
+  from_folder_name TEXT NOT NULL CHECK(length(from_folder_name) BETWEEN 1 AND 255 AND ${clean('from_folder_name')}),
+  to_folder TEXT NOT NULL CHECK(to_folder IN ('Invoices','Receipts','Statements','Needs attention')),
+  state TEXT NOT NULL CHECK(state IN ('pending','done','failed','undone')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 1000),
+  last_error TEXT CHECK(last_error IS NULL OR (length(last_error) BETWEEN 1 AND 60 AND last_error NOT GLOB '*[^a-z0-9_]*')),
+  at TEXT NOT NULL CHECK(at GLOB ${ISO}),
+  undone_at TEXT CHECK(undone_at IS NULL OR undone_at GLOB ${ISO}),
+  CHECK((state = 'undone') = (undone_at IS NOT NULL))
+);
+CREATE INDEX idx_mail_filings_capture ON mail_filings(capture_id);
+CREATE TRIGGER mail_filings_full_mailbox_only BEFORE INSERT ON mail_filings
+WHEN NOT EXISTS (SELECT 1 FROM mailboxes WHERE id = NEW.mailbox_id AND access = 'full' AND status = 'approved')
+BEGIN SELECT RAISE(ABORT, 'mail is filed only in a mailbox that is approved with full access; a read-only mailbox is never changed'); END;
+CREATE TRIGGER mail_filings_mailbox_matches_capture BEFORE INSERT ON mail_filings
+WHEN NEW.mailbox_id IS NOT (SELECT m.mailbox_id FROM mail_captures c JOIN mail_messages m ON m.id = c.message_id WHERE c.id = NEW.capture_id)
+BEGIN SELECT RAISE(ABORT, 'a filing belongs to the mailbox its message came from'); END;
+CREATE TRIGGER mail_filings_start_pending BEFORE INSERT ON mail_filings WHEN NEW.state <> 'pending'
+BEGIN SELECT RAISE(ABORT, 'a filing starts out pending'); END;
+CREATE TRIGGER mail_filings_fixed_columns BEFORE UPDATE ON mail_filings
+WHEN NEW.id <> OLD.id OR NEW.capture_id <> OLD.capture_id OR NEW.mailbox_id <> OLD.mailbox_id OR NEW.from_folder_id <> OLD.from_folder_id
+  OR NEW.from_folder_name <> OLD.from_folder_name OR NEW.to_folder <> OLD.to_folder OR NEW.at <> OLD.at
+BEGIN SELECT RAISE(ABORT, 'a filing keeps the folder it came from and the folder it went to'); END;
+CREATE TRIGGER mail_filings_state_moves BEFORE UPDATE OF state ON mail_filings
+WHEN NEW.state <> OLD.state AND NOT (
+  (OLD.state = 'pending' AND NEW.state IN ('done','failed'))
+  OR (OLD.state = 'failed' AND NEW.state IN ('pending','done'))
+  OR (OLD.state = 'done' AND NEW.state = 'undone'))
+BEGIN SELECT RAISE(ABORT, 'that is not a step a filing can take'); END;
+CREATE TRIGGER mail_filings_never_deleted BEFORE DELETE ON mail_filings
+BEGIN SELECT RAISE(ABORT, 'a filing is never deleted: it is how a move is undone'); END;
+`;

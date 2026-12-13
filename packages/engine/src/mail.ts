@@ -1,0 +1,532 @@
+// Mail intake, the records and the rules around them (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md).
+//
+// This is Phase 1: no mail is read here. It holds what a company has decided about mailboxes (who connected one, whether the owner approved it,
+// which level of access) and what has been captured from them (held for the connector, released to the bookkeepers, rejected). Phase 2 will feed it
+// from Microsoft; until then the only way a capture arrives is `recordCapture`, which the monitor will call and the tests call now.
+//
+// The same principle as the rest of the engine (section 12): this file checks everything first and says why in plain language, the database
+// (mail-schema.ts) refuses the same things on its own, and the health check proves the result.
+//
+// Who may see what (decided with the owner on 2026-12-13):
+//   - the owner sees every mailbox and everything captured from it; every read of another person's held mail is written to the audit trail;
+//   - a connector sees the mailboxes they connected, and every capture from them in any state;
+//   - bookkeepers and the owner see captures once they are released, with the sender, date and subject of the message, never its body;
+//   - a viewer sees none of it, unless they are the connector of that mailbox.
+// A person who may not see mail at all is refused with 403 before anything else is looked at. A connector who asks for someone else's mailbox is
+// told it does not exist, so they learn nothing about it.
+import { createHash, randomUUID } from 'node:crypto';
+import type { ZodType } from 'zod';
+import type { Db } from './db.ts';
+import { ApiError } from './errors.ts';
+import {
+  changeMailAccessInput, cleanText, mailAddress, mailCaptureIdsInput, mailSenderRuleInput, rejectCapturesInput, requestMailboxInput,
+} from '../../shared/src/schemas.ts';
+
+type Row = Record<string, any>;
+
+/** How long a new capture waits for its connector before it is released to the bookkeepers (MI-23). */
+export const HOLD_DAYS = 7;
+/** The largest attachment kept (MI-40). A bigger one is flagged and not stored. */
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const DAY_MS = 24 * 3600 * 1000;
+
+export type MailKind = 'invoice' | 'receipt' | 'statement' | 'unknown';
+export type MailFlag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
+export type MailContentType = 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/heic' | 'text/csv';
+
+/** The type a file really is, from its own first bytes; null when it is none of the types that are kept (MI-9). A name or declared type is never trusted. */
+export function sniffContentType(data: Buffer): MailContentType | null {
+  if (data.length >= 5 && data.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+  if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (data.length >= 12 && data.subarray(4, 8).toString('latin1') === 'ftyp' && ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(data.subarray(8, 12).toString('latin1'))) return 'image/heic';
+  // A table of figures has no signature. It is taken as one only when it is text: no NUL byte anywhere.
+  if (data.length > 0 && !data.includes(0)) return 'text/csv';
+  return null;
+}
+
+/** A file name with nothing in it that could be a path or a control character. */
+const cleanFileName = (n: string) => cleanText(n).replace(/[\\/]/g, '_').slice(0, 200) || 'file';
+
+export type CaptureItem = {
+  kind: MailKind;
+  /** The attachment. Left out for a flag that has nothing to store (a link, a body that is the document). */
+  file?: { filename: string; declaredType?: string; data: Buffer };
+  flag?: MailFlag;
+};
+export type CaptureInput = {
+  mailboxId: string;
+  providerMessageId: string;
+  senderAddress: string;
+  senderName?: string;
+  receivedAt: string;
+  subject?: string;
+  originalFolderId: string;
+  originalFolderName: string;
+  /** The email's own text, only when the text is itself the document. */
+  bodyText?: string;
+  items: CaptureItem[];
+};
+export type CaptureResult =
+  | { skipped: 'sender_never' | 'before_start' }
+  | { messageId: string; captures: { id: string; state: 'held' | 'released' | 'rejected'; flag: MailFlag; documentId: string | null; isNew: boolean }[] };
+
+export type MailCtx = {
+  db: Db;
+  tx: <T>(fn: () => T) => T;
+  validate: <T>(schema: ZodType<T>, input: unknown) => T;
+  log: (table: string, recordId: string, action: string, detail: unknown, asUser?: string) => void;
+  actor: () => string;
+  now: () => string;
+  today: () => string;
+  /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
+  fiscalYearStartMonth: () => number;
+};
+
+export function createMail(ctx: MailCtx) {
+  const { db, tx, validate, log, actor, now } = ctx;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const addDays = (at: string, days: number) => iso(new Date(at).getTime() + days * DAY_MS);
+  const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+  // ---------------------------------------------------------------- who is asking
+  type Me = { id: string; role: string; active: number; connector: number };
+  const me = (): Me => {
+    const u = db.prepare('SELECT id, role, active, connector FROM users WHERE id = ?').get(actor()) as Me | undefined;
+    if (!u || u.active !== 1) throw new ApiError(403, 'forbidden', 'You are not allowed to do that.');
+    return u;
+  };
+  const isOwner = (u: Me) => u.role === 'owner';
+  /** The owner always may connect; anyone else needs the connector right (MI-33). */
+  const mayConnect = (u: Me) => isOwner(u) || u.connector === 1;
+  const requireConnecting = (): Me => {
+    const u = me();
+    if (!mayConnect(u)) throw new ApiError(403, 'forbidden', 'You do not have the right to connect a mailbox. Ask the owner to give it to you.');
+    return u;
+  };
+  const requireOwner = (): Me => {
+    const u = me();
+    if (!isOwner(u)) throw new ApiError(403, 'forbidden', 'Only the owner can do that.');
+    return u;
+  };
+  const mailboxRow = (id: string) => db.prepare('SELECT * FROM mailboxes WHERE id = ?').get(id) as Row | undefined;
+  /** A mailbox the person may look after: their own, or any for the owner. Anyone else is told it does not exist. */
+  const ownMailbox = (u: Me, id: string): Row => {
+    const m = mailboxRow(id);
+    if (!m || (!isOwner(u) && m.connector_id !== u.id)) throw new ApiError(404, 'not_found', 'That mailbox is not known.');
+    return m;
+  };
+  /** An owner looking at mail that belongs to someone else's mailbox leaves a record, and the look is refused if the record cannot be written (MI-3). */
+  const auditOwnerRead = (u: Me, m: Row, what: string, detail: Record<string, unknown> = {}) => {
+    if (isOwner(u) && m.connector_id !== u.id) log('mailboxes', m.id, 'mail_owner_read', { what, mailbox: m.address, connector: m.connector_id, ...detail });
+  };
+
+  const publicMailbox = (m: Row, viewer: Me) => ({
+    id: m.id, provider: m.provider, address: m.address, displayName: m.display_name, access: m.access, status: m.status,
+    connectorId: m.connector_id, connectorName: (db.prepare('SELECT name FROM users WHERE id = ?').get(m.connector_id) as Row | undefined)?.name ?? null,
+    mine: m.connector_id === viewer.id,
+    approvedAt: m.approved_at, approvedBy: m.approved_by, backfillFrom: m.backfill_from, lastCheckedAt: m.last_checked_at, lastError: m.last_error,
+    createdAt: m.created_at, disconnectedAt: m.disconnected_at,
+    held: Number((db.prepare(`SELECT COUNT(*) n FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE g.mailbox_id = ? AND c.state = 'held'`).get(m.id) as Row).n),
+  });
+
+  // ---------------------------------------------------------------- mailboxes
+  /** Asks for a mailbox to be connected. Nothing is captured until the owner approves it (MI-4). Phase 2 calls this after Microsoft has confirmed the address. */
+  function requestMailbox(input: unknown) {
+    const u = requireConnecting();
+    const v = validate(requestMailboxInput, input);
+    if (db.prepare("SELECT 1 FROM mailboxes WHERE provider = 'microsoft' AND address = ? AND status <> 'disconnected'").get(v.address))
+      throw new ApiError(409, 'mailbox_exists', 'That mailbox is already connected to this company.');
+    return tx(() => {
+      const id = randomUUID();
+      db.prepare(`INSERT INTO mailboxes(id, provider, address, display_name, connector_id, access, status, created_at) VALUES (?, 'microsoft', ?, ?, ?, ?, 'waiting_approval', ?)`)
+        .run(id, v.address, v.displayName, u.id, v.access, now());
+      log('mailboxes', id, 'mailbox_requested', { address: v.address, access: v.access });
+      return publicMailbox(mailboxRow(id)!, u);
+    });
+  }
+
+  /** The owner sees every mailbox; a connector sees the ones they connected. Anyone else is refused. */
+  function listMailboxes() {
+    const u = requireConnecting();
+    const rows = (isOwner(u)
+      ? db.prepare('SELECT * FROM mailboxes ORDER BY created_at, address').all()
+      : db.prepare('SELECT * FROM mailboxes WHERE connector_id = ? ORDER BY created_at, address').all(u.id)) as Row[];
+    return rows.map((m) => publicMailbox(m, u));
+  }
+
+  /** The owner approves exactly the access level that was asked for. The day mail is taken from is fixed the first time (MI-12). */
+  function approveMailbox(id: string) {
+    const u = requireOwner();
+    const m = ownMailbox(u, id);
+    if (m.status !== 'waiting_approval') throw new ApiError(409, 'not_waiting', 'That mailbox is not waiting for approval.');
+    return tx(() => {
+      const at = now();
+      const from = m.backfill_from ?? fiscalYearStart();
+      db.prepare("UPDATE mailboxes SET status = 'approved', approved_by = ?, approved_at = ?, approved_access = access, backfill_from = ? WHERE id = ?").run(u.id, at, from, id);
+      log('mailboxes', id, 'mailbox_approved', { address: m.address, access: m.access, backfillFrom: from });
+      return publicMailbox(mailboxRow(id)!, u);
+    });
+  }
+
+  /** Changing the level of access sends the mailbox back to the owner for approval, and capture stops until it is approved (MI-4). */
+  function changeMailboxAccess(id: string, input: unknown) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, id);
+    const { access } = validate(changeMailAccessInput, input);
+    if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is disconnected.');
+    if (access === m.access) throw new ApiError(409, 'same_access', 'The mailbox already has that level of access.');
+    return tx(() => {
+      db.prepare("UPDATE mailboxes SET access = ?, status = 'waiting_approval', approved_by = NULL, approved_at = NULL, approved_access = NULL WHERE id = ?").run(access, id);
+      log('mailboxes', id, 'mailbox_access_changed', { address: m.address, from: m.access, to: access });
+      return publicMailbox(mailboxRow(id)!, u);
+    });
+  }
+
+  /**
+   * Disconnects a mailbox: capture stops and the stored position is dropped. What was captured stays, and so does every posted entry (MI-5). Held
+   * items go to the owner, who reviews them as the connector would. (Phase 2 also deletes the token from the hub's protected store.)
+   */
+  function disconnectMailbox(id: string) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, id);
+    if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is already disconnected.');
+    return tx(() => {
+      const owner = isOwner(u) ? u.id : earliestOwner();
+      db.prepare("UPDATE mailboxes SET status = 'disconnected', disconnected_at = ?, delta_token = NULL, connector_id = ? WHERE id = ?").run(now(), owner, id);
+      log('mailboxes', id, 'mailbox_disconnected', { address: m.address, heldToOwner: owner });
+      return publicMailbox(mailboxRow(id)!, u);
+    });
+  }
+
+  const earliestOwner = (): string => {
+    const o = db.prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY created_at, id LIMIT 1").get() as Row | undefined;
+    if (!o) throw new ApiError(409, 'no_owner', 'There is no active owner to hand the mailbox to.');
+    return o.id;
+  };
+  const fiscalYearStart = (): string => {
+    const t = ctx.today(); const month = ctx.fiscalYearStartMonth();
+    const y = Number(t.slice(0, 4)); const m = Number(t.slice(5, 7));
+    return `${m >= month ? y : y - 1}-${String(month).padStart(2, '0')}-01`;
+  };
+
+  /**
+   * Called before a person is deactivated or loses the connector right: every live mailbox they connected passes to the acting owner at once and
+   * capture goes on (MI-50). What is held for them is now the owner's, and the 7 days start again from the hand-over (MI-37). The database refuses to
+   * deactivate such a person any other way. Returns how many mailboxes moved.
+   */
+  function handOverMailboxes(fromUserId: string): number {
+    const owner = (() => { const u = db.prepare('SELECT id, role, active FROM users WHERE id = ?').get(actor()) as Row | undefined; return u && u.role === 'owner' && u.active === 1 && u.id !== fromUserId ? u.id : earliestOwnerExcept(fromUserId); })();
+    const boxes = db.prepare("SELECT id, address FROM mailboxes WHERE connector_id = ? AND status <> 'disconnected'").all(fromUserId) as Row[];
+    if (boxes.length === 0) return 0;
+    return tx(() => {
+      const restart = addDays(now(), HOLD_DAYS);
+      for (const b of boxes) {
+        db.prepare('UPDATE mailboxes SET connector_id = ? WHERE id = ?').run(owner, b.id);
+        const held = db.prepare(`UPDATE mail_captures SET release_at = ? WHERE state = 'held' AND release_at < ? AND message_id IN (SELECT id FROM mail_messages WHERE mailbox_id = ?)`).run(restart, restart, b.id);
+        log('mailboxes', b.id, 'mailbox_handed_over', { address: b.address, from: fromUserId, to: owner, heldRestarted: Number(held.changes) });
+      }
+      return boxes.length;
+    });
+  }
+  const earliestOwnerExcept = (userId: string): string => {
+    const o = db.prepare("SELECT id FROM users WHERE role = 'owner' AND active = 1 AND id <> ? ORDER BY created_at, id LIMIT 1").get(userId) as Row | undefined;
+    if (!o) throw new ApiError(409, 'no_owner', 'There is no other active owner to hand the mailbox to.');
+    return o.id;
+  };
+
+  // ---------------------------------------------------------------- senders
+  function setSenderRule(mailboxId: string, input: unknown) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    const v = validate(mailSenderRuleInput, input);
+    return tx(() => {
+      if (v.rule === null) {
+        db.prepare('DELETE FROM mail_senders WHERE mailbox_id = ? AND address = ?').run(m.id, v.address);
+      } else {
+        db.prepare(`INSERT INTO mail_senders(mailbox_id, address, domain, rule, set_by, set_at) VALUES (?,?,?,?,?,?)
+                    ON CONFLICT(mailbox_id, address) DO UPDATE SET rule = excluded.rule, set_by = excluded.set_by, set_at = excluded.set_at`)
+          .run(m.id, v.address, v.address.slice(v.address.indexOf('@') + 1), v.rule, u.id, now());
+      }
+      log('mailboxes', m.id, 'mail_sender_rule', { sender: v.address, rule: v.rule });
+      return listSenders(m.id);
+    });
+  }
+  function listSenders(mailboxId: string) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    return (db.prepare('SELECT address, domain, rule, set_by, set_at, suppressed_count, last_suppressed_at FROM mail_senders WHERE mailbox_id = ? ORDER BY address').all(m.id) as Row[])
+      .map((r) => ({ address: r.address, domain: r.domain, rule: r.rule, setBy: r.set_by, setAt: r.set_at, turnedAway: r.suppressed_count, lastTurnedAwayAt: r.last_suppressed_at }));
+  }
+
+  // ---------------------------------------------------------------- capture (the monitor calls this; nothing routes to it)
+  /**
+   * Records what one email brought. Safe to call again with the same email: a replay changes nothing (C1). The rules, in order:
+   *   - a sender with a "never" rule is turned away, and only a count is kept;
+   *   - mail from before the day the mailbox is taken from is skipped;
+   *   - every attachment is typed by its own bytes; one that is not a kept type, or is over the size limit, becomes a flag with no file;
+   *   - an identical file is stored once; a repeat in the SAME mailbox follows the file: released if a copy is released, rejected if every copy was;
+   *   - a sender the connector trusts skips the hold, but a file already rejected stays rejected;
+   *   - everything else is held for 7 days.
+   */
+  function recordCapture(input: CaptureInput): CaptureResult {
+    const m = mailboxRow(input.mailboxId);
+    if (!m) throw new ApiError(404, 'not_found', 'That mailbox is not known.');
+    if (m.status !== 'approved') throw new ApiError(409, 'mailbox_not_approved', 'Nothing is captured from a mailbox the owner has not approved.');
+    const sender = validate(mailAddress, input.senderAddress);
+    const received = new Date(input.receivedAt);
+    if (Number.isNaN(received.getTime())) throw new ApiError(422, 'validation_failed', 'The date the email arrived is not a date.');
+    const receivedAt = received.toISOString();
+    const rule = (db.prepare('SELECT rule FROM mail_senders WHERE mailbox_id = ? AND address = ?').get(m.id, sender) as Row | undefined)?.rule;
+    if (rule === 'never') {
+      db.prepare('UPDATE mail_senders SET suppressed_count = suppressed_count + 1, last_suppressed_at = ? WHERE mailbox_id = ? AND address = ?').run(now(), m.id, sender);
+      return { skipped: 'sender_never' };
+    }
+    if (receivedAt.slice(0, 10) < m.backfill_from) return { skipped: 'before_start' };
+
+    return tx(() => {
+      const at = now();
+      let message = db.prepare('SELECT id FROM mail_messages WHERE mailbox_id = ? AND provider_message_id = ?').get(m.id, input.providerMessageId) as Row | undefined;
+      const body = input.bodyText && input.bodyText.length > 0 ? input.bodyText : null;
+      if (!message) {
+        const id = randomUUID();
+        db.prepare(`INSERT INTO mail_messages(id, mailbox_id, provider_message_id, sender_address, sender_name, received_at, subject, original_folder_id, original_folder_name, body_text, captured_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(id, m.id, input.providerMessageId, sender, cleanText(input.senderName ?? '').slice(0, 200), receivedAt, cleanText(input.subject ?? '').slice(0, 300),
+            input.originalFolderId, cleanText(input.originalFolderName).slice(0, 255) || 'Inbox', body, at);
+        message = { id };
+      }
+      const out: Extract<CaptureResult, { messageId: string }> = { messageId: message.id, captures: [] };
+      for (const item of input.items) {
+        let flag: MailFlag = item.flag ?? 'none';
+        let documentId: string | null = null;
+        let fileName: string | null = null;
+        let fileType: string | null = null;
+        if (item.file) {
+          const f = item.file;
+          const type = f.data.length > MAX_FILE_BYTES ? null : sniffContentType(f.data);
+          if (f.data.length > MAX_FILE_BYTES) { flag = 'oversize'; fileName = cleanFileName(f.filename); fileType = cleanText(f.declaredType ?? '').slice(0, 100) || null; }
+          else if (!type) { flag = 'unsupported_attachment'; fileName = cleanFileName(f.filename); fileType = cleanText(f.declaredType ?? '').slice(0, 100) || null; }
+          else {
+            const sum = sha256(f.data);
+            const have = db.prepare('SELECT id FROM mail_documents WHERE sha256 = ?').get(sum) as Row | undefined;
+            documentId = have?.id ?? randomUUID();
+            if (!have) db.prepare('INSERT INTO mail_documents(id, filename, content_type, size, sha256, data, created_at) VALUES (?,?,?,?,?,?,?)').run(documentId, cleanFileName(f.filename), type, f.data.length, sum, f.data, at);
+          }
+        } else if (flag === 'body_document' && !body) {
+          throw new ApiError(422, 'validation_failed', 'A body document needs the text of the email.');
+        }
+        // A replay: this thing was already captured from this message.
+        const again = (documentId
+          ? db.prepare('SELECT id, state FROM mail_captures WHERE message_id = ? AND document_id = ?').get(message.id, documentId)
+          : db.prepare("SELECT id, state FROM mail_captures WHERE message_id = ? AND flag = ? AND COALESCE(file_name, '') = ?").get(message.id, flag, fileName ?? '')) as Row | undefined;
+        if (again) { out.captures.push({ id: again.id, state: again.state, flag, documentId, isNew: false }); continue; }
+
+        let state: 'held' | 'released' | 'rejected' = 'held';
+        let releasedBy: string | null = null; let reviewedBy: string | null = null;
+        const copies = documentId
+          ? (db.prepare(`SELECT c.state FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE c.document_id = ? AND g.mailbox_id = ?`).all(documentId, m.id) as Row[]).map((r) => r.state as string)
+          : [];
+        if (copies.includes('released')) { state = 'released'; releasedBy = 'linked'; }
+        else if (copies.length > 0 && copies.every((s) => s === 'rejected')) { state = 'rejected'; reviewedBy = m.connector_id; }
+        else if (rule === 'trusted') { state = 'released'; releasedBy = 'trusted'; }
+        const id = randomUUID();
+        db.prepare(`INSERT INTO mail_captures(id, message_id, kind, flag, state, held_at, release_at, released_at, released_by, reviewed_by, rejected_at, document_id, file_name, file_type)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(id, message.id, item.kind, flag, state, at, addDays(at, HOLD_DAYS), state === 'released' ? at : null, releasedBy, reviewedBy, state === 'rejected' ? at : null, documentId, fileName, fileType);
+        out.captures.push({ id, state, flag, documentId, isNew: true });
+      }
+      log('mailboxes', m.id, 'mail_captured', { messageId: message.id, captures: out.captures.filter((c) => c.isNew).length }, 'system');
+      return out;
+    });
+  }
+
+  // ---------------------------------------------------------------- reading captures
+  const captureRow = (c: Row) => ({
+    id: c.id, kind: c.kind, flag: c.flag, state: c.state, heldAt: c.held_at, releaseAt: c.state === 'held' ? c.release_at : null,
+    releasedAt: c.released_at, releasedBy: c.released_by, rejectedAt: c.rejected_at, flagResolvedAt: c.flag_resolved_at,
+    document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
+    fileName: c.file_name, fileType: c.file_type,
+    message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
+  });
+  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject
+    FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id LEFT JOIN mail_documents d ON d.id = c.document_id`;
+
+  /**
+   * What is waiting for the connector, grouped by sender so a whole sender can be confirmed or turned away in one action (MI-36). An owner reading
+   * another person's mailbox leaves a record first.
+   */
+  function listHeld(mailboxId: string) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    return tx(() => {
+      auditOwnerRead(u, m, 'held_captures');
+      const rows = db.prepare(`${CAPTURE_SELECT} WHERE g.mailbox_id = ? AND c.state = 'held' ORDER BY g.sender_address, g.received_at DESC, c.id`).all(m.id) as Row[];
+      const groups = new Map<string, { sender: string; senderName: string; trusted: boolean; items: ReturnType<typeof captureRow>[] }>();
+      const rules = new Map((db.prepare('SELECT address, rule FROM mail_senders WHERE mailbox_id = ?').all(m.id) as Row[]).map((r) => [r.address, r.rule]));
+      for (const r of rows) {
+        const g = groups.get(r.sender_address) ?? { sender: r.sender_address as string, senderName: r.sender_name as string, trusted: rules.get(r.sender_address) === 'trusted', items: [] as ReturnType<typeof captureRow>[] };
+        g.items.push(captureRow(r)); groups.set(r.sender_address, g);
+      }
+      return { mailboxId: m.id, bySender: [...groups.values()] };
+    });
+  }
+
+  /** Every capture from a mailbox in any state, for the connector and the owner (an owner reading another person's mailbox leaves a record). */
+  function listMailboxCaptures(mailboxId: string, state?: 'held' | 'released' | 'rejected') {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    return tx(() => {
+      auditOwnerRead(u, m, 'captures', { state: state ?? 'all' });
+      const rows = (state
+        ? db.prepare(`${CAPTURE_SELECT} WHERE g.mailbox_id = ? AND c.state = ? ORDER BY c.held_at DESC, c.id LIMIT 1000`).all(m.id, state)
+        : db.prepare(`${CAPTURE_SELECT} WHERE g.mailbox_id = ? ORDER BY c.held_at DESC, c.id LIMIT 1000`).all(m.id)) as Row[];
+      return rows.map(captureRow);
+    });
+  }
+
+  /** Released captures, for bookkeepers and the owner (MI-25, MI-48): the document, with the sender, date and subject of the message, never the body. */
+  function listDocuments() {
+    const u = me();
+    if (!(u.role === 'owner' || u.role === 'bookkeeper')) throw new ApiError(403, 'forbidden', 'Your role is not allowed to see captured documents.');
+    return (db.prepare(`${CAPTURE_SELECT} WHERE c.state = 'released' ORDER BY c.released_at DESC, c.id LIMIT 1000`).all() as Row[]).map((r) => {
+      const x = captureRow(r);
+      return { ...x, heldAt: undefined, releaseAt: undefined };
+    });
+  }
+
+  /**
+   * The file of one capture. Who may have it depends on where the capture is: a released one goes to bookkeepers and the owner (and to the
+   * connector of its mailbox); a held or rejected one only to the connector of its mailbox and the owner, who leaves a record.
+   */
+  function getCaptureFile(captureId: string) {
+    const u = me();
+    const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
+    if (!c) {
+      if (!mayConnect(u) && u.role !== 'bookkeeper') throw new ApiError(403, 'forbidden', 'Your role is not allowed to see captured documents.');
+      throw new ApiError(404, 'not_found', 'That document is not known.');
+    }
+    const m = mailboxRow(c.mailbox_id)!;
+    const connectorOfIt = m.connector_id === u.id;
+    const seesReleased = u.role === 'owner' || u.role === 'bookkeeper' || connectorOfIt;
+    const allowed = c.state === 'released' ? seesReleased : (isOwner(u) || connectorOfIt);
+    if (!allowed) {
+      if (u.role === 'viewer' && !mayConnect(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to see captured documents.');
+      throw new ApiError(404, 'not_found', 'That document is not known.');
+    }
+    if (!c.document_id) throw new ApiError(404, 'not_found', 'That capture has no file.');
+    return tx(() => {
+      if (c.state !== 'released') auditOwnerRead(u, m, 'document_file', { captureId: c.id });
+      const d = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+      return { filename: d.filename as string, contentType: d.content_type as string, data: d.data as Buffer };
+    });
+  }
+
+  // ---------------------------------------------------------------- the hold
+  /** The connector (or the owner) confirms that the named captures are financial documents: they go to the bookkeepers (MI-23, MI-26). Only those named. */
+  function confirmCaptures(mailboxId: string, input: unknown) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    const { ids } = validate(mailCaptureIdsInput, input);
+    return tx(() => {
+      const at = now();
+      const done: string[] = [];
+      for (const id of ids) {
+        const c = ownHeld(m.id, id);
+        db.prepare("UPDATE mail_captures SET state = 'released', released_at = ?, released_by = ?, reviewed_by = ? WHERE id = ?").run(at, u.id, u.id, c.id);
+        done.push(c.id);
+      }
+      log('mailboxes', m.id, 'mail_captures_confirmed', { ids: done });
+      return { confirmed: done.length };
+    });
+  }
+
+  /**
+   * The connector says the named captures are not financial: they are rejected and never shown to bookkeepers (MI-19). With `neverSender`, that sender
+   * is also set to "never capture" in the same action (MI-36). (Phase 2 also puts the email back in the folder it came from.)
+   */
+  function rejectCaptures(mailboxId: string, input: unknown) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    const { ids, neverSender } = validate(rejectCapturesInput, input);
+    return tx(() => {
+      const at = now();
+      const done: string[] = [];
+      for (const id of ids) {
+        const c = ownHeld(m.id, id);
+        db.prepare("UPDATE mail_captures SET state = 'rejected', rejected_at = ?, reviewed_by = ? WHERE id = ?").run(at, u.id, c.id);
+        done.push(c.id);
+      }
+      if (neverSender) {
+        db.prepare(`INSERT INTO mail_senders(mailbox_id, address, domain, rule, set_by, set_at) VALUES (?,?,?,'never',?,?)
+                    ON CONFLICT(mailbox_id, address) DO UPDATE SET rule = 'never', set_by = excluded.set_by, set_at = excluded.set_at`)
+          .run(m.id, neverSender, neverSender.slice(neverSender.indexOf('@') + 1), u.id, at);
+      }
+      log('mailboxes', m.id, 'mail_captures_rejected', { ids: done, neverSender: neverSender ?? null });
+      return { rejected: done.length };
+    });
+  }
+  /** One held capture of this mailbox, or the reason it cannot be acted on. */
+  const ownHeld = (mailboxId: string, captureId: string): Row => {
+    const c = db.prepare(`SELECT c.id, c.state FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE c.id = ? AND g.mailbox_id = ?`).get(captureId, mailboxId) as Row | undefined;
+    if (!c) throw new ApiError(404, 'not_found', 'One of those items is not in this mailbox.');
+    if (c.state !== 'held') throw new ApiError(409, 'not_held', 'One of those items has already been decided.');
+    return c;
+  };
+
+  /**
+   * Releases every held capture whose time is up, to the bookkeepers (MI-23). The program does this; no person is acting, so the audit trail says
+   * "system". `at` is the program's clock; the monitor passes its checked time in Phase 2 (a clock that jumped is held back there, D3).
+   */
+  function releaseDue(at: string = now()): { released: number } {
+    return tx(() => {
+      const due = db.prepare("SELECT c.id, g.mailbox_id FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE c.state = 'held' AND c.release_at <= ? ORDER BY c.release_at, c.id").all(at) as Row[];
+      for (const c of due) db.prepare("UPDATE mail_captures SET state = 'released', released_at = ?, released_by = 'auto' WHERE id = ?").run(at, c.id);
+      if (due.length) log('mail_captures', 'auto_release', 'mail_auto_release', { count: due.length, ids: due.slice(0, 200).map((c) => c.id) }, 'system');
+      return { released: due.length };
+    });
+  }
+
+  /**
+   * What the health check looks at (docs/MAIL-INTAKE-PHASE-1.md section 5). The database refuses most of these as they would happen; this proves they
+   * did not happen some other way (a restored copy, a file edited outside the program).
+   */
+  function healthProblems() {
+    const documents: string[] = [];
+    for (const d of db.prepare('SELECT id, filename, content_type, size, sha256, data FROM mail_documents').all() as Row[]) {
+      const data = d.data as Buffer;
+      if (data.length !== d.size) documents.push(`${d.filename}: its size is not the size recorded`);
+      else if (sha256(data) !== d.sha256) documents.push(`${d.filename}: its contents no longer match its fingerprint`);
+      else if (sniffContentType(data) !== d.content_type && !(d.content_type === 'text/csv')) documents.push(`${d.filename}: it is not the type it says it is`);
+    }
+    const mailboxes: string[] = [];
+    for (const b of db.prepare("SELECT address, connector_id, status, approved_by, access, approved_access FROM mailboxes WHERE status <> 'disconnected'").all() as Row[]) {
+      const c = db.prepare('SELECT role, active, connector FROM users WHERE id = ?').get(b.connector_id) as Row | undefined;
+      if (!c || c.active !== 1 || !(c.role === 'owner' || c.connector === 1)) mailboxes.push(`${b.address}: nobody who may connect it is looking after it`);
+      if (b.status === 'approved') {
+        const a = db.prepare('SELECT role, active FROM users WHERE id = ?').get(b.approved_by) as Row | undefined;
+        if (!a || a.role !== 'owner') mailboxes.push(`${b.address}: it was not approved by an owner`);
+        if (b.access !== b.approved_access) mailboxes.push(`${b.address}: its access is not the access that was approved`);
+      }
+    }
+    const captures: string[] = [];
+    const strayed = db.prepare(`SELECT COUNT(*) n FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id
+      WHERE c.state = 'released' AND c.released_by = 'auto' AND c.released_at < c.release_at`).get() as Row;
+    if (Number(strayed.n) > 0) captures.push(`${strayed.n} capture(s) were released by the program before their 7 days were over`);
+    const overdue = db.prepare("SELECT COUNT(*) n FROM mail_captures WHERE state = 'held' AND release_at < ?").get(iso(Date.parse(now()) - DAY_MS)) as Row;
+    const overdueCount = Number(overdue.n);
+    const filings: string[] = [];
+    const bad = db.prepare(`SELECT COUNT(*) n FROM mail_filings f JOIN mailboxes b ON b.id = f.mailbox_id WHERE b.access <> 'full' AND f.state IN ('pending','done')`).get() as Row;
+    if (Number(bad.n) > 0) filings.push(`${bad.n} filing(s) in a mailbox that is not approved with full access`);
+    const orphanFile = db.prepare('SELECT COUNT(*) n FROM mail_captures WHERE document_id IS NOT NULL AND document_id NOT IN (SELECT id FROM mail_documents)').get() as Row;
+    if (Number(orphanFile.n) > 0) captures.push(`${orphanFile.n} capture(s) point to a file that is missing`);
+    return { documents, mailboxes, captures, filings, overdue: overdueCount };
+  }
+
+  const api = {
+    requestMailbox, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailboxes,
+    setSenderRule, listSenders,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, releaseDue,
+  };
+  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems };
+}

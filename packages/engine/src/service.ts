@@ -36,6 +36,7 @@ export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
 import type { CheckpointStore } from './checkpoints.ts';
 import type { SecretStore } from './secrets.ts';
+import { createMail } from './mail.ts';
 import { createAi } from './ai-service.ts';
 
 /** Run a shared schema. This is the engine's own, independent re-validation of every input. */
@@ -848,13 +849,15 @@ export function createService(
     /** Changes whenever the picture does, so screens know when to fetch it again. Null when there is no picture. */
     avatarVersion: string | null;
     role: string; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean;
+    /** May connect a mailbox (an owner always may). */
+    connector: boolean;
   };
   const autoId = () => (db.prepare('SELECT auto_sign_in_user_id AS id FROM company_settings WHERE id = 1').get() as Row | undefined)?.id as string | null | undefined;
   const publicUser = (r: Row): PublicUser => ({
     id: r.id, username: r.username, name: r.name, firstName: r.first_name ?? null, lastName: r.last_name ?? null,
     initials: initialsOf(r.first_name ?? null, r.last_name ?? null, r.username), avatarVersion: r.avatar_sha256 ? String(r.avatar_sha256).slice(0, 16) : null,
     role: r.role, active: r.active === 1,
-    hasPassword: !!r.password_hash, createdAt: r.created_at ?? null, autoSignIn: r.id === (autoId() ?? null),
+    hasPassword: !!r.password_hash, createdAt: r.created_at ?? null, autoSignIn: r.id === (autoId() ?? null), connector: r.connector === 1,
   });
   const userById = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
   const sha = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -1110,9 +1113,9 @@ export function createService(
     return tx(() => {
       const id = randomUUID();
       const shown = shownName(u.firstName, u.lastName, u.username);
-      db.prepare('INSERT INTO users(id, name, first_name, last_name, username, role, active, password_hash, created_at) VALUES (?,?,?,?,?,?,1,?,?)')
-        .run(id, shown, u.firstName, u.lastName, u.username, u.role, u.password ? hashPassword(u.password) : null, now());
-      log('users', id, 'create', { username: u.username, name: shown, firstName: u.firstName, lastName: u.lastName, role: u.role, passwordSet: !!u.password });
+      db.prepare('INSERT INTO users(id, name, first_name, last_name, username, role, active, password_hash, created_at, connector) VALUES (?,?,?,?,?,?,1,?,?,?)')
+        .run(id, shown, u.firstName, u.lastName, u.username, u.role, u.password ? hashPassword(u.password) : null, now(), u.connector ? 1 : 0);
+      log('users', id, 'create', { username: u.username, name: shown, firstName: u.firstName, lastName: u.lastName, role: u.role, passwordSet: !!u.password, connector: !!u.connector });
       return publicUser(userById(id)!);
     });
   }
@@ -1124,6 +1127,7 @@ export function createService(
     const patch = validate(updateUserInput, input);
     const role = patch.role ?? before.role;
     const active = patch.active ?? before.active === 1;
+    const connector = patch.connector ?? before.connector === 1;
     if (before.role === 'owner' && before.active === 1 && (role !== 'owner' || !active)) {
       const others = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1 AND id <> ?").get(id) as Row;
       if (Number(others.n) === 0) throw new ApiError(409, 'last_owner', 'There must always be at least one active owner.');
@@ -1131,10 +1135,13 @@ export function createService(
     if (!active && id === autoId())
       throw new ApiError(409, 'auto_sign_in_user', 'This user is signed in automatically. Choose another automatic user or turn automatic sign-in off first.');
     return tx(() => {
-      db.prepare('UPDATE users SET role = ?, active = ? WHERE id = ?').run(role, active ? 1 : 0, id);
+      // Someone who stops being able to connect a mailbox hands what they connected to the owner first, and capture goes on (MI-50).
+      const mayStillConnect = active && (role === 'owner' || connector);
+      const handed = mayStillConnect ? 0 : mail.handOverMailboxes(id);
+      db.prepare('UPDATE users SET role = ?, active = ?, connector = ? WHERE id = ?').run(role, active ? 1 : 0, connector ? 1 : 0, id);
       if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       if (role !== before.role) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-      log('users', id, 'update', { before: { name: before.name, role: before.role, active: before.active === 1 }, after: { name: before.name, role, active } });
+      log('users', id, 'update', { before: { name: before.name, role: before.role, active: before.active === 1, connector: before.connector === 1 }, after: { name: before.name, role, active, connector }, mailboxesHandedOver: handed });
       return publicUser(userById(id)!);
     });
   }
@@ -1289,6 +1296,8 @@ export function createService(
   });
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
+
+  const mail = createMail({ db, tx, validate, log, actor, now, today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
@@ -1709,6 +1718,18 @@ export function createService(
     add('bank_links', 'Every bank line that was matched or turned into an entry still agrees with it', bankProblems.links.length === 0,
       bankProblems.links.length ? bankProblems.links.slice(0, 3).join('; ') : 'Bank lines agree with the books');
 
+    const mailProblems = mail.healthProblems();
+    add('mail_mailboxes', 'Every connected mailbox was approved by an owner, at the access it uses, and has someone who may look after it', mailProblems.mailboxes.length === 0,
+      mailProblems.mailboxes.length ? mailProblems.mailboxes.slice(0, 3).join('; ') : 'Mailboxes are in order');
+    add('mail_documents', 'Every file captured from mail is still exactly what was captured', mailProblems.documents.length === 0,
+      mailProblems.documents.length ? mailProblems.documents.slice(0, 3).join('; ') : 'Captured files are intact');
+    add('mail_captures', 'Every capture is held, released or rejected the way the rules say', mailProblems.captures.length === 0,
+      mailProblems.captures.length ? mailProblems.captures.slice(0, 3).join('; ') : 'Captures are in order');
+    add('mail_hold', 'Nothing has been held for more than a day past its 7 days', mailProblems.overdue === 0,
+      mailProblems.overdue ? `${mailProblems.overdue} held item(s) are overdue for release: the program that releases them is not running` : 'Nothing is overdue');
+    add('mail_filings', 'Mail is moved only in a mailbox approved with full access', mailProblems.filings.length === 0,
+      mailProblems.filings.length ? mailProblems.filings.join('; ') : 'No mail was moved where it should not be');
+
     const badYears: number[] = [];
     for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
       const nonZero = balances({ to: fy.end_date as string }).some((r) => (r.type === 'revenue' || r.type === 'expense') && r.balance !== 0n);
@@ -1776,6 +1797,7 @@ export function createService(
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,
+    ...mail.api,
     startBillDrop: billScan.start, billDropProgress: billScan.progress,
     /** What this computer can do that depends on the system: reading scans and the on-device model. For the screens to say so plainly, instead of failing later. */
     capabilities: () => ({ platform: process.platform, ocr: ocrStatus(), localModel: { name: 'Apple Intelligence', ...appleReady() } }),
