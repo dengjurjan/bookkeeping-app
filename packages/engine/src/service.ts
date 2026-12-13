@@ -36,6 +36,7 @@ export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
 import type { CheckpointStore } from './checkpoints.ts';
 import type { SecretStore } from './secrets.ts';
+import { createMicrosoftClient, type MicrosoftClient } from './mail-microsoft.ts';
 import { createMail } from './mail.ts';
 import { createAi } from './ai-service.ts';
 
@@ -119,7 +120,7 @@ let dummyHash: string | null = null; // used so a missing user takes as long to 
 
 export function createService(
   db: Db,
-  opts: { /** True while this computer serves other computers (hub mode): nobody is ever signed in automatically then. */ hubMode?: () => boolean; deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore; secrets?: SecretStore; /** Whether Apple's on-device model can be chosen on this computer. Tests on other systems pass () => true. */ appleSupported?: () => boolean } = {},
+  opts: { /** True while this computer serves other computers (hub mode): nobody is ever signed in automatically then. */ hubMode?: () => boolean; deviceId?: string; today?: () => string; clock?: () => Date; init?: CompanyInit; strictActor?: boolean; checkpoints?: CheckpointStore; secrets?: SecretStore; /** Microsoft's sign-in service; tests pass a stand-in so nothing reaches the network. */ microsoft?: MicrosoftClient; /** Whether Apple's on-device model can be chosen on this computer. Tests on other systems pass () => true. */ appleSupported?: () => boolean } = {},
 ) {
   const deviceId = opts.deviceId ?? 'device-local';
   const now = () => (opts.clock ? opts.clock() : new Date()).toISOString();
@@ -1297,7 +1298,7 @@ export function createService(
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
 
-  const mail = createMail({ db, tx, validate, log, actor, now, today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
+  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
@@ -1798,6 +1799,8 @@ export function createService(
     ...dataio.api,
     ...bank.api,
     ...mail.api,
+    /** A working access token for a mailbox, for the monitor only: never reachable from a route (the token never leaves the hub). */
+    mailAccessToken: mail.accessToken,
     startBillDrop: billScan.start, billDropProgress: billScan.progress,
     /** What this computer can do that depends on the system: reading scans and the on-device model. For the screens to say so plainly, instead of failing later. */
     capabilities: () => ({ platform: process.platform, ocr: ocrStatus(), localModel: { name: 'Apple Intelligence', ...appleReady() } }),

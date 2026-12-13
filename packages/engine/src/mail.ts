@@ -18,8 +18,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
+import type { SecretStore } from './secrets.ts';
+import { accountAddress, MicrosoftError, type MailAccess, type MicrosoftClient } from './mail-microsoft.ts';
 import {
-  changeMailAccessInput, cleanText, mailAddress, mailCaptureIdsInput, mailSenderRuleInput, rejectCapturesInput, requestMailboxInput,
+  changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailSenderRuleInput, rejectCapturesInput,
 } from '../../shared/src/schemas.ts';
 
 type Row = Record<string, any>;
@@ -77,6 +79,11 @@ export type MailCtx = {
   validate: <T>(schema: ZodType<T>, input: unknown) => T;
   log: (table: string, recordId: string, action: string, detail: unknown, asUser?: string) => void;
   actor: () => string;
+  /** Runs a step as a given person: after a wait for Microsoft the request's own sign-in context has ended. */
+  as: <T>(userId: string, fn: () => T) => T;
+  /** Where this computer keeps sign-in tokens, outside every company file (secrets.ts). Null when nothing can keep them safely. */
+  secrets: SecretStore | null;
+  microsoft: MicrosoftClient;
   now: () => string;
   today: () => string;
   /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
@@ -84,9 +91,10 @@ export type MailCtx = {
 };
 
 export function createMail(ctx: MailCtx) {
-  const { db, tx, validate, log, actor, now } = ctx;
+  const { db, tx, validate, log, actor, now, secrets, microsoft } = ctx;
   const iso = (ms: number) => new Date(ms).toISOString();
   const addDays = (at: string, days: number) => iso(new Date(at).getTime() + days * DAY_MS);
+  const clockMs = () => Date.parse(now());
   const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
   // ---------------------------------------------------------------- who is asking
@@ -125,25 +133,132 @@ export function createMail(ctx: MailCtx) {
     id: m.id, provider: m.provider, address: m.address, displayName: m.display_name, access: m.access, status: m.status,
     connectorId: m.connector_id, connectorName: (db.prepare('SELECT name FROM users WHERE id = ?').get(m.connector_id) as Row | undefined)?.name ?? null,
     mine: m.connector_id === viewer.id,
+    signedInAt: m.signed_in_at, needsSignIn: m.status !== 'disconnected' && m.signed_in_access !== m.access,
     approvedAt: m.approved_at, approvedBy: m.approved_by, backfillFrom: m.backfill_from, lastCheckedAt: m.last_checked_at, lastError: m.last_error,
     createdAt: m.created_at, disconnectedAt: m.disconnected_at,
     held: Number((db.prepare(`SELECT COUNT(*) n FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id WHERE g.mailbox_id = ? AND c.state = 'held'`).get(m.id) as Row).n),
   });
 
   // ---------------------------------------------------------------- mailboxes
-  /** Asks for a mailbox to be connected. Nothing is captured until the owner approves it (MI-4). Phase 2 calls this after Microsoft has confirmed the address. */
-  function requestMailbox(input: unknown) {
+  // ---------------------------------------------------------------- signing in to Microsoft (MI-1, MI-2)
+  // A mailbox is created by a sign-in, never by typing an address: Microsoft confirms which account it is, and only then does the mailbox wait for the owner.
+  // The device code and the tokens are never written to the company file or its log. The code waits here in memory, the tokens in secrets.ts.
+  type Signin = { id: string; userId: string; access: MailAccess; mailboxId: string | null; deviceCode: string; expiresAt: number; nextPollAt: number; intervalMs: number };
+  const signins = new Map<string, Signin>();
+  const MAX_SIGNINS = 5;
+  const tokenName = (mailboxId: string) => `mt-${mailboxId.replace(/-/g, '')}`;
+  type Stored = { refresh: string; access: string; expiresAt: number };
+  const needVault = (): SecretStore => {
+    if (!secrets) throw new ApiError(409, 'no_vault', 'This computer cannot keep a sign-in safely, so a mailbox cannot be connected here.');
+    return secrets;
+  };
+  const sweepSignins = () => { const t = clockMs(); for (const [k, v] of signins) if (v.expiresAt <= t) signins.delete(k); };
+
+  /** Starts a Microsoft sign-in. The person goes to the address shown and types the code; Books asks only for the level of access chosen (MI-2). */
+  async function startSignIn(input: unknown) {
     const u = requireConnecting();
-    const v = validate(requestMailboxInput, input);
-    if (db.prepare("SELECT 1 FROM mailboxes WHERE provider = 'microsoft' AND address = ? AND status <> 'disconnected'").get(v.address))
-      throw new ApiError(409, 'mailbox_exists', 'That mailbox is already connected to this company.');
-    return tx(() => {
-      const id = randomUUID();
-      db.prepare(`INSERT INTO mailboxes(id, provider, address, display_name, connector_id, access, status, created_at) VALUES (?, 'microsoft', ?, ?, ?, ?, 'waiting_approval', ?)`)
-        .run(id, v.address, v.displayName, u.id, v.access, now());
-      log('mailboxes', id, 'mailbox_requested', { address: v.address, access: v.access });
-      return publicMailbox(mailboxRow(id)!, u);
+    const v = validate(startSignInInput, input);
+    needVault();
+    let access: MailAccess = v.access;
+    if (v.mailboxId) {
+      const m = ownMailbox(u, v.mailboxId);
+      if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is disconnected. Connect it afresh.');
+      access = m.access; // signing in again never changes the level of access
+    }
+    sweepSignins();
+    if ([...signins.values()].filter((x) => x.userId === u.id).length >= MAX_SIGNINS) throw new ApiError(429, 'too_many_signins', 'Finish or wait out the sign-ins you started first.');
+    let code;
+    try { code = await microsoft.startDeviceCode(access); }
+    catch (e) { throw new ApiError(502, 'microsoft_unreachable', e instanceof MicrosoftError ? e.message : 'Microsoft could not be reached.'); }
+    const id = randomUUID();
+    const at = clockMs();
+    signins.set(id, { id, userId: u.id, access, mailboxId: v.mailboxId ?? null, deviceCode: code.deviceCode, expiresAt: at + code.expiresInSeconds * 1000, nextPollAt: at + code.intervalSeconds * 1000, intervalMs: code.intervalSeconds * 1000 });
+    return { id, userCode: code.userCode, verificationUri: code.verificationUri, expiresInSeconds: code.expiresInSeconds, intervalSeconds: code.intervalSeconds };
+  }
+
+  /**
+   * Asks whether the person has finished signing in. Safe to call as often as the screen likes: Microsoft is asked no more often than it allows.
+   * Done means Books now holds the tokens, and the mailbox (new, or the one signed in again) is waiting for the owner or ready to capture.
+   */
+  async function checkSignIn(signinId: string) {
+    const u = requireConnecting();
+    sweepSignins();
+    const s = signins.get(signinId);
+    if (!s || s.userId !== u.id) throw new ApiError(404, 'not_found', 'That sign-in is not known, or it has run out. Start again.');
+    const at = clockMs();
+    if (at < s.nextPollAt) return { status: 'pending' as const };
+    let r;
+    try { r = await microsoft.pollDeviceCode(s.deviceCode, s.access); }
+    catch (e) { throw new ApiError(502, 'microsoft_unreachable', e instanceof MicrosoftError ? e.message : 'Microsoft could not be reached.'); }
+    if (r.status === 'pending' || r.status === 'slow_down') { s.intervalMs += r.status === 'slow_down' ? 5000 : 0; s.nextPollAt = clockMs() + s.intervalMs; return { status: 'pending' as const }; }
+    signins.delete(s.id); // the code is good for one answer only
+    if (r.status === 'declined' || r.status === 'expired') return { status: r.status };
+    const who = u.id;
+    const stored: Stored = { refresh: r.tokens.refreshToken, access: r.tokens.accessToken, expiresAt: r.tokens.expiresAt };
+    // The wait above ended the request's own sign-in context: finish as the same person, and only if they may still do it.
+    return ctx.as(who, () => {
+      const me2 = requireConnecting();
+      const account = accountAddress(r.tokens.idToken);
+      if (!account) throw new ApiError(422, 'account_unreadable', 'Microsoft did not say which mailbox signed in, or its address cannot be used here.');
+      return s.mailboxId ? finishReconnect(me2, s, account, stored) : finishNew(me2, s, account, stored);
     });
+  }
+
+  function finishNew(u: Me, s: Signin, account: { address: string; name: string }, stored: Stored) {
+    if (db.prepare("SELECT 1 FROM mailboxes WHERE provider = 'microsoft' AND address = ? AND status <> 'disconnected'").get(account.address))
+      throw new ApiError(409, 'mailbox_exists', 'That mailbox is already connected to this company.');
+    const id = randomUUID();
+    const vault = needVault();
+    vault.set(tokenName(id), JSON.stringify(stored));
+    try {
+      tx(() => {
+        db.prepare(`INSERT INTO mailboxes(id, provider, address, display_name, connector_id, access, status, signed_in_at, signed_in_access, created_at) VALUES (?, 'microsoft', ?, ?, ?, ?, 'waiting_approval', ?, ?, ?)`)
+          .run(id, account.address, account.name, u.id, s.access, now(), s.access, now());
+        log('mailboxes', id, 'mailbox_requested', { address: account.address, access: s.access, signedIn: true });
+      });
+    } catch (e) { vault.delete(tokenName(id)); throw e; }
+    return { status: 'done' as const, mailbox: publicMailbox(mailboxRow(id)!, u) };
+  }
+
+  function finishReconnect(u: Me, s: Signin, account: { address: string; name: string }, stored: Stored) {
+    const m = ownMailbox(u, s.mailboxId!);
+    if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is disconnected. Connect it afresh.');
+    if (m.access !== s.access) throw new ApiError(409, 'access_changed', 'The level of access changed while you were signing in. Start again.');
+    // Signing in as a different account would hand this mailbox's place to someone else's mail.
+    if (account.address !== m.address) throw new ApiError(409, 'wrong_account', `That sign-in was for a different mailbox. Sign in as ${m.address}.`);
+    const vault = needVault();
+    const before = vault.get(tokenName(m.id));
+    vault.set(tokenName(m.id), JSON.stringify(stored));
+    try {
+      tx(() => {
+        db.prepare("UPDATE mailboxes SET signed_in_at = ?, signed_in_access = ?, last_error = NULL, status = CASE status WHEN 'needs_reconnect' THEN 'approved' ELSE status END WHERE id = ?").run(now(), s.access, m.id);
+        log('mailboxes', m.id, 'mailbox_signed_in', { address: m.address, access: s.access, reconnected: m.status === 'needs_reconnect' });
+      });
+    } catch (e) { if (before) vault.set(tokenName(m.id), before); else vault.delete(tokenName(m.id)); throw e; }
+    return { status: 'done' as const, mailbox: publicMailbox(mailboxRow(m.id)!, u) };
+  }
+
+  /**
+   * A working access token for the mailbox, for the monitor (Phase 2b) and never for a screen. It refreshes when the token is about to lapse. When Microsoft says
+   * the sign-in is no longer good, the mailbox is marked "needs reconnect" and capture waits for the connector to sign in again; a Microsoft outage is only noted.
+   */
+  async function accessToken(mailboxId: string): Promise<string | null> {
+    const m = mailboxRow(mailboxId);
+    if (!m || (m.status !== 'approved') || !m.signed_in_access) return null;
+    const vault = secrets; if (!vault) return null;
+    let st: Stored | null = null;
+    try { const raw = vault.get(tokenName(mailboxId)); st = raw ? JSON.parse(raw) as Stored : null; } catch { st = null; }
+    const markReconnect = (why: string) => tx(() => {
+      db.prepare("UPDATE mailboxes SET status = 'needs_reconnect', last_error = ? WHERE id = ? AND status = 'approved'").run(why, mailboxId);
+      log('mailboxes', mailboxId, 'mailbox_needs_reconnect', { address: m.address, why }, 'system');
+    });
+    if (!st || typeof st.refresh !== 'string' || typeof st.access !== 'string') { markReconnect('sign_in_missing'); return null; }
+    if (st.expiresAt - 60_000 > clockMs()) return st.access;
+    const r = await microsoft.refresh(st.refresh, m.signed_in_access as MailAccess);
+    if (r.status === 'rejected') { markReconnect('sign_in_expired'); return null; }
+    if (r.status === 'unreachable') { db.prepare("UPDATE mailboxes SET last_error = 'microsoft_unreachable' WHERE id = ? AND status = 'approved'").run(mailboxId); return null; }
+    vault.set(tokenName(mailboxId), JSON.stringify({ refresh: r.tokens.refreshToken, access: r.tokens.accessToken, expiresAt: r.tokens.expiresAt } satisfies Stored));
+    return r.tokens.accessToken;
   }
 
   /** The owner sees every mailbox; a connector sees the ones they connected. Anyone else is refused. */
@@ -160,6 +275,7 @@ export function createMail(ctx: MailCtx) {
     const u = requireOwner();
     const m = ownMailbox(u, id);
     if (m.status !== 'waiting_approval') throw new ApiError(409, 'not_waiting', 'That mailbox is not waiting for approval.');
+    if (!m.signed_in_at || m.signed_in_access !== m.access) throw new ApiError(409, 'sign_in_needed', 'Microsoft has not confirmed this mailbox at the level of access asked for. The connector must sign in again first.');
     return tx(() => {
       const at = now();
       const from = m.backfill_from ?? fiscalYearStart();
@@ -177,7 +293,10 @@ export function createMail(ctx: MailCtx) {
     if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is disconnected.');
     if (access === m.access) throw new ApiError(409, 'same_access', 'The mailbox already has that level of access.');
     return tx(() => {
-      db.prepare("UPDATE mailboxes SET access = ?, status = 'waiting_approval', approved_by = NULL, approved_at = NULL, approved_access = NULL WHERE id = ?").run(access, id);
+      // Moving down never leaves a sign-in that could change mail on a mailbox now meant to be read only: it is dropped, and the connector signs in afresh (MI-2).
+      const drop = access === 'read_only' && m.signed_in_access === 'full';
+      db.prepare("UPDATE mailboxes SET access = ?, status = 'waiting_approval', approved_by = NULL, approved_at = NULL, approved_access = NULL, signed_in_at = CASE WHEN ? THEN NULL ELSE signed_in_at END, signed_in_access = CASE WHEN ? THEN NULL ELSE signed_in_access END WHERE id = ?").run(access, drop ? 1 : 0, drop ? 1 : 0, id);
+      if (drop) secrets?.delete(tokenName(id));
       log('mailboxes', id, 'mailbox_access_changed', { address: m.address, from: m.access, to: access });
       return publicMailbox(mailboxRow(id)!, u);
     });
@@ -185,7 +304,7 @@ export function createMail(ctx: MailCtx) {
 
   /**
    * Disconnects a mailbox: capture stops and the stored position is dropped. What was captured stays, and so does every posted entry (MI-5). Held
-   * items go to the owner, who reviews them as the connector would. (Phase 2 also deletes the token from the hub's protected store.)
+   * items go to the owner, who reviews them as the connector would. The sign-in token is deleted from the hub's protected store.
    */
   function disconnectMailbox(id: string) {
     const u = requireConnecting();
@@ -193,7 +312,8 @@ export function createMail(ctx: MailCtx) {
     if (m.status === 'disconnected') throw new ApiError(409, 'disconnected', 'That mailbox is already disconnected.');
     return tx(() => {
       const owner = isOwner(u) ? u.id : earliestOwner();
-      db.prepare("UPDATE mailboxes SET status = 'disconnected', disconnected_at = ?, delta_token = NULL, connector_id = ? WHERE id = ?").run(now(), owner, id);
+      db.prepare("UPDATE mailboxes SET status = 'disconnected', disconnected_at = ?, delta_token = NULL, signed_in_at = NULL, signed_in_access = NULL, last_error = NULL, connector_id = ? WHERE id = ?").run(now(), owner, id);
+      secrets?.delete(tokenName(id));
       log('mailboxes', id, 'mailbox_disconnected', { address: m.address, heldToOwner: owner });
       return publicMailbox(mailboxRow(id)!, u);
     });
@@ -562,9 +682,9 @@ export function createMail(ctx: MailCtx) {
   }
 
   const api = {
-    requestMailbox, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
+    startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
     recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, releaseDue,
   };
-  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems };
+  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken };
 }

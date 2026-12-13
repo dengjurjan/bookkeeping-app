@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
 import { sniffContentType, HOLD_DAYS, MAX_FILE_BYTES } from '../src/mail.ts';
 import { secureOwner } from './support.ts';
+import { fakeMicrosoft, memorySecrets } from './mail-fake.ts';
 
 const PW = 'a long enough passphrase 1';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n');
@@ -18,7 +19,10 @@ const EXE = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00]);
 function world() {
   let now = Date.parse('2026-06-30T12:00:00.000Z');
   const db = openDb(':memory:');
-  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10) });
+  let clockNow = () => 0;
+  const ms = fakeMicrosoft(() => clockNow());
+  const secrets = memorySecrets();
+  const svc = createService(db, { clock: () => new Date(now), today: () => new Date(now).toISOString().slice(0, 10), secrets, microsoft: ms.client });
   secureOwner(svc);
   const OWNER = 'user-owner';
   const mk = (username: string, role: 'owner' | 'bookkeeper' | 'viewer', connector = false) => svc.createUser({ username, role, password: PW, connector }).id;
@@ -27,10 +31,27 @@ function world() {
   const vi = mk('vivian', 'viewer'); // a viewer without it
   const vc = mk('victor', 'viewer', true); // a viewer with it
   const as = <T>(id: string, fn: () => T) => svc.as(id, fn);
+  clockNow = () => now;
   const advanceDays = (d: number) => { now += d * 24 * 3600 * 1000; };
-  const request = (by: string, address = 'ap@example.com', access: 'read_only' | 'full' = 'read_only') => as(by, () => svc.requestMailbox({ address, access }));
-  const approved = (by: string, address = 'ap@example.com', access: 'read_only' | 'full' = 'read_only') => {
-    const m = request(by, address, access);
+  /** Connects a mailbox the way a person does: Microsoft's sign-in, then the mailbox waits for the owner. */
+  const request = async (by: string, address = 'ap@example.com', access: 'read_only' | 'full' = 'read_only') => {
+    ms.account = { address, name: '' };
+    const s = await as(by, () => svc.startSignIn({ access }));
+    now += (ms.intervalSeconds + 1) * 1000; // Microsoft is asked no sooner than it allows
+    const r = await as(by, () => svc.checkSignIn(s.id)) as { status: string; mailbox?: any };
+    assert.equal(r.status, 'done');
+    return r.mailbox as { id: string; status: string; address: string; connectorId: string };
+  };
+  /** Signs in again to a mailbox that exists (the level of access stays whatever the mailbox has). */
+  const signInAgain = async (by: string, mailboxId: string, address?: string) => {
+    const addr = address ?? (db.prepare('SELECT address FROM mailboxes WHERE id = ?').get(mailboxId) as { address: string }).address;
+    ms.account = { address: addr, name: '' };
+    const s = await as(by, () => svc.startSignIn({ access: 'read_only', mailboxId }));
+    now += (ms.intervalSeconds + 1) * 1000;
+    return await as(by, () => svc.checkSignIn(s.id)) as { status: string; mailbox?: any };
+  };
+  const approved = async (by: string, address = 'ap@example.com', access: 'read_only' | 'full' = 'read_only') => {
+    const m = await request(by, address, access);
     as(OWNER, () => svc.approveMailbox(m.id));
     return m.id;
   };
@@ -40,30 +61,32 @@ function world() {
       mailboxId, providerMessageId: o.id ?? `msg-${++seq}`, senderAddress: o.sender ?? 'billing@vendor.com', senderName: 'Vendor Billing', receivedAt: o.at ?? '2026-06-20T10:00:00Z',
       subject: 'Your invoice', originalFolderId: 'inbox-id', originalFolderName: 'Inbox', bodyText: o.body, items: items.map((i) => ({ kind: i.kind ?? 'invoice', ...i })),
     }) as Extract<ReturnType<typeof svc.recordCapture>, { messageId: string }>;
-  return { db, svc, OWNER, ann, bo, vi, vc, as, advanceDays, request, approved, capture, nowIso: () => new Date(now).toISOString() };
+  return { db, svc, ms, secrets, signInAgain, OWNER, ann, bo, vi, vc, as, advanceDays, request, approved, capture, nowIso: () => new Date(now).toISOString() };
 }
+const refusedAsync = async (fn: () => Promise<unknown>, status: number, why?: string) =>
+  assert.rejects(fn, (e: { status?: number; code?: string }) => e.status === status && (why === undefined || e.code === why), `expected ${status}${why ? ' ' + why : ''}`);
 const refused = (fn: () => unknown, status: number, why?: string) =>
   assert.throws(fn, (e: { status?: number; code?: string }) => e.status === status && (why === undefined || e.code === why), `expected ${status}${why ? ' ' + why : ''}`);
 const dbRefuses = (fn: () => unknown, text: RegExp) => assert.throws(fn, (e: Error) => text.test(e.message));
 const count = (db: any, sql: string, ...a: unknown[]) => Number(db.prepare(sql).get(...a).n);
 
-test('P1 the connector right: owners always may, others only with the right, and the flag is in the audit trail', () => {
+test('P1 the connector right: owners always may, others only with the right, and the flag is in the audit trail', async () => {
   const w = world();
-  refused(() => w.request(w.bo), 403, 'forbidden'); // a bookkeeper without the right
-  refused(() => w.request(w.vi), 403, 'forbidden');
-  assert.equal(w.request(w.ann, 'a@example.com').status, 'waiting_approval');
-  assert.equal(w.request(w.vc, 'v@example.com').connectorId, w.vc, 'a viewer with the right may connect');
-  assert.equal(w.request(w.OWNER, 'o@example.com').connectorId, w.OWNER, 'an owner may with or without the flag');
-  refused(() => w.request(w.ann, 'A@Example.com'), 409, 'mailbox_exists'); // the same address, in another case
+  await refusedAsync(() => w.request(w.bo), 403, 'forbidden'); // a bookkeeper without the right
+  await refusedAsync(() => w.request(w.vi), 403, 'forbidden');
+  assert.equal((await w.request(w.ann, 'a@example.com')).status, 'waiting_approval');
+  assert.equal((await w.request(w.vc, 'v@example.com')).connectorId, w.vc, 'a viewer with the right may connect');
+  assert.equal((await w.request(w.OWNER, 'o@example.com')).connectorId, w.OWNER, 'an owner may with or without the flag');
+  await refusedAsync(() => w.request(w.ann, 'A@Example.com'), 409, 'mailbox_exists'); // the same address, in another case
   // only someone who manages users can give or take the right
   refused(() => w.as(w.ann, () => w.svc.updateUser(w.bo, { connector: true })), 403);
   assert.equal(w.as(w.OWNER, () => w.svc.updateUser(w.bo, { connector: true })).connector, true);
   assert.ok(w.svc.listAudit().some((a: any) => a.table === 'users' && /connector/.test(JSON.stringify(a.detail ?? a))), 'the change is recorded');
 });
 
-test('P1 nothing is captured, in the service or the database, until an owner approves the mailbox', () => {
+test('P1 nothing is captured, in the service or the database, until an owner approves the mailbox', async () => {
   const w = world();
-  const m = w.request(w.ann);
+  const m = await w.request(w.ann);
   refused(() => w.capture(m.id, [{ file: { filename: 'a.pdf', data: PDF } }]), 409, 'mailbox_not_approved');
   dbRefuses(() => w.db.prepare("INSERT INTO mail_messages(id, mailbox_id, provider_message_id, sender_address, received_at, original_folder_id, original_folder_name, captured_at) VALUES ('x', ?, 'p', 'a@b.co', '2026-06-20T00:00:00Z', 'f', 'Inbox', '2026-06-20T00:00:00Z')").run(m.id), /owner has not approved/);
   refused(() => w.as(w.ann, () => w.svc.approveMailbox(m.id)), 403); // the connector cannot approve their own
@@ -76,14 +99,16 @@ test('P1 nothing is captured, in the service or the database, until an owner app
   refused(() => w.as(w.OWNER, () => w.svc.approveMailbox(m.id)), 409, 'not_waiting');
 });
 
-test('P1 a changed level of access stops capture until the owner approves it again, and the database agrees', () => {
+test('P1 a changed level of access stops capture until the owner approves it again, and the database agrees', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const changed = w.as(w.ann, () => w.svc.changeMailboxAccess(id, { access: 'full' }));
   assert.equal(changed.status, 'waiting_approval');
   assert.equal(changed.approvedAt, null);
   refused(() => w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]), 409, 'mailbox_not_approved');
   refused(() => w.as(w.ann, () => w.svc.changeMailboxAccess(id, { access: 'full' })), 409, 'same_access');
+  refused(() => w.as(w.OWNER, () => w.svc.approveMailbox(id)), 409, 'sign_in_needed'); // Microsoft has not yet consented to the higher level
+  await w.signInAgain(w.ann, id);
   w.as(w.OWNER, () => w.svc.approveMailbox(id));
   const row = w.db.prepare('SELECT access, approved_access, backfill_from FROM mailboxes WHERE id = ?').get(id) as any;
   assert.deepEqual(row, { access: 'full', approved_access: 'full', backfill_from: '2026-01-01' });
@@ -93,10 +118,10 @@ test('P1 a changed level of access stops capture until the owner approves it aga
   dbRefuses(() => w.db.prepare('DELETE FROM mailboxes WHERE id = ?').run(id), /never deleted/);
 });
 
-test('P1 who sees what: a connector sees their own, the owner everything and leaves a record, bookkeepers only what is released', () => {
+test('P1 who sees what: a connector sees their own, the owner everything and leaves a record, bookkeepers only what is released', async () => {
   const w = world();
-  const a = w.approved(w.ann, 'ann@example.com');
-  const v = w.approved(w.vc, 'vic@example.com');
+  const a = await w.approved(w.ann, 'ann@example.com');
+  const v = await w.approved(w.vc, 'vic@example.com');
   const cap = w.capture(a, [{ file: { filename: 'inv.pdf', data: PDF } }]).captures[0];
   // held: the connector and the owner may see it; bookkeepers, viewers and other connectors may not
   assert.equal(w.as(w.ann, () => w.svc.listHeld(a)).bySender[0].items.length, 1);
@@ -118,7 +143,7 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   assert.equal(w.as(w.OWNER, () => w.svc.getCaptureFile(cap.id)).data.equals(PDF), true);
   assert.equal(count(w.db, "SELECT COUNT(*) n FROM change_log WHERE action = 'mail_owner_read'"), before + 2);
   const own = w.OWNER;
-  const m3 = w.approved(own, 'own@example.com');
+  const m3 = await w.approved(own, 'own@example.com');
   const c3 = w.capture(m3, [{ file: { filename: 'o.pdf', data: PDF2 } }]).captures[0];
   w.as(own, () => w.svc.listHeld(m3)); w.as(own, () => w.svc.getCaptureFile(c3.id));
   assert.equal(count(w.db, "SELECT COUNT(*) n FROM change_log WHERE action = 'mail_owner_read'"), before + 2, 'the owner reading their own mailbox leaves no extra record');
@@ -136,7 +161,7 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   assert.equal(w.as(w.vc, () => w.svc.getCaptureFile(vcap.id)).data.equals(PNG), true);
 });
 
-test('P1 a file is typed by its own bytes, never by its name; what is not kept becomes a flag with no file', () => {
+test('P1 a file is typed by its own bytes, never by its name; what is not kept becomes a flag with no file', async () => {
   assert.equal(sniffContentType(PDF), 'application/pdf');
   assert.equal(sniffContentType(PNG), 'image/png');
   assert.equal(sniffContentType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0])), 'image/jpeg');
@@ -144,7 +169,7 @@ test('P1 a file is typed by its own bytes, never by its name; what is not kept b
   assert.equal(sniffContentType(EXE), null);
   assert.equal(sniffContentType(Buffer.alloc(0)), null);
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const r = w.capture(id, [
     { file: { filename: 'invoice.jpg', data: PDF } }, // a PDF with a picture's name: kept as a PDF
     { file: { filename: 'update.pdf', data: EXE } }, // a program with a PDF's name: not kept
@@ -166,13 +191,13 @@ test('P1 a file is typed by its own bytes, never by its name; what is not kept b
   dbRefuses(() => w.db.prepare('DELETE FROM mail_documents').run(), /never deleted/);
 });
 
-test('P1 everything is held at first, for 7 days, and then released by the program, never earlier', () => {
+test('P1 everything is held at first, for 7 days, and then released by the program, never earlier', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const c = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   assert.equal(c.state, 'held');
   const row = () => w.db.prepare('SELECT state, release_at, released_by FROM mail_captures WHERE id = ?').get(c.id) as any;
-  assert.equal(new Date(row().release_at).getTime() - Date.parse('2026-06-30T12:00:00.000Z'), HOLD_DAYS * 24 * 3600 * 1000);
+  assert.equal(new Date(row().release_at).getTime() - Date.parse(w.nowIso()), HOLD_DAYS * 24 * 3600 * 1000);
   assert.equal(w.svc.releaseDue().released, 0, 'nothing is due yet');
   w.advanceDays(HOLD_DAYS - 1);
   assert.equal(w.svc.releaseDue().released, 0);
@@ -185,9 +210,9 @@ test('P1 everything is held at first, for 7 days, and then released by the progr
   assert.equal(w.as(w.bo, () => w.svc.listDocuments()).length, 1);
 });
 
-test('P1 a decision is final: nothing is reopened, rejected, released again or edited, and the hold only moves later', () => {
+test('P1 a decision is final: nothing is reopened, rejected, released again or edited, and the hold only moves later', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const [a, b] = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }, { file: { filename: 'b.pdf', data: PDF2 } }]).captures;
   refused(() => w.as(w.bo, () => w.svc.confirmCaptures(id, { ids: [a.id] })), 403); // not a connector
   refused(() => w.as(w.vc, () => w.svc.confirmCaptures(id, { ids: [a.id] })), 404);
@@ -208,13 +233,13 @@ test('P1 a decision is final: nothing is reopened, rejected, released again or e
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='released', released_at=?, released_by=?, reviewed_by=? WHERE id=?").run(w.nowIso(), w.bo, w.bo, c.id), /connector or an owner/);
   dbRefuses(() => w.db.prepare("UPDATE mail_captures SET state='rejected', rejected_at=?, reviewed_by=? WHERE id=?").run(w.nowIso(), w.vi, c.id), /connector or an owner/);
   refused(() => w.as(w.ann, () => w.svc.confirmCaptures(id, { ids: ['not-there'] })), 404);
-  const other = w.approved(w.OWNER, 'other@example.com');
+  const other = await w.approved(w.OWNER, 'other@example.com');
   refused(() => w.as(w.OWNER, () => w.svc.confirmCaptures(other, { ids: [c.id] })), 404, 'not_found'); // an item of another mailbox
 });
 
-test('P1 a replayed email changes nothing, and an unchanged file is stored once', () => {
+test('P1 a replayed email changes nothing, and an unchanged file is stored once', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const first = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }], { id: 'same' });
   const again = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }], { id: 'same' });
   assert.equal(again.messageId, first.messageId);
@@ -230,10 +255,10 @@ test('P1 a replayed email changes nothing, and an unchanged file is stored once'
   assert.equal(count(w.db, 'SELECT COUNT(*) n FROM mail_captures WHERE document_id IS NOT NULL'), 2);
 });
 
-test('P1 a repeat of a file follows that file inside one mailbox, and another mailbox decides for itself', () => {
+test('P1 a repeat of a file follows that file inside one mailbox, and another mailbox decides for itself', async () => {
   const w = world();
-  const a = w.approved(w.ann, 'a@example.com');
-  const b = w.approved(w.vc, 'b@example.com');
+  const a = await w.approved(w.ann, 'a@example.com');
+  const b = await w.approved(w.vc, 'b@example.com');
   const file = (n: string, d = PDF) => [{ file: { filename: n, data: d } }];
   const first = w.capture(a, file('1.pdf')).captures[0];
   // still held: the repeat is held with the same wait
@@ -261,9 +286,9 @@ test('P1 a repeat of a file follows that file inside one mailbox, and another ma
     SELECT 'forged', message_id, 'invoice', 'none', 'released', '2026-06-30T00:00:00.000Z', '2026-07-07T00:00:00.000Z', '2026-06-30T00:00:00.000Z', 'linked', document_id FROM mail_captures WHERE id = ?`).run(lone.id), /held until the connector/);
 });
 
-test('P1 a trusted sender skips the hold, a never sender is turned away with only a count, and a rejected file stays rejected', () => {
+test('P1 a trusted sender skips the hold, a never sender is turned away with only a count, and a rejected file stays rejected', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   w.as(w.ann, () => w.svc.setSenderRule(id, { address: 'Trusted@Vendor.com', rule: 'trusted' }));
   w.as(w.ann, () => w.svc.setSenderRule(id, { address: 'spam@junk.io', rule: 'never' }));
   refused(() => w.as(w.bo, () => w.svc.setSenderRule(id, { address: 'x@y.io', rule: 'never' })), 403);
@@ -290,17 +315,17 @@ test('P1 a trusted sender skips the hold, a never sender is turned away with onl
   dbRefuses(() => w.db.prepare("INSERT INTO mail_senders(mailbox_id, address, domain, rule, set_by, set_at) VALUES (?, 'q@r.com', 'r.com', 'trusted', ?, '2026-06-30T00:00:00.000Z')").run(id, w.bo), /connector or an owner/);
 });
 
-test('P1 mail from before the start day is skipped, and the database refuses it too', () => {
+test('P1 mail from before the start day is skipped, and the database refuses it too', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   assert.deepEqual(w.capture(id, [{ file: { filename: 'old.pdf', data: PDF } }], { at: '2025-12-31T23:00:00Z' }), { skipped: 'before_start' });
   assert.equal(count(w.db, 'SELECT COUNT(*) n FROM mail_messages'), 0);
   dbRefuses(() => w.db.prepare("INSERT INTO mail_messages(id, mailbox_id, provider_message_id, sender_address, received_at, original_folder_id, original_folder_name, captured_at) VALUES ('o', ?, 'p', 'a@b.co', '2025-06-01T00:00:00Z', 'f', 'Inbox', '2026-06-30T00:00:00.000Z')").run(id), /before the day/);
 });
 
-test('P1 a person who connects a mailbox cannot be removed or lose the right until it passes to the owner, and capture goes on', () => {
+test('P1 a person who connects a mailbox cannot be removed or lose the right until it passes to the owner, and capture goes on', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const held = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   w.advanceDays(5);
   dbRefuses(() => w.db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(w.ann), /hand it to the owner/);
@@ -322,9 +347,9 @@ test('P1 a person who connects a mailbox cannot be removed or lose the right unt
   dbRefuses(() => w.db.prepare('UPDATE mailboxes SET connector_id = ? WHERE id = ?').run(w.vi, id), /handed only to/);
 });
 
-test('P1 disconnecting: the connector or the owner may; captures stay and held items go to the owner; it cannot be revived', () => {
+test('P1 disconnecting: the connector or the owner may; captures stay and held items go to the owner; it cannot be revived', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const held = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   w.as(w.ann, () => w.svc.setSenderRule(id, { address: 'x@y.io', rule: 'never' }));
   refused(() => w.as(w.bo, () => w.svc.disconnectMailbox(id)), 403);
@@ -339,13 +364,13 @@ test('P1 disconnecting: the connector or the owner may; captures stay and held i
   dbRefuses(() => w.db.prepare("UPDATE mailboxes SET status='approved', disconnected_at=NULL WHERE id=?").run(id), /disconnected mailbox is connected afresh|CHECK/);
   assert.deepEqual(w.as(w.OWNER, () => w.svc.confirmCaptures(id, { ids: [held.id] })), { confirmed: 1 });
   // the same address can be connected afresh
-  assert.equal(w.request(w.ann).status, 'waiting_approval');
+  assert.equal((await w.request(w.ann)).status, 'waiting_approval');
 });
 
-test('P1 filings are only for a full mailbox, belong to its own mail, and are never deleted', () => {
+test('P1 filings are only for a full mailbox, belong to its own mail, and are never deleted', async () => {
   const w = world();
-  const ro = w.approved(w.ann, 'ro@example.com', 'read_only');
-  const full = w.approved(w.ann, 'full@example.com', 'full');
+  const ro = await w.approved(w.ann, 'ro@example.com', 'read_only');
+  const full = await w.approved(w.ann, 'full@example.com', 'full');
   const cRo = w.capture(ro, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   const cFull = w.capture(full, [{ file: { filename: 'b.pdf', data: PDF2 } }]).captures[0];
   const ins = (cap: string, mailbox: string) => w.db.prepare("INSERT INTO mail_filings(id, capture_id, mailbox_id, from_folder_id, from_folder_name, to_folder, state, at) VALUES (?, ?, ?, 'f', 'Inbox', 'Invoices', 'pending', '2026-06-30T00:00:00.000Z')").run(`f-${cap}-${mailbox}`, cap, mailbox);
@@ -361,23 +386,23 @@ test('P1 filings are only for a full mailbox, belong to its own mail, and are ne
   dbRefuses(() => w.db.prepare('DELETE FROM mail_filings').run(), /never deleted/);
 });
 
-test('P1 no secret has a place in the records, and every mail address is stored in one form', () => {
+test('P1 no secret has a place in the records, and every mail address is stored in one form', async () => {
   const w = world();
   const cols = (t: string) => (w.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
   for (const t of ['mailboxes', 'mail_senders', 'mail_messages', 'mail_captures', 'mail_documents', 'mail_filings'])
     for (const c of cols(t)) assert.equal(/password|secret|access_token|refresh_token|device_code|user_code|credential/i.test(c), false, `${t}.${c}`);
   // the only "token" kept is the position in the mailbox (a delta link), which opens nothing
   assert.deepEqual(cols('mailboxes').filter((c) => /token/.test(c)), ['delta_token']);
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   dbRefuses(() => w.db.prepare("UPDATE mailboxes SET address = 'UPPER@example.com' WHERE id = ?").run(id), /keeps its address|CHECK/);
-  refused(() => w.request(w.ann, 'not an address'), 422);
-  refused(() => w.request(w.ann, 'a@b@c.com'), 422);
-  assert.equal(w.request(w.ann, '  New@Example.COM ').address, 'new@example.com');
+  await refusedAsync(() => w.request(w.ann, 'not an address'), 422);
+  await refusedAsync(() => w.request(w.ann, 'a@b@c.com'), 422);
+  assert.equal((await w.request(w.ann, '  New@Example.COM ')).address, 'new@example.com');
 });
 
-test('P1 the books check covers mail: healthy when the rules held, and it says so when the program that releases held mail has stopped', () => {
+test('P1 the books check covers mail: healthy when the rules held, and it says so when the program that releases held mail has stopped', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]);
   const mailChecks = () => w.svc.checkBooks().checks.filter((c: any) => c.id.startsWith('mail_'));
   assert.deepEqual(mailChecks().map((c: any) => c.id), ['mail_mailboxes', 'mail_documents', 'mail_captures', 'mail_hold', 'mail_filings']);
@@ -388,9 +413,9 @@ test('P1 the books check covers mail: healthy when the rules held, and it says s
   assert.equal(mailChecks().find((c: any) => c.id === 'mail_hold')!.ok, true);
 });
 
-test('P1 a connector may hand their own mailbox to the owner; the owner cannot, and nobody hands over another person\'s', () => {
+test('P1 a connector may hand their own mailbox to the owner; the owner cannot, and nobody hands over another person\'s', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const held = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   w.advanceDays(5);
   refused(() => w.as(w.vc, () => w.svc.handOverMailbox(id)), 404, 'not_found');
@@ -406,9 +431,9 @@ test('P1 a connector may hand their own mailbox to the owner; the owner cannot, 
   refused(() => w.as(w.ann, () => w.svc.handOverMailbox(id)), 404, 'not_found');
 });
 
-test('P1 a flag is marked done once, by people who may see documents, and stays on record', () => {
+test('P1 a flag is marked done once, by people who may see documents, and stays on record', async () => {
   const w = world();
-  const id = w.approved(w.ann);
+  const id = await w.approved(w.ann);
   const link = w.capture(id, [{ flag: 'link_only', kind: 'unknown' }]).captures[0];
   const plain = w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]).captures[0];
   refused(() => w.as(w.bo, () => w.svc.resolveFlag(link.id)), 404, 'not_found'); // still held

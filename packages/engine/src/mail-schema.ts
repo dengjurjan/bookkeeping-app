@@ -287,3 +287,32 @@ BEGIN SELECT RAISE(ABORT, 'that is not a step a filing can take'); END;
 CREATE TRIGGER mail_filings_never_deleted BEFORE DELETE ON mail_filings
 BEGIN SELECT RAISE(ABORT, 'a filing is never deleted: it is how a move is undone'); END;
 `;
+
+// Migration 24: Microsoft sign-in (Phase 2). A mailbox is now created by a sign-in, so its address is one Microsoft confirmed, and the owner can approve only
+// a mailbox that has signed in at the level of access asked for. The tokens themselves are still NOT here: only the day and level of the last sign-in.
+export const MAIL_SIGNIN_MIGRATION = `
+ALTER TABLE mailboxes ADD COLUMN signed_in_at TEXT CHECK(signed_in_at IS NULL OR signed_in_at GLOB ${ISO});
+-- The level of access that the sign-in's consent covers. Moving a mailbox to a higher level needs a new sign-in, because Microsoft asks for consent again (MI-2).
+ALTER TABLE mailboxes ADD COLUMN signed_in_access TEXT CHECK(signed_in_access IS NULL OR signed_in_access IN ('read_only','full'));
+
+CREATE TRIGGER mailboxes_signin_pair_insert BEFORE INSERT ON mailboxes
+WHEN (NEW.signed_in_at IS NULL) <> (NEW.signed_in_access IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a sign-in has both a day and a level of access'); END;
+CREATE TRIGGER mailboxes_signin_pair_update BEFORE UPDATE OF signed_in_at, signed_in_access ON mailboxes
+WHEN (NEW.signed_in_at IS NULL) <> (NEW.signed_in_access IS NULL)
+BEGIN SELECT RAISE(ABORT, 'a sign-in has both a day and a level of access'); END;
+
+CREATE TRIGGER mailboxes_approve_needs_signin BEFORE UPDATE ON mailboxes
+WHEN NEW.status = 'approved' AND OLD.status = 'waiting_approval' AND (NEW.signed_in_at IS NULL OR NEW.signed_in_access IS NOT NEW.access)
+BEGIN SELECT RAISE(ABORT, 'a mailbox can be approved only after Microsoft has confirmed it at the level of access asked for'); END;
+CREATE TRIGGER mailboxes_reconnect_needs_signin BEFORE UPDATE ON mailboxes
+WHEN NEW.status = 'approved' AND OLD.status = 'needs_reconnect'
+  AND (NEW.signed_in_at IS NULL OR NEW.signed_in_access IS NOT NEW.access OR NEW.signed_in_at IS OLD.signed_in_at)
+BEGIN SELECT RAISE(ABORT, 'a mailbox is reconnected only by signing in again'); END;
+CREATE TRIGGER mailboxes_signin_only_while_live BEFORE UPDATE OF signed_in_at ON mailboxes
+WHEN NEW.signed_in_at IS NOT NULL AND NEW.status = 'disconnected'
+BEGIN SELECT RAISE(ABORT, 'a disconnected mailbox holds no sign-in'); END;
+CREATE TRIGGER mailboxes_disconnect_drops_signin BEFORE UPDATE OF status ON mailboxes
+WHEN NEW.status = 'disconnected' AND (NEW.signed_in_at IS NOT NULL OR NEW.signed_in_access IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'disconnecting a mailbox ends its sign-in'); END;
+`;

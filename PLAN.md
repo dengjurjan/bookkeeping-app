@@ -564,6 +564,7 @@ Status: planning only, agreed in a design conversation on 2026-12-13. No code ex
 | MI-48 | Viewers | Released captures are visible to bookkeepers and the owner, not viewers. |
 | MI-49 | The message reference | A bookkeeper sees the sender, date and subject of the message a document came from; never the body unless the body is the document. |
 | MI-50 | A connector who leaves | The owner becomes the connector at once and capture continues; held items go to the owner and the 7-day timer restarts (MI-37). This replaces the pause in the first reading of MI-37. |
+| MI-51 | Sign-in order (2026-12-13) | A mailbox is made by signing in, never by typing an address. The connector signs in on microsoft.com, Books confirms the account, and only then does the mailbox wait for the owner. The owner can approve only a mailbox confirmed at the access level asked for. Moving up to full needs a new sign-in (new consent); moving down to read only deletes the broader token. The device code lives only in the hub's memory and the tokens only in the hub's protected store. |
 
 ### 15.3 Draft mail rights (settled in `docs/MAIL-INTAKE-PHASE-1.md` section 4)
 
@@ -609,7 +610,7 @@ Status: planning only, agreed in a design conversation on 2026-12-13. No code ex
 - **Always-on Mac.** Monitoring stops if the Mac sleeps or the app is not running. The app launches at login and shows when it last checked.
 - **Extraction accuracy** on real invoices, receipts and statements is untested. Phase 3 should start with a test set of the owner's own documents.
 - **Remote clients over a VPN.** Local discovery (multicast DNS) does not cross a routed tunnel, so a client needs to join the hub by typed address. Whether Books' join flow supports that is not yet checked. The VPN is one layer, not the only one.
-- **App registration.** The owner confirms the existing Microsoft app registration is multi-tenant and supports personal accounts (MI-41). Not yet checked: that public client flows are allowed, which device-code sign-in needs. Nobody has inspected the registration itself.
+- **App registration.** Client ID `c15feff7-b5ac-4fa9-a77d-473777b9481f`. Checked 2026-12-13: Microsoft accepted a device-code request for it, so public client flows are on. Not yet checked with a real sign-in: a personal Outlook.com account and a work account, and the `Mail.Read` / `Mail.ReadWrite` consent for each.
 - **Porting Postmark** to the shared package is real work. Postmark's Rust parts (Microsoft sign-in, Graph proxy, the Codex client, the cleanup journal) become TypeScript adapters.
 
 ### 15.7 Test document set (supplied by the owner)

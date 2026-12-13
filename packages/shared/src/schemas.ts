@@ -489,6 +489,8 @@ export const requestMailboxInput = z.object({
   displayName: text(120).optional().transform((v) => v ?? ''),
   access: mailAccess,
 });
+/** Starts a Microsoft sign-in: a new mailbox at the level of access asked for, or signing in again to one that exists (which keeps its level). */
+export const startSignInInput = z.object({ access: mailAccess, mailboxId: recordId.optional() });
 export const changeMailAccessInput = z.object({ access: mailAccess });
 /** Items acted on by id: only the ones named, never "everything from this sender from now on" (MI-36). */
 export const mailCaptureIdsInput = z.object({ ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time') });

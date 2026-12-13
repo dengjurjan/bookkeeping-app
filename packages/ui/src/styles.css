@@ -548,3 +548,7 @@ td.inline-ledger table { font-size: 13px; }
 .ib:hover::after, .ib:focus-visible::after { display: block; }
 .mailtable .ib::after { left: auto; right: 0; transform: none; }
 .mail .listbar { margin-bottom: 8px; }
+.usercode { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 28px; letter-spacing: 0.18em; font-weight: 700; padding: 10px 14px; border: 1px solid var(--line); background: var(--bg); display: inline-block; user-select: all; margin: 0 0 12px; }
+.signincode a { color: var(--accent); }
+
+.codeRow { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; } .codeRow .usercode { margin: 0; }

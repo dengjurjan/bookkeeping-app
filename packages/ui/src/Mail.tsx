@@ -17,7 +17,7 @@ type Access = 'read_only' | 'full';
 type MailboxStatus = 'waiting_approval' | 'approved' | 'needs_reconnect' | 'disconnected';
 export type Mailbox = {
   id: string; address: string; displayName: string; access: Access; status: MailboxStatus; connectorId: string; connectorName: string | null; mine: boolean;
-  approvedAt: string | null; backfillFrom: string | null; lastCheckedAt: string | null; lastError: string | null; createdAt: string; held: number;
+  signedInAt: string | null; needsSignIn: boolean; approvedAt: string | null; backfillFrom: string | null; lastCheckedAt: string | null; lastError: string | null; createdAt: string; held: number;
 };
 type Flag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
 type Kind = 'invoice' | 'receipt' | 'statement' | 'unknown';
@@ -77,7 +77,7 @@ function AddBtn({ noun, onClick, disabled, title }: { noun: string; onClick: () 
 }
 const Chip = ({ tone, children }: { tone?: 'ok' | 'warn' | 'bad' | 'info'; children: React.ReactNode }) => <span className={'chip mailchip' + (tone ? ' ' + tone : '')}>{children}</span>;
 const statusChip = (m: Mailbox) =>
-  m.status === 'approved' ? <Chip tone="ok">Approved</Chip> : m.status === 'waiting_approval' ? <Chip tone="warn">Waiting for approval</Chip>
+  m.status === 'approved' ? <Chip tone="ok">Approved</Chip> : m.status === 'waiting_approval' ? (m.needsSignIn ? <Chip tone="warn">Sign-in needed</Chip> : <Chip tone="warn">Waiting for approval</Chip>)
   : m.status === 'needs_reconnect' ? <Chip tone="bad">Sign in again</Chip> : <Chip>Disconnected</Chip>;
 
 /** Keeps an element to the height left below it, so the tables inside it scroll and the page itself does not. */
@@ -158,7 +158,7 @@ export function MailScreen({ me, companyName, onChanged }: { me: PublicUser; com
 
 // ---------------------------------------------------------------- Mailboxes
 function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] | null; onChanged: () => void }) {
-  const [dialog, setDialog] = useState<{ kind: 'connect' } | { kind: 'approve' | 'access' | 'handover'; box: Mailbox } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: 'connect' } | { kind: 'approve' | 'access' | 'handover' | 'signin'; box: Mailbox } | null>(null);
   const owner = me.role === 'owner';
   const run = async (fn: () => Promise<unknown>, done: string) => { try { await fn(); toast(done); onChanged(); } catch (e) { toast(e instanceof ApiFailure ? e.message : 'Something went wrong.', 'warn'); } };
   const disconnect = async (m: Mailbox, word: 'Disconnect' | 'Decline') => {
@@ -171,16 +171,17 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
       <div className="mailhead"><h1>Mailboxes</h1><span className="spacer" /><AddBtn noun="Mailbox" onClick={() => setDialog({ kind: 'connect' })} /></div>
       <p className="muted mailsub">Books reads these mailboxes to find invoices, receipts and statements. Nothing is captured until the owner approves a mailbox, and sign-in details stay on the hub computer, never in the company file.</p>
       {boxes === null && <span className="muted">Loading…</span>}
-      {boxes && shown.length === 0 && <div className="card mailempty"><b>No mailbox is connected yet.</b><p className="muted" style={{ margin: '4px 0 0' }}>Use + Mailbox to ask for one. The owner approves it before anything is captured.</p></div>}
+      {boxes && shown.length === 0 && <div className="card mailempty"><b>No mailbox is connected yet.</b><p className="muted" style={{ margin: '4px 0 0' }}>Use + Mailbox to sign in with Microsoft. The owner approves it before anything is captured.</p></div>}
       {shown.map((m) => (
         <div key={m.id} className="card mailbox">
           <div className="row">
             <b className="mailaddr">{m.address}</b>{statusChip(m)}<Chip>{ACCESS[m.access]}</Chip>
             <span className="spacer" />
-            {m.status === 'waiting_approval' && owner && <><IconBtn icon="x" label="Decline" kind="danger" onClick={() => disconnect(m, 'Decline')} /><IconBtn icon="check" label={`Approve ${m.access === 'full' ? 'full access' : 'read only access'}`} kind="primary" onClick={() => setDialog({ kind: 'approve', box: m })} /></>}
+            {m.status === 'waiting_approval' && m.needsSignIn && (m.mine || owner) && <IconBtn icon="refresh" label="Sign in with Microsoft" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}
+            {m.status === 'waiting_approval' && owner && <><IconBtn icon="x" label="Decline" kind="danger" onClick={() => disconnect(m, 'Decline')} /><IconBtn icon="check" label={m.needsSignIn ? 'Waiting for the connector to sign in' : `Approve ${m.access === 'full' ? 'full access' : 'read only access'}`} kind="primary" disabled={m.needsSignIn} onClick={() => setDialog({ kind: 'approve', box: m })} /></>}
             {m.status === 'waiting_approval' && !owner && <IconBtn icon="x" label="Withdraw the request" kind="danger" onClick={() => disconnect(m, 'Decline')} />}
             {m.status === 'approved' && <><IconBtn icon="lock" label="Change access" onClick={() => setDialog({ kind: 'access', box: m })} />{!owner && <IconBtn icon="handover" label="Hand over to the owner" onClick={() => setDialog({ kind: 'handover', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
-            {m.status === 'needs_reconnect' && <><IconBtn icon="refresh" label="Sign in again (available with Microsoft sign-in)" kind="primary" disabled /><IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
+            {m.status === 'needs_reconnect' && <>{(m.mine || owner) && <IconBtn icon="refresh" label="Sign in again" kind="primary" onClick={() => setDialog({ kind: 'signin', box: m })} />}<IconBtn icon="unplug" label="Disconnect" kind="danger" onClick={() => disconnect(m, 'Disconnect')} /></>}
           </div>
           <div className="muted small mailmeta">
             <span>Connected by {m.mine ? 'you' : (m.connectorName ?? 'someone')}</span>
@@ -189,13 +190,15 @@ function Mailboxes({ me, boxes, onChanged }: { me: PublicUser; boxes: Mailbox[] 
             {m.status === 'waiting_approval' && <span>Asked {fd(m.createdAt.slice(0, 10))}</span>}
             {m.lastCheckedAt && <span>Checked {fd(m.lastCheckedAt.slice(0, 10))}</span>}
           </div>
+          {m.status === 'waiting_approval' && m.needsSignIn && <div className="banner warn small">{m.signedInAt ? 'The level of access changed, so Microsoft must be asked again.' : 'Microsoft has not confirmed this mailbox yet.'} {(m.mine || owner) ? 'Use the sign-in button, then the owner can approve it.' : 'The connector needs to sign in before you can approve it.'}</div>}
           {m.status === 'waiting_approval' && m.access === 'full' && <div className="banner warn small">Full access means Books may move mail into Invoices, Receipts and Statements folders in this mailbox. Every move can be undone. Approve only if you want that.</div>}
           {m.status === 'waiting_approval' && owner && m.access === 'read_only' && <div className="muted small">Read only: Books can read mail but never moves or changes anything.</div>}
           {m.status === 'needs_reconnect' && <div className="banner err small">The saved sign-in stopped working. Nothing new is captured until someone signs in again. What was already captured is untouched.</div>}
           {m.status === 'approved' && m.held > 0 && <div className="row"><Chip tone="info">{m.held} held for review</Chip><span className="muted small">Items wait 7 days for the connector, then go to bookkeepers automatically.</span></div>}
         </div>
       ))}
-      {dialog?.kind === 'connect' && <ConnectDialog onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      {dialog?.kind === 'connect' && <SignInDialog onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
+      {dialog?.kind === 'signin' && <SignInDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
       {dialog?.kind === 'approve' && <ApproveDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
       {dialog?.kind === 'access' && <AccessDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
       {dialog?.kind === 'handover' && <HandOverDialog box={dialog.box} onClose={() => setDialog(null)} onDone={() => { setDialog(null); onChanged(); }} />}
@@ -216,34 +219,76 @@ function AccessChoice({ value, onChange, disabled }: { value: Access; onChange: 
   return <div className="accesschoice">{opt('read_only', 'Books can read mail. It never moves or changes anything. Recommended to start.')}{opt('full', 'Books can also move captured mail into folders it creates, with undo. The owner approves this separately.')}</div>;
 }
 
-function ConnectDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [address, setAddress] = useState('');
-  const [name, setName] = useState('');
+type SignInStart = { id: string; userCode: string; verificationUri: string; expiresInSeconds: number; intervalSeconds: number };
+/**
+ * Microsoft sign-in by device code (MI-1): the person types a short code on microsoft.com in their own browser, and Books never sees their password. Without
+ * `box` this connects a new mailbox at the chosen access; with it, the same mailbox is signed in again at its own access.
+ */
+function SignInDialog({ box, onClose, onDone }: { box?: Mailbox; onClose: () => void; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
   const [access, setAccess] = useState<Access>('read_only');
+  const [start, setStart] = useState<SignInStart | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const go = async () => {
-    if (busy) return; setBusy(true); setError(null);
-    try { await api('POST', '/api/mail/mailboxes', { address, displayName: name, access }); toast('Asked the owner to approve the mailbox.'); onDone(); }
-    catch (e) { fail(e, setError); setBusy(false); }
+  const [ended, setEnded] = useState<'declined' | 'expired' | null>(null);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const begin = async () => {
+    if (busy) return; setBusy(true); setError(null); setEnded(null);
+    try { const s = await api<SignInStart>('POST', '/api/mail/signins', { access: box?.access ?? access, ...(box ? { mailboxId: box.id } : {}) }); if (alive.current) setStart(s); }
+    catch (e) { fail(e, setError); }
+    finally { setBusy(false); }
   };
+  useEffect(() => {
+    if (!start) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      if (!alive.current) return;
+      try {
+        const r = await api<{ status: 'pending' | 'declined' | 'expired' | 'done'; mailbox?: Mailbox }>('POST', `/api/mail/signins/${start.id}/check`, {});
+        if (!alive.current) return;
+        if (r.status === 'done') { toast(box ? `${box.address} is signed in.` : r.mailbox?.status === 'waiting_approval' ? `${r.mailbox.address} is signed in and waits for the owner.` : 'Signed in.'); onDone(); return; }
+        if (r.status === 'declined' || r.status === 'expired') { setStart(null); setEnded(r.status); return; }
+      } catch (e) { if (alive.current) { setStart(null); fail(e, setError); } return; }
+      timer = setTimeout(tick, start.intervalSeconds * 1000 + 500);
+    };
+    timer = setTimeout(tick, start.intervalSeconds * 1000 + 500);
+    return () => clearTimeout(timer);
+  }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
+  const level = box?.access ?? access;
   return (
-    <Modal title="Connect a mailbox" onClose={onClose} dismissible={false} sharp>
-      <form id="mail-connect" onSubmit={(e) => { e.preventDefault(); void go(); }}>
-        {error && <div className="banner err" role="alert">{error}</div>}
-        <div className="banner warn small">Signing in with Microsoft arrives with the next phase. For now this records the mailbox you want, and the owner approves it. Nothing is read from it yet.</div>
-        <label className="f" htmlFor="mail-address">Email address</label>
-        <input id="mail-address" autoFocus style={{ width: '100%' }} value={address} placeholder="name@company.example" onChange={(e) => setAddress(e.target.value)} maxLength={254} />
-        <label className="f" htmlFor="mail-name" style={{ marginTop: 10 }}>Name (optional)</label>
-        <input id="mail-name" style={{ width: '100%' }} value={name} placeholder="Accounts payable" onChange={(e) => setName(e.target.value)} maxLength={120} />
-        <label className="f" style={{ marginTop: 10 }}>Access</label>
-        <AccessChoice value={access} onChange={setAccess} />
-        <p className="muted small" style={{ marginBottom: 0 }}>Mail is taken from the start of the fiscal year in which the owner approves the mailbox. Older mail is never read.</p>
-        <ModalActions>
-          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
-          <button type="submit" form="mail-connect" className="btn primary" disabled={busy || !address.trim()}>Ask for approval</button>
-        </ModalActions>
-      </form>
+    <Modal title={box ? `Sign in to ${box.address}` : 'Connect a mailbox'} onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      {ended && <div className="banner err" role="alert">{ended === 'declined' ? 'The sign-in was declined on Microsoft\'s page.' : 'The code ran out before the sign-in finished.'} Start again to get a new code.</div>}
+      {!start ? (
+        <>
+          {!box && <>
+            <label className="f">Access</label>
+            <AccessChoice value={access} onChange={setAccess} />
+          </>}
+          {box && <p style={{ marginTop: 0 }}>Sign in as <b>{box.address}</b> with <b>{ACCESS[box.access].toLowerCase()}</b> access. Signing in as another account is refused.</p>}
+          <p className="muted small">You sign in on Microsoft&apos;s own page, in your own browser. Books never sees your password, and the sign-in stays on the hub computer, never in the company file. Books asks Microsoft only for {level === 'full' ? 'reading and organizing mail' : 'reading mail'}.</p>
+          {!box && <p className="muted small" style={{ marginBottom: 0 }}>The owner can see this mailbox once it is connected, and each time they look is written to the audit trail. Mail is taken from the start of the fiscal year in which the owner approves it. Older mail is never read.</p>}
+        </>
+      ) : (
+        <div className="signincode">
+          <p style={{ marginTop: 0 }}>1. Open <a href={start.verificationUri} target="_blank" rel="noopener noreferrer">{start.verificationUri.replace(/^https:\/\//, '')}</a> in your browser.</p>
+          <p>2. Type this code and sign in with the mailbox{box ? ` ${box.address}` : ''}:</p>
+          <div className="codeRow">
+            <div className="usercode" aria-label="Sign-in code">{start.userCode}</div>
+            <button type="button" className="btn ib" data-tip={copied ? 'Copied' : 'Copy code'} aria-label="Copy the sign-in code" onClick={() => { navigator.clipboard.writeText(start.userCode).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); }, () => toast('Could not copy. Select the code and copy it by hand.', 'warn')); }}>
+              {copied
+                ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10" /></svg>
+                : <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" /><path d="M5 15V5h10" /></svg>}
+            </button>
+          </div>
+          <p className="muted small" style={{ marginBottom: 0 }} role="status">Waiting for you to finish on Microsoft&apos;s page. The code works for {Math.round(start.expiresInSeconds / 60)} minutes.</p>
+        </div>
+      )}
+      <ModalActions>
+        <button type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+        {!start && <button type="button" className="btn primary" onClick={() => void begin()} disabled={busy}>{busy ? 'Asking Microsoft…' : 'Sign in with Microsoft'}</button>}
+      </ModalActions>
     </Modal>
   );
 }
@@ -267,13 +312,13 @@ function AccessDialog({ box, onClose, onDone }: { box: Mailbox; onClose: () => v
   const other: Access = box.access === 'full' ? 'read_only' : 'full';
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const go = async () => { setBusy(true); try { await api('POST', `/api/mail/mailboxes/${box.id}/access`, { access: other }); toast('Asked the owner to approve the new access.'); onDone(); } catch (e) { fail(e, setError); setBusy(false); } };
+  const go = async () => { setBusy(true); try { await api('POST', `/api/mail/mailboxes/${box.id}/access`, { access: other }); toast('Access changed. Sign in again, then the owner approves it.'); onDone(); } catch (e) { fail(e, setError); setBusy(false); } };
   return (
     <Modal title="Change access" onClose={onClose} dismissible={false} sharp>
       {error && <div className="banner err" role="alert">{error}</div>}
-      <p style={{ marginTop: 0 }}>{box.address} is <b>{ACCESS[box.access].toLowerCase()}</b>. Switching to <b>{ACCESS[other].toLowerCase()}</b> pauses capture until the owner approves it again.</p>
+      <p style={{ marginTop: 0 }}>{box.address} is <b>{ACCESS[box.access].toLowerCase()}</b>. Switching to <b>{ACCESS[other].toLowerCase()}</b> pauses capture until you sign in again with Microsoft at the new level and the owner approves it.</p>
       <div className="banner warn small">Nothing is captured in between, and nothing already captured changes.</div>
-      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Ask owner to approve</button></ModalActions>
+      <ModalActions><button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" /><button type="button" className="btn primary" onClick={go} disabled={busy}>Change access</button></ModalActions>
     </Modal>
   );
 }

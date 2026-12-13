@@ -469,7 +469,8 @@ export function createApp(workspace: Workspace, opts: {
     const at = (re: string) => path.match(new RegExp(`^${re}$`));
     // ---- mail intake (PLAN.md section 15): the mailboxes a company has approved, and what was captured from them. Nothing here reads mail yet.
     if (method === 'GET' && path === '/api/mail/mailboxes') return service.listMailboxes();
-    if (method === 'POST' && path === '/api/mail/mailboxes') return service.requestMailbox(body);
+    if (method === 'POST' && path === '/api/mail/signins') return service.startSignIn(body);
+    if (method === 'POST' && (m = at(`/api/mail/signins/${ID}/check`))) return service.checkSignIn(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/approve`))) return service.approveMailbox(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/access`))) return service.changeMailboxAccess(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/disconnect`))) return service.disconnectMailbox(m[1]);
