@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import { ApiError } from './errors.ts';
+import { factProblem } from './tax-calc/facts.ts';
 import { hasSpouse, filerInput, filingStatusInput, linkCompanyInput, removeFactInput, setFactInput, unlinkCompanyInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
@@ -105,6 +106,8 @@ export function createTaxReturn(ctx: {
   function setFact(input: unknown) {
     requirePerm('settings.manage'); needReturn();
     const f = validate(setFactInput, input);
+    const problem = factProblem(f.key, f.value);
+    if (problem) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'value', message: problem }]);
     const before = db.prepare('SELECT value FROM tax_facts WHERE key = ?').get(f.key) as Row | undefined;
     return tx(() => {
       db.prepare(`INSERT INTO tax_facts(key, value, origin, confirmed, source, note, set_by, set_at) VALUES (?,?, 'user', 1, 'typed in by a person', ?, ?, ?)

@@ -1,6 +1,6 @@
 // A tax return file's screen (PLAN.md MI-68): who is on the return, which companies feed it, what they add up to, and the facts it rests on.
 // The engine does the sums and the rules; this lays them out. Linked companies are read as someone signed in to THAT company (see TaxYear.tsx).
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { FILING_STATUSES, hasSpouse, parseAmount, toCanonical } from '@shared';
 import { api, savedSignIns, type CompanyFile, type Issue, ApiFailure, type TaxYearReport } from './api.ts';
 import { Combobox } from './Combobox.tsx';
@@ -15,7 +15,11 @@ type Link = { file: string; filerId: string; filerRole: 'taxpayer' | 'spouse'; f
 type Ret = { isReturn: true; taxYear: number; filingStatus: string | null; filers: Filer[]; links: Link[]; facts: number };
 type Fact = { key: string; value: string; origin: string; confirmed: boolean; source: string; note: string; setAt: string; setBy: string };
 type LinkRead = Link & { name: string | null; status: 'ok' | 'sign_in_needed' | 'not_allowed' | 'not_open'; report?: TaxYearReport };
-type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[] };
+type Calc = {
+  taxYear: number; params: { ok: boolean; verified: boolean; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
+  lines: { key: string; value: string; how: string }[]; rows: { section: string; line: string; label: string; value: string | null; how: string; status: string }[]; warnings: string[];
+};
+type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc };
 
 export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const w = useCan()('settings.manage');
@@ -120,6 +124,8 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           {okLinks.flatMap((l) => l.report!.warnings).length > 0 && <ul className="muted">{okLinks.flatMap((l) => l.report!.warnings).map((x) => <li key={x}>{x}</li>)}</ul>}
         </>)}
 
+        {read && <Working calc={read.calculation} fmt={fmt} />}
+
         <h3 className="setsection">Facts this return rests on</h3>
         <p className="muted" style={{ marginTop: 0 }}>A value you type is confirmed by you, with the note you give. Values read from documents will join this list and wait for your confirmation.</p>
         <table>
@@ -139,5 +145,36 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           </div>)}
       </div>
     </FitCard>
+  );
+}
+
+/** The Form 1040 working view. It is never shown without what it is not: unverified parameters, rules left out, companies not read. */
+function Working({ calc, fmt }: { calc: Calc; fmt: Fmt }) {
+  const sections = [...new Set(calc.rows.map((r) => r.section))];
+  return (
+    <>
+      <h3 className="setsection">Form 1040 working view</h3>
+      <div className="banner warn"><b>Not a filing-ready return.</b> This is a working calculation. {calc.params.text}
+        {calc.params.unverified.length > 0 && <> The tax figures it uses (brackets, deductions, limits) have not yet been checked against the IRS sources, so do not rely on any amount below until they have been. Unverified: {calc.params.unverified.join(', ')}.</>}</div>
+      {calc.incomplete.map((m) => <div key={m} className="banner warn">{m}</div>)}
+      {calc.error && <div className="banner warn" role="alert">{calc.error}</div>}
+      {!calc.error && (
+        <table>
+          <thead><tr><th>Line</th><th>Description</th><th className="num">Amount</th><th>How it was worked out</th></tr></thead>
+          <tbody>
+            {sections.map((sec) => (<Fragment key={sec}>
+              <tr><td colSpan={4}><b>{sec}</b></td></tr>
+              {calc.rows.filter((r) => r.section === sec).map((r) => (
+                <tr key={r.line + r.label}><td>{r.line}</td><td>{r.label}</td>
+                  <td className="num">{r.value === null ? <span className="muted" title="Outside what this calculation supports. This is not zero.">not computed</span> : fmt(r.value)}</td>
+                  <td className="muted" style={{ fontSize: 12 }}>{r.how}</td></tr>))}
+            </Fragment>))}
+          </tbody>
+        </table>)}
+      {calc.notUsed.map((m) => <div key={m} className="banner warn">{m}</div>)}
+      {calc.warnings.length > 0 && <><b>Warnings</b><ul>{calc.warnings.map((w) => <li key={w}>{w}</li>)}</ul></>}
+      <details style={{ marginTop: 8 }}><summary>Rules of the tax law this calculation does not apply ({calc.notModeled.length})</summary>
+        <ul>{calc.notModeled.map((m) => <li key={m}>{m}</li>)}</ul></details>
+    </>
   );
 }

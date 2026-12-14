@@ -11,6 +11,7 @@
 //    window makes). Any other program on the computer, which cannot know it, is refused before anything else happens, even if automatic
 //    sign-in is on.
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
+import { calculateReturn } from './tax-calc/assemble.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -259,9 +260,7 @@ export function createApp(workspace: Workspace, opts: {
       // The return file's own links, each read as someone signed in to THAT company, for the return's own tax year.
       const ret = active.as(activeUser.id, () => active.taxReturn());
       if (!ret.isReturn) throw new ApiError(409, 'not_a_return', 'This is a company file, not a tax return.');
-      return {
-        taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers,
-        links: ret.links.map((l) => {
+      const links = ret.links.map((l) => {
           const h = all.find((x) => x.file === l.file);
           if (!h) return { ...l, name: null, status: 'not_open' as const };
           const name = h.service.getSettings().name;
@@ -269,8 +268,10 @@ export function createApp(workspace: Workspace, opts: {
           if (!u) return { ...l, name, status: 'sign_in_needed' as const };
           try { return { ...l, name, status: 'ok' as const, report: h.service.as(u.id, () => h.service.taxYearReport({ year: ret.taxYear })) }; }
           catch (e) { if (e instanceof ApiError && e.status === 403) return { ...l, name, status: 'not_allowed' as const }; throw e; }
-        }),
-      };
+        });
+      const facts = active.as(activeUser.id, () => active.listTaxFacts());
+      const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined })) });
+      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation };
     }
     const hit = all.find((x) => x.file === b.file);
     if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');

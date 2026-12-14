@@ -89,6 +89,23 @@ test('facts: a typed value is confirmed with its source, a bad key is refused na
   });
 });
 
+test('facts are checked for the kind of value the calculation reads', () => {
+  const s = returnSvc();
+  s.as('user-owner', () => {
+    const bad = (key: string, value: string) => { try { s.setTaxFact({ key, value }); return null; } catch (e: any) { return e.issues?.[0]?.message ?? e.message; } };
+    assert.match(bad('w2.0.box1', '1,200.00')!, /amount in digits/);
+    assert.match(bad('w2.0.box1', '$5')!, /amount in digits/);
+    assert.match(bad('dependents.children_under_17', '2.5')!, /whole number/);
+    assert.match(bad('r_override.0.exception', 'maybe')!, /yes or no/);
+    assert.match(bad('hsa.coverage', 'couple')!, /self, family/);
+    assert.match(bad('mortgage.0.origination_date', '5/1/2020')!, /YYYY-MM-DD/);
+    assert.match(bad('taxpayer.filing_status', 'single')!, /set on the return itself/);
+    assert.equal(bad('w2.0.box1', '85000.50'), null);
+    assert.equal(bad('r_override.0.exception', 'yes'), null);
+    assert.equal(bad('taxpayer.dob', '1980-05-17'), null, 'a key the calculation does not use is kept, and reported as unused when calculating');
+  });
+});
+
 test('only someone who may manage settings changes a return; a viewer can read it', () => {
   const s = returnSvc();
   secureOwner(s);
@@ -155,6 +172,20 @@ test('over HTTP the return reads its linked companies, each as someone signed in
   const both = (await rr({ [biz]: bizTok, [per]: perTok })).json;
   assert.deepEqual(both.links.map((l: any) => [l.filerName, l.status, l.report.totals.businessIncome]), [['Pat Doe', 'ok', '300'], ['Sam Doe', 'ok', '700']]);
   assert.equal(both.taxYear, 2025); assert.equal(both.filingStatus, 'mfj');
+  // the calculation: nothing until a filing status; then Schedule C from the books of both companies, owner by owner
+  const calcOf = async (signIns: Record<string, string>) => (await rr(signIns)).json.calculation;
+  assert.equal(both.calculation.error, null);
+  const lineOf = (c: any, k: string) => c.lines.find((l: any) => l.key === k)?.value;
+  const c2 = await calcOf({ [biz]: bizTok, [per]: perTok });
+  assert.equal(lineOf(c2, 'C'), '300', "the taxpayer's company (Personal) gives the taxpayer's Schedule C");
+  assert.equal(lineOf(c2, 'C (spouse)'), '700', "the spouse's company gives the spouse's own Schedule C");
+  assert.deepEqual(c2.incomplete, []);
+  assert.equal(c2.params.verified, false, 'the figures always say the parameters are not verified');
+  assert.ok(c2.notModeled.length > 5, 'and what the calculation leaves out');
+  const c1 = await calcOf({ [per]: perTok });
+  assert.equal(c1.incomplete.length, 1, 'a company that could not be read is named as missing from the figures');
+  assert.match(c1.incomplete[0], /Spouse Business.*not in these figures/);
+  assert.equal(lineOf(c1, 'C (spouse)'), undefined);
   ws.closeBackground({ file: biz });
   assert.equal((await rr({ [per]: perTok })).json.links.find((l: any) => l.file === biz).status, 'not_open', 'a linked company that is not open is said to be so');
   void ret;
