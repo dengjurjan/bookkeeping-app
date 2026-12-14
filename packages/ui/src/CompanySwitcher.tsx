@@ -10,7 +10,7 @@ import { toast } from './Toast.tsx';
  * asks for its password first). Someone who may not change company files sees only the company they are in: the list is the engine's to give,
  * and it gives it only to those who may change files.
  */
-export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: { name: string; currency: string; canSwitch: boolean; onOpened: () => void; onAll: () => void }) {
+export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll, kind = 'books' }: { kind?: 'books' | 'return'; name: string; currency: string; canSwitch: boolean; onOpened: () => void; onAll: () => void }) {
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<CompanyFile[] | null>(null);
   const [asking, setAsking] = useState<string | null>(null); // the encrypted company that waits for its password
@@ -55,10 +55,10 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
       </button>
       {open && pos && createPortal(
         <div ref={pop} className="companypop" role="menu" aria-label="Companies" style={{ right: pos.right, top: pos.top }}>
-          <div className="newmenu-title" style={{ paddingTop: 4 }}>Companies on this computer</div>
+          <div className="newmenu-title" style={{ paddingTop: 4 }}>{kind === 'return' ? 'Tax returns on this computer' : 'Companies on this computer'}</div>
           {!canSwitch && <button role="menuitem" className="newmenu-item companyitem" aria-current="true" onClick={() => setOpen(false)}><span className="cname">{name}</span><span className="muted cmeta">open now · your role cannot change company files</span></button>}
           {canSwitch && !files && !error && <div className="muted" style={{ padding: '8px 10px' }}>Loading…</div>}
-          {files?.map((f) => (
+          {files?.filter((f) => f.kind === null || f.kind === kind).map((f) => (
             <div key={f.file}>
               <button role="menuitem" className="newmenu-item companyitem" aria-current={f.current ? 'true' : undefined} disabled={busy || f.missing} onClick={() => (f.current ? setOpen(false) : void choose(f))}
                 title={f.missing ? 'Its folder cannot be reached right now. Connect the drive.' : f.folder}>
@@ -74,7 +74,7 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll }: 
             </div>
           ))}
           {error && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12.5, padding: '6px 10px' }}>{error}</div>}
-          {canSwitch && <button role="menuitem" className="newmenu-item userout" onClick={() => { setOpen(false); onAll(); }}>All companies and new company…</button>}
+          {canSwitch && <button role="menuitem" className="newmenu-item userout" onClick={() => { setOpen(false); onAll(); }}>{kind === 'return' ? 'All tax returns and new tax return…' : 'All companies and new company…'}</button>}
         </div>, document.body)}
     </>
   );

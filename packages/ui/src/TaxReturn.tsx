@@ -1,0 +1,143 @@
+// A tax return file's screen (PLAN.md MI-68): who is on the return, which companies feed it, what they add up to, and the facts it rests on.
+// The engine does the sums and the rules; this lays them out. Linked companies are read as someone signed in to THAT company (see TaxYear.tsx).
+import { useCallback, useEffect, useState } from 'react';
+import { FILING_STATUSES, hasSpouse, parseAmount, toCanonical } from '@shared';
+import { api, savedSignIns, type CompanyFile, type Issue, ApiFailure, type TaxYearReport } from './api.ts';
+import { Combobox } from './Combobox.tsx';
+import { Field } from './Field.tsx';
+import { FitCard } from './FitCard.tsx';
+import { Err, type Fmt } from './Sales.tsx';
+import { toast } from './Toast.tsx';
+import { useCan } from './Auth.tsx';
+
+type Filer = { id: string; role: 'taxpayer' | 'spouse'; name: string };
+type Link = { file: string; filerId: string; filerRole: 'taxpayer' | 'spouse'; filerName: string; linkedAt: string };
+type Ret = { isReturn: true; taxYear: number; filingStatus: string | null; filers: Filer[]; links: Link[]; facts: number };
+type Fact = { key: string; value: string; origin: string; confirmed: boolean; source: string; note: string; setAt: string; setBy: string };
+type LinkRead = Link & { name: string | null; status: 'ok' | 'sign_in_needed' | 'not_allowed' | 'not_open'; report?: TaxYearReport };
+type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[] };
+
+export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
+  const w = useCan()('settings.manage');
+  const [ret, setRet] = useState<Ret | null>(null);
+  const [facts, setFacts] = useState<Fact[]>([]);
+  const [read, setRead] = useState<ReturnReport | null>(null);
+  const [files, setFiles] = useState<CompanyFile[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [spouse, setSpouse] = useState('');
+  const [linkFile, setLinkFile] = useState('');
+  const [linkRole, setLinkRole] = useState<'taxpayer' | 'spouse'>('taxpayer');
+  const [fact, setFact] = useState({ key: '', value: '', note: '' });
+  const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<Ret>('GET', '/api/tax-return');
+      setRet(r);
+      setFacts(await api<Fact[]>('GET', '/api/tax-return/facts'));
+      setFiles(await api<CompanyFile[]>('GET', '/api/company/files').catch(() => []));
+      setRead(await api<ReturnReport>('POST', '/api/tax/return-report', { signIns: savedSignIns() }));
+    } catch (e) { fail(e); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const act = async (fn: () => Promise<unknown>, ok?: string) => { setError(null); setIssues([]); try { await fn(); if (ok) toast(ok); await load(); } catch (e) { fail(e); } };
+
+  if (!ret) return <><Err msg={error} /><span className="muted">Loading…</span></>;
+  const married = hasSpouse(ret.filingStatus);
+  const taxpayer = ret.filers.find((f) => f.role === 'taxpayer')!;
+  const spouseFiler = ret.filers.find((f) => f.role === 'spouse');
+  const linkable = files.filter((f) => f.kind === 'books' && !ret.links.some((l) => l.file === f.file));
+  const okLinks = (read?.links ?? []).filter((l) => l.status === 'ok' && l.report);
+  const currencies = new Set(okLinks.map((l) => l.report!.company.currency));
+  const sum = (xs: string[]) => toCanonical(xs.reduce((t, x) => t + parseAmount(x), 0n));
+
+  return (
+    <FitCard>
+      <div className="row"><b>Tax return {ret.taxYear}</b><span className="spacer" /></div>
+      <Err msg={error} />
+      <div className="scrolltable">
+        <h3 className="setsection" style={{ marginTop: 6 }}>Who is on the return</h3>
+        <div className="grid2">
+          <div><label className="f">Filing status</label>
+            <Combobox value={ret.filingStatus ?? ''} disabled={!w} onChange={(v) => act(() => api('PUT', '/api/tax-return/filing-status', { filingStatus: v }), 'Filing status saved.')}
+              options={[{ value: '', label: 'Not chosen yet', disabled: true }, ...FILING_STATUSES.map((s) => ({ value: s.key, label: s.label }))]} />
+            {iss('filingStatus') && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12 }}>{iss('filingStatus')}</div>}</div>
+          <div><label className="f">Taxpayer</label>
+            <Field bare error={iss('name')}><input defaultValue={taxpayer.name} key={taxpayer.name} disabled={!w} style={{ width: '100%' }}
+              onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== taxpayer.name) void act(() => api('PUT', '/api/tax-return/filer', { role: 'taxpayer', name: v }), 'Saved.'); }} /></Field></div>
+          {married && (
+            <div><label className="f">Spouse</label>
+              {spouseFiler
+                ? <div className="row"><input defaultValue={spouseFiler.name} key={spouseFiler.name} disabled={!w} style={{ flex: 1 }}
+                    onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== spouseFiler.name) void act(() => api('PUT', '/api/tax-return/filer', { role: 'spouse', name: v }), 'Saved.'); }} />
+                    <button type="button" data-icon="trash" className="btn danger" disabled={!w} title="Remove the spouse (not possible while a company is linked to them)" aria-label="Remove the spouse"
+                      onClick={() => act(() => api('DELETE', '/api/tax-return/spouse'))}>Remove</button></div>
+                : <div className="row"><input placeholder="Spouse's name" value={spouse} disabled={!w} style={{ flex: 1 }} onChange={(e) => setSpouse(e.target.value)} />
+                    <button type="button" className="btn" disabled={!w || !spouse.trim()} onClick={() => act(async () => { await api('PUT', '/api/tax-return/filer', { role: 'spouse', name: spouse }); setSpouse(''); })}>Add spouse</button></div>}
+            </div>)}
+        </div>
+
+        <h3 className="setsection">Companies that feed this return</h3>
+        <p className="muted" style={{ marginTop: 0 }}>Each linked company is read for tax year {ret.taxYear} only when it is open and you are signed in to it in this window. Each is tagged with whose it is.</p>
+        <table>
+          <thead><tr><th>Company</th><th>Belongs to</th><th>Read</th><th /></tr></thead>
+          <tbody>
+            {(read?.links ?? ret.links.map((l) => ({ ...l, name: null, status: 'not_open' as const }))).map((l) => (
+              <tr key={l.file}><td>{l.name ?? l.file}</td><td>{l.filerName} <span className="muted">({l.filerRole})</span></td>
+                <td>{l.status === 'ok' ? <span className="chip posted">read</span>
+                  : l.status === 'sign_in_needed' ? <span className="chip draft" title="Switch to this company and sign in, then come back">sign in to include</span>
+                  : l.status === 'not_allowed' ? <span className="chip rev">not allowed</span> : <span className="chip draft" title="Open this company from the company list">not open</span>}</td>
+                <td><button type="button" data-icon="x" className="btn" disabled={!w} aria-label={`Unlink ${l.name ?? l.file}`} title="Stop using this company for the return" onClick={() => act(() => api('POST', '/api/tax-return/links/remove', { file: l.file }))}>Unlink</button></td></tr>))}
+            {ret.links.length === 0 && <tr><td colSpan={4} className="muted">No company is linked yet.</td></tr>}
+          </tbody>
+        </table>
+        {w && (
+          <div className="row" style={{ marginTop: 10 }}>
+            <Combobox value={linkFile} onChange={setLinkFile} style={{ minWidth: 260 }} options={[{ value: '', label: linkable.length ? 'Choose a company…' : 'No other company to link', disabled: true }, ...linkable.map((f) => ({ value: f.file, label: f.name ?? f.file }))]} />
+            <Combobox value={linkRole} onChange={(v) => setLinkRole(v as 'taxpayer' | 'spouse')} style={{ width: 200 }}
+              options={[{ value: 'taxpayer', label: `${taxpayer.name} (taxpayer)` }, ...(spouseFiler ? [{ value: 'spouse', label: `${spouseFiler.name} (spouse)` }] : [])]} />
+            <button type="button" className="btn" disabled={!linkFile} onClick={() => act(async () => { await api('POST', '/api/tax-return/links', { file: linkFile, role: linkRole }); setLinkFile(''); })}>Link company</button>
+          </div>)}
+
+        {okLinks.length > 0 && (<>
+          <h3 className="setsection">What the linked companies add up to</h3>
+          {currencies.size > 1 && <div className="banner warn">These companies use different currencies, so no total is shown across them.</div>}
+          <table>
+            <thead><tr><th>Company</th><th>Belongs to</th><th className="num">Business income</th><th className="num">Business expenses</th><th className="num">Business profit</th><th className="num">Other income</th><th className="num">Deductions (Sch. A)</th></tr></thead>
+            <tbody>
+              {okLinks.map((l) => (
+                <tr key={l.file}><td>{l.name}</td><td>{l.filerName}</td>
+                  <td className="num">{fmt(l.report!.totals.businessIncome)}</td><td className="num">{fmt(sum([l.report!.totals.cogs, l.report!.totals.businessExpenses]))}</td>
+                  <td className="num">{fmt(l.report!.totals.businessNet)}</td><td className="num">{fmt(l.report!.totals.personalIncome)}</td><td className="num">{fmt(l.report!.totals.personalDeductions)}</td></tr>))}
+              {currencies.size === 1 && okLinks.length > 1 && (
+                <tr><td colSpan={2}><b>Together</b></td>
+                  {(['businessIncome', 'businessExpenses', 'businessNet', 'personalIncome', 'personalDeductions'] as const).map((k) =>
+                    <td key={k} className="num"><b>{fmt(sum(okLinks.map((l) => k === 'businessExpenses' ? sum([l.report!.totals.cogs, l.report!.totals.businessExpenses]) : l.report!.totals[k])))}</b></td>)}</tr>)}
+            </tbody>
+          </table>
+          {okLinks.flatMap((l) => l.report!.warnings).length > 0 && <ul className="muted">{okLinks.flatMap((l) => l.report!.warnings).map((x) => <li key={x}>{x}</li>)}</ul>}
+        </>)}
+
+        <h3 className="setsection">Facts this return rests on</h3>
+        <p className="muted" style={{ marginTop: 0 }}>A value you type is confirmed by you, with the note you give. Values read from documents will join this list and wait for your confirmation.</p>
+        <table>
+          <thead><tr><th>Fact</th><th>Value</th><th>Source</th><th>Note</th><th /></tr></thead>
+          <tbody>
+            {facts.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td>{f.source}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</td><td className="muted">{f.note}</td>
+              <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} title="Remove this fact" onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
+            {facts.length === 0 && <tr><td colSpan={5} className="muted">No facts yet.</td></tr>}
+          </tbody>
+        </table>
+        {w && (
+          <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
+            <Field bare error={iss('key')}><input placeholder="taxpayer.dob" aria-label="Fact" value={fact.key} onChange={(e) => setFact({ ...fact, key: e.target.value })} style={{ width: 200 }} /></Field>
+            <Field bare error={iss('value')}><input placeholder="Value" aria-label="Value" value={fact.value} onChange={(e) => setFact({ ...fact, value: e.target.value })} style={{ width: 200 }} /></Field>
+            <Field bare error={iss('note')}><input placeholder="Note (where it comes from)" aria-label="Note" value={fact.note} onChange={(e) => setFact({ ...fact, note: e.target.value })} style={{ width: 260 }} /></Field>
+            <button type="button" className="btn" disabled={!fact.key.trim() || !fact.value.trim()} onClick={() => act(async () => { await api('PUT', '/api/tax-return/facts', fact); setFact({ key: '', value: '', note: '' }); })}>Save fact</button>
+          </div>)}
+      </div>
+    </FitCard>
+  );
+}

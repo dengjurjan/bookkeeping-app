@@ -23,7 +23,7 @@ import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileScreen } from './Profile.tsx';
-import { ChooseCompany, CompanyScreen } from './Company.tsx';
+import { ChooseCompany, CompanyFiles, CompanyScreen } from './Company.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
@@ -34,6 +34,7 @@ import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
 import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
 import { TaxYearView } from './TaxYear.tsx';
+import { TaxReturnScreen } from './TaxReturn.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
@@ -44,7 +45,7 @@ import { AppSwitcher, loadApp, saveApp, type AppName } from './AppSwitcher.tsx';
 import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
-type Tab = 'mail' | 'mailboxes' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile';
+type Tab = 'mail' | 'mailboxes' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile' | 'taxreturn';
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 type Boot =
@@ -144,11 +145,11 @@ export function App() {
   );
 }
 
-function CompanyTab({ onSwitched, switching, encryption }: { onSwitched: () => void; switching?: boolean; encryption?: boolean }) {
+function CompanyTab({ onSwitched, switching, encryption, kind }: { onSwitched: () => void; switching?: boolean; encryption?: boolean; kind: 'books' | 'return' }) {
   const [info, setInfo] = useState<CompanyInfo | null>(null);
   useEffect(() => { api<CompanyInfo>('GET', '/api/company').then(setInfo).catch(() => {}); }, []);
   if (!info || !info.open) return <span className="muted">Loading…</span>;
-  return <CompanyScreen info={info} onSwitched={onSwitched} startSwitching={switching} startTab={encryption ? 'encryption' : undefined} />;
+  return <CompanyScreen kind={kind} info={info} onSwitched={onSwitched} startSwitching={switching} startTab={encryption ? 'encryption' : undefined} />;
 }
 
 /** The small picture in front of each top-level menu entry. */
@@ -223,6 +224,10 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
 
   const [extraCrumbs, setExtraCrumbs] = useState<ExtraCrumbs | null>(null);
   if (fatal) return <main><div className="banner err">{fatal}</div><button data-icon="refresh" title="Try again" aria-label="Try again" className="btn" onClick={reload}>Try again</button></main>;
+  // Books and Tax are separate applications over the same kind of file. A tax return file has no books: in Tax it opens on the return, and the menu holds only the return and the file's administration.
+  const isReturn = settings?.kind === 'return';
+  const inTax = appName === 'tax';
+  useEffect(() => { if (inTax && isReturn && !['taxreturn', 'admin', 'audit', 'data', 'users', 'computers', 'company', 'profile', 'settings'].includes(tab)) setTab('taxreturn'); }, [inTax, isReturn, tab]);
   if (!settings) return <main className="muted">Loading…</main>;
   setDateFormat(settings.dateFormat); // every screen below writes its dates the way the company chose
 
@@ -240,7 +245,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   type NavItem = [Tab, string, { report: ReportTab }?];
   // submenus are in alphabetical order; "All reports" stays first because it is the overview of the rest
   const alpha = (items: NavItem[], first = 0): NavItem[] => [...items.slice(0, first), ...items.slice(first).sort((a, b) => a[1].localeCompare(b[1]))];
-  const groups: { title: string; items: NavItem[] }[] = [
+  const booksGroups: { title: string; items: NavItem[] }[] = [
     { title: 'Dashboard', items: [['dashboard', 'Dashboard']] },
     { title: 'Sales', items: alpha([['customers', 'Customers'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['creditmemos', 'Credit memos']]) },
     { title: 'Purchases', items: alpha([['vendors', 'Vendors'], ['bills', 'Bills'], ['billpayments', 'Bill payments'], ['vendorcredits', 'Vendor credits']]) },
@@ -249,6 +254,10 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     { title: 'Reports', items: alpha([['reports', 'All reports', { report: 'home' }], ...REPORTS.map(([r, text]): NavItem => ['reports', text, { report: r }])], 1) },
     { title: 'Administration', items: [['admin', 'Overview'], ['health', label.health], ['audit', 'Audit trail'], ['data', 'Import & export'], ...(postmarkAllowed ? [['mailboxes', 'Mailboxes'] as NavItem] : []), ...(can('users.manage') ? [['users', 'Users'] as NavItem] : []), ...(can('users.manage') && !spoke ? [['computers', 'Connected computers'] as NavItem] : []), ...(can('files.manage') ? [['company', 'Company'] as NavItem] : []), ['settings', 'Settings']] },
   ];
+
+  const groups = inTax
+    ? !isReturn ? [] : [{ title: 'Tax return', items: [['taxreturn', 'Tax return'] as NavItem] }, ...booksGroups.filter((g) => g.title === 'Administration').map((g) => ({ ...g, items: g.items.filter(([t]) => ['admin', 'audit', 'data', 'users', 'computers'].includes(t)) }))]
+    : booksGroups;
 
   const isCurrent = ([t, , p]: NavItem) => t === tab && (!p || (params?.report ?? 'home') === p.report);
   // Where you are, as a trail: the menu group, then the page. Plain page names, without the counts and warnings the menu adds.
@@ -262,7 +271,19 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
     return g.items.length === 1 ? [name] : [g.title, name];
   })();
 
-  if (appName === 'postmark' && postmarkAllowed) return <PostmarkApp me={me} app={appName} apps={['books', 'postmark']} onApp={pickApp} />;
+  const apps: AppName[] = ['books', ...(postmarkAllowed ? ['postmark' as const] : []), 'tax'];
+  if (appName === 'postmark' && postmarkAllowed) return <PostmarkApp me={me} app={appName} apps={apps} onApp={pickApp} />;
+  // The open file belongs to the other application (a tax return while in Books, or a company while in Tax): say so and offer this application's own files.
+  if (inTax !== isReturn) return (
+    <CanContext.Provider value={can}>
+      <main style={{ maxWidth: 820 }}>
+        <div className="navhead"><AppSwitcher app={appName} apps={apps} onPick={pickApp} /></div>
+        <h1>{inTax ? 'Choose a tax return' : 'Choose a company'}</h1>
+        <p className="sub">{inTax ? `The file that is open, ${settings.name}, is a company. Open a tax return to work in Tax, or start a new one.` : `The file that is open, ${settings.name}, is a tax return. Open a company to work in Books, or switch to Tax to carry on with the return.`}</p>
+        <CompanyFiles kind={inTax ? 'return' : 'books'} canDelete={can('files.manage')} onOpened={onReboot} />
+      </main>
+    </CanContext.Provider>
+  );
 
   return (
     <CanContext.Provider value={can}>
@@ -274,7 +295,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           onFocus={() => { if (!menuOpen) setPeek(true); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPeek(false); }}
           onClick={(e) => { const b = (e.target as HTMLElement).closest('button'); if (b && !b.classList.contains('navtitle')) { setPeek(false); (document.activeElement as HTMLElement | null)?.blur(); } }}>
           <div className="navhead">
-          {postmarkAllowed && <AppSwitcher app={appName} apps={['books', 'postmark']} onPick={pickApp} />}
+          <AppSwitcher app={appName} apps={apps} onPick={pickApp} />
           <button className="menutoggle" onClick={toggleMenu} aria-expanded={menuOpen} aria-controls="mainmenu" title={menuOpen ? 'Collapse menu' : 'Expand menu'} aria-label={menuOpen ? 'Collapse menu' : 'Expand menu'}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="0" /><path d="M9 4v16" /></svg>
           </button>
@@ -319,12 +340,12 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
               {encrypted === true && <span className="yeslock" role="img" title="This company file is encrypted with a password." aria-label="Company file is encrypted">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="0" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
               </span>}
-              <CompanySwitcher name={settings.name} currency={settings.currency} canSwitch={can('files.manage')} onOpened={onReboot} onAll={() => go('company', { switching: Date.now() })} />
+              <CompanySwitcher kind={isReturn ? 'return' : 'books'} name={settings.name} currency={settings.currency} canSwitch={can('files.manage')} onOpened={onReboot} onAll={() => go('company', { switching: Date.now() })} />
             </span>
             <UserMenu me={me} profileOpen={tab === 'profile'} onProfile={() => go('profile')} onSwitchCompany={can('files.manage') ? () => go('company', { switching: Date.now() }) : undefined}
               onLogOut={async () => { if (getToken()) { try { await api('POST', '/api/session/logout', {}); } catch { /* the token is dropped locally either way */ } } onSwitchUser(); }} />
           </div>
-          {tab === 'dashboard' && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
+          {tab === 'dashboard' && !isReturn && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
           {tab === 'customers' && <Customers key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
           {tab === 'invoices' && <Documents key={'i' + JSON.stringify(params)} kind="invoice" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {tab === 'payments' && <Payments key={'p' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
@@ -338,6 +359,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
               “Check my books” found {health.failing.length} problem{health.failing.length === 1 ? '' : 's'}: {health.failing.slice(0, 3).join('; ')}{health.failing.length > 3 ? '…' : ''}. <button className="btn" onClick={() => go('health')}>See what to do</button>
             </div>
           )}
+          {tab === 'taxreturn' && isReturn && <TaxReturnScreen fmt={fmt} />}
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
           {tab === 'bank' && <BankScreen key={JSON.stringify(params)} fmt={fmt} accounts={accounts} go={go} params={params} onAccountsChanged={reload} />}
@@ -353,7 +375,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'users' && <Users me={me} onChanged={() => { void reload(); }} onProfile={(u) => { if (u.id === me.id) setMeNow(u); }} />}
           {tab === 'computers' && can('users.manage') && !spoke && <Computers onSignedOut={onSignedOut} />}
           {tab === 'profile' && <ProfileScreen me={me} onChanged={setMeNow} />}
-          {tab === 'company' && <CompanyTab key={JSON.stringify(params)} switching={!!params?.switching} encryption={!!params?.encryption} onSwitched={onReboot} />}
+          {tab === 'company' && <CompanyTab kind={isReturn ? 'return' : 'books'} key={JSON.stringify(params)} switching={!!params?.switching} encryption={!!params?.encryption} onSwitched={onReboot} />}
           {tab === 'settings' && <SettingsScreen settings={settings} accounts={accounts} onSaved={(s) => setSettings(s)} />}
         </main>
         {SHOW_DEV_PANEL && devOpen && <DevPanel />}

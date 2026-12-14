@@ -93,8 +93,8 @@ export async function downloadFilePost(path: string, body: unknown, fallbackName
 
 export type PublicUser = { id: string; username: string; name: string; firstName: string | null; lastName: string | null; initials: string; avatarVersion: string | null; role: 'owner' | 'bookkeeper' | 'viewer'; active: boolean; hasPassword: boolean; createdAt: string | null; autoSignIn: boolean; /** may connect a mailbox (an owner always may) */ connector: boolean };
 export type SessionInfo = { user: PublicUser | null; loginRequired: boolean; autoSignInEnabled: boolean; permissions: string[]; companyName: string; noCompany?: boolean };
-export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; encrypted: boolean; sizeBytes: number; folder: string };
-export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; /** open in the background, watching */ open: boolean; name: string | null; folder: string; missing: boolean };
+export type CompanyInfo = { open: false; folder: string } | { open: true; file: string; name: string; kind?: 'books' | 'return'; encrypted: boolean; sizeBytes: number; folder: string };
+export type CompanyFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; current: boolean; /** open in the background, watching */ open: boolean; name: string | null; /** books or a tax return; null while an encrypted file is closed */ kind: 'books' | 'return' | null; folder: string; missing: boolean };
 export type BackupKind = 'automatic' | 'safety' | 'manual' | 'imported' | 'company_deleted';
 export type BackupFile = { file: string; sizeBytes: number; modified: string; encrypted: boolean; kind: BackupKind; reason?: 'period_close' | 'year_close' | 'restore'; healthOk?: boolean | null };
 export type Tiers = { daily: number; weekly: number; quarterly: number; annual: number };
@@ -111,6 +111,7 @@ export type Settings = {
   rev?: number;
   name: string; currency: string; fiscalYearStartMonth: number; amountDecimals: number; unitDecimals: number;
   taxRounding: 'line' | 'document'; dateFormat: string; numberFormat: 'us' | 'eu' | 'plain';
+  /** books, or a tax return file (one return for one tax year) */ kind: 'books' | 'return';
   productName: string; accentColor: string; appleIntelligence: boolean; aiRemote: 'none' | 'anthropic' | 'openai'; aiModel: string; aiMaxLines: number; retainedEarningsAccountId: string;
   receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string;
   invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;

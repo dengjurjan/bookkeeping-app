@@ -201,6 +201,16 @@ export const newCompanyInput = z.object({
   password: passwordField.optional(),
   /** Where to save the new company file; left out means the program's main folder. */
   folder: z.string().max(1000).optional(),
+  /** 'return' makes a tax return file (one return for one tax year) instead of books. */
+  kind: z.enum(['books', 'return']).default('books'),
+  taxYear: z.number().int().min(1990).max(2200).optional(),
+  /** The taxpayer named on a new return. */
+  filerName: text(120).optional(),
+}).superRefine((c, ctx) => {
+  if (c.kind === 'return') {
+    if (c.taxYear === undefined) ctx.addIssue({ code: 'custom', path: ['taxYear'], message: 'Give the tax year, for example 2025' });
+    if (!c.filerName) ctx.addIssue({ code: 'custom', path: ['filerName'], message: 'Name the taxpayer' });
+  }
 });
 export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional() });
 export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });

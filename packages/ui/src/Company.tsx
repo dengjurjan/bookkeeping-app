@@ -61,8 +61,11 @@ function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel
 
 /** Open an existing company file or start a new one. Used on first run and from the Company screen. */
 /** The form for a new company, in a dialog over the list of company files. Each company is its own file. */
-function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: () => void; onCreated: () => void; newKind?: 'books' | 'return' }) {
   const [form, setForm] = useState({ name: '', currency: 'USD', fiscalYearStartMonth: 1, template: 'standard', password: '' });
+  /** Books, or a tax return file (one return for one tax year). */
+  const [kind, setKind] = useState<'books' | 'return'>(newKind);
+  const [ret, setRet] = useState({ taxYear: String(new Date().getFullYear() - 1), filerName: '' });
   const [protect, setProtect] = useState(true); // new companies are protected unless the person chooses otherwise
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -87,11 +90,11 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
     if (blocked) return;
     if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
     setBusy(true); setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    try { await api('POST', '/api/company/new', { ...form, kind, ...(kind === 'return' ? { taxYear: /^\d{4}$/.test(ret.taxYear) ? Number(ret.taxYear) : undefined, filerName: ret.filerName } : {}), folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
-    <Modal title="New company" onClose={onClose} dismissible={false} wide>
+    <Modal title={kind === 'return' ? 'New tax return' : 'New company'} onClose={onClose} dismissible={false} wide>
       <form id="new-company-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <Problem error={error} />
         {confirming ? (<>
@@ -100,6 +103,15 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <Field bare error={again && mismatch ? 'The two passwords do not match.' : undefined}>
             <PasswordInput autoFocus placeholder="Type the password again" autoComplete="new-password" style={{ width: '100%' }} value={again} onChange={(e) => setAgain(e.target.value)} />
           </Field>
+        </>) : (<>
+        {kind === 'return' ? (<>
+        <p className="muted" style={{ marginTop: 0 }}>A tax return is its own file, kept and protected like a company. It holds one return for one tax year, and reads the companies you link to it.</p>
+        <h3 className="setsection" style={{ marginTop: 4 }}>The return</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr)', gap: '14px 18px' }}>
+          <div><label className="f">Name of this file</label><Field bare error={iss('name')}><input autoFocus placeholder="Doe household 2025" style={{ width: '100%' }} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
+          <div><label className="f">Tax year</label><Field bare error={iss('taxYear')}><input placeholder="2025" inputMode="numeric" maxLength={4} style={{ width: '100%' }} value={ret.taxYear} onChange={(e) => setRet({ ...ret, taxYear: e.target.value })} /></Field></div>
+          <div><label className="f">Taxpayer</label><Field bare error={iss('filerName')}><input placeholder="Full name" style={{ width: '100%' }} value={ret.filerName} onChange={(e) => setRet({ ...ret, filerName: e.target.value })} /></Field></div>
+        </div>
         </>) : (<>
         <p className="muted" style={{ marginTop: 0 }}>Each company is its own file. It starts with a standard chart of accounts you can edit.</p>
         <h3 className="setsection" style={{ marginTop: 4 }}>The company</h3>
@@ -111,6 +123,7 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <div><label className="f">Fiscal year starts in</label>
             <Combobox style={{ width: '100%' }} value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
         </div>
+        </>)}
         <h3 className="setsection">Where it is saved</h3>
         <div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', width: '100%', minHeight: 34 }}>
@@ -142,22 +155,24 @@ function NewCompanyModal({ onClose, onCreated }: { onClose: () => void; onCreate
             ? <button data-icon="back" title="Back" aria-label="Back" type="button" className="btn cancel" onClick={() => { setConfirming(false); setAgain(''); }} disabled={busy}>Back</button>
             : <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>}
           <span className="spacer" />
-          <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={weak ? (form.password ? weak : 'Enter a password, or untick the box above') : ''}>{confirming ? 'Verify and create company' : 'Create company'}</button>
+          <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={weak ? (form.password ? weak : 'Enter a password, or untick the box above') : ''}>{confirming ? `Verify and create ${kind === 'return' ? 'tax return' : 'company'}` : `Create ${kind === 'return' ? 'tax return' : 'company'}`}</button>
         </ModalActions>
       </form>
     </Modal>
   );
 }
 
-export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean }) {
+/** `kind` limits the list to company files or to tax returns (the Books and Tax applications each show their own); left out, both are listed. A file that is locked has no known kind yet and is listed in either. */
+export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean; kind?: 'books' | 'return' }) {
   const [files, setFiles] = useState<CompanyFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [pw, setPw] = useState('');
   const [removing, setRemoving] = useState<CompanyFile | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<false | 'books' | 'return'>(false);
 
+  const shown = kind ? files.filter((f) => f.kind === null || f.kind === kind) : files;
   const load = useCallback(async () => {
     try { const list = await api<CompanyFile[]>('GET', '/api/company/files'); const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); } catch (e) { fail(e, setError); }
   }, []);
@@ -182,12 +197,12 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
     <>
       <Problem error={error} />
       <div className="card">
-        <div className="row"><b>Company files</b><span className="spacer" />{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}<AddBtn noun="Company" onClick={() => setCreating(true)} /></div>
-        {files.length === 0 ? <p className="muted">No company files yet. Create the first one with New company.</p> : (
+        <div className="row"><b>{kind === 'return' ? 'Tax returns' : 'Company files'}</b><span className="spacer" />{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}{kind !== 'books' && <AddBtn noun="Tax return" onClick={() => setCreating('return')} />}{kind !== 'return' && <AddBtn noun="Company" onClick={() => setCreating('books')} />}</div>
+        {shown.length === 0 ? <p className="muted">{kind === 'return' ? 'No tax returns yet. Create the first one with New tax return.' : 'No company files yet. Create the first one with New company.'}</p> : (
           <table style={{ marginTop: 8 }}>
-            <thead><tr><th>Company</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
+            <thead><tr><th>{kind === 'return' ? 'Tax return' : 'Company'}</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
             <tbody>
-              {files.map((f) => (
+              {shown.map((f) => (
                 <tr key={f.file}>
                   <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
                   <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
@@ -211,25 +226,25 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete }: { onO
         )}
       </div>
       {removing && <DeleteCompany file={removing} onCancel={() => setRemoving(null)} onDone={() => { setRemoving(null); void load(); }} />}
-      {creating && <NewCompanyModal onClose={() => setCreating(false)} onCreated={onOpened} />}
+      {creating && <NewCompanyModal newKind={creating} onClose={() => setCreating(false)} onCreated={onOpened} />}
     </>
   );
 }
 
 /** Shown before any company is open. */
-export function ChooseCompany({ onOpened }: { onOpened: () => void }) {
+export function ChooseCompany({ onOpened, kind }: { onOpened: () => void; kind?: 'books' | 'return' }) {
   return (
     <main style={{ maxWidth: 820 }}>
-      <h1>Choose a company</h1>
-      <p className="sub">Open a company file, or start a new one.</p>
-      <CompanyFiles onOpened={onOpened} />
+      <h1>{kind === 'return' ? 'Choose a tax return' : 'Choose a company'}</h1>
+      <p className="sub">{kind === 'return' ? 'Open a tax return, or start a new one.' : 'Open a company file, or start a new one.'}</p>
+      <CompanyFiles onOpened={onOpened} kind={kind} />
     </main>
   );
 }
 
 // ---------------------------------------------------------------- The Company screen
 
-export function CompanyScreen({ info, onSwitched, startSwitching = false, startTab }: { info: Extract<CompanyInfo, { open: true }>; onSwitched: () => void; startSwitching?: boolean; startTab?: 'company' | 'backups' | 'encryption' }) {
+export function CompanyScreen({ info, onSwitched, startSwitching = false, startTab, kind }: { kind?: 'books' | 'return';  info: Extract<CompanyInfo, { open: true }>; onSwitched: () => void; startSwitching?: boolean; startTab?: 'company' | 'backups' | 'encryption' }) {
   const [backups, setBackups] = useState<BackupFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(startSwitching); // opened straight onto the list of companies, from "Switch company" in the account panel
@@ -255,7 +270,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
     try { await fn(); toast(done); await refresh(); return true; } catch (e) { fail(e, setError); return false; }
   };
 
-  if (switching) return <><h1 className="sronly">Company</h1><CompanyFiles canCancel canDelete onCancel={() => setSwitching(false)} onOpened={onSwitched} /></>;
+  if (switching) return <><h1 className="sronly">Company</h1><CompanyFiles kind={kind} canCancel canDelete onCancel={() => setSwitching(false)} onOpened={onSwitched} /></>;
 
   return (
     <>

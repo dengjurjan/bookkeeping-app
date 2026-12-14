@@ -255,6 +255,23 @@ export function createApp(workspace: Workspace, opts: {
         }),
       };
     }
+    if (path === '/api/tax/return-report') {
+      // The return file's own links, each read as someone signed in to THAT company, for the return's own tax year.
+      const ret = active.as(activeUser.id, () => active.taxReturn());
+      if (!ret.isReturn) throw new ApiError(409, 'not_a_return', 'This is a company file, not a tax return.');
+      return {
+        taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers,
+        links: ret.links.map((l) => {
+          const h = all.find((x) => x.file === l.file);
+          if (!h) return { ...l, name: null, status: 'not_open' as const };
+          const name = h.service.getSettings().name;
+          const u = who(h.file, h.service);
+          if (!u) return { ...l, name, status: 'sign_in_needed' as const };
+          try { return { ...l, name, status: 'ok' as const, report: h.service.as(u.id, () => h.service.taxYearReport({ year: ret.taxYear })) }; }
+          catch (e) { if (e instanceof ApiError && e.status === 403) return { ...l, name, status: 'not_allowed' as const }; throw e; }
+        }),
+      };
+    }
     const hit = all.find((x) => x.file === b.file);
     if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');
     const u = who(hit.file, hit.service);
@@ -465,6 +482,16 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (method === 'PUT' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/cash-flow$/))) return service.setCashFlow(m[1], body);
     if (method === 'PUT' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/tax-category$/))) return service.setTaxCategory(m[1], body);
+    // ---- tax return files (MI-68)
+    if (method === 'GET' && path === '/api/tax-return') return service.taxReturn();
+    if (method === 'PUT' && path === '/api/tax-return/filing-status') return service.setFilingStatus(body);
+    if (method === 'PUT' && path === '/api/tax-return/filer') return service.setFiler(body);
+    if (method === 'DELETE' && path === '/api/tax-return/spouse') return service.removeSpouse();
+    if (method === 'POST' && path === '/api/tax-return/links') return service.linkCompany(body);
+    if (method === 'POST' && path === '/api/tax-return/links/remove') return service.unlinkCompany(body);
+    if (method === 'GET' && path === '/api/tax-return/facts') return service.listTaxFacts();
+    if (method === 'PUT' && path === '/api/tax-return/facts') return service.setTaxFact(body);
+    if (method === 'POST' && path === '/api/tax-return/facts/remove') return service.removeTaxFact(body);
     if (method === 'POST' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/(archive|unarchive)$/))) return service.setArchived(m[1], m[2] === 'archive');
     if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
     if (method === 'POST' && path === '/api/entries') return service.createDraft(body);

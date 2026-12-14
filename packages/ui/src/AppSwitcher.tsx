@@ -2,9 +2,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-export type AppName = 'books' | 'postmark';
-export const APPS: { id: AppName; name: string }[] = [{ id: 'books', name: 'Books' }, { id: 'postmark', name: 'PostMark' }];
-export const loadApp = (): AppName => { try { return localStorage.getItem('app') === 'postmark' ? 'postmark' : 'books'; } catch { return 'books'; } };
+export type AppName = 'books' | 'postmark' | 'tax';
+export const APPS: { id: AppName; name: string }[] = [{ id: 'books', name: 'Books' }, { id: 'postmark', name: 'PostMark' }, { id: 'tax', name: 'Tax' }];
+export const loadApp = (): AppName => { try { const a = localStorage.getItem('app'); return a === 'postmark' || a === 'tax' ? a : 'books'; } catch { return 'books'; } };
 export const saveApp = (a: AppName) => { try { localStorage.setItem('app', a); } catch { /* the choice just is not remembered */ } };
 
 export function AppSwitcher({ app, apps, onPick }: { app: AppName; apps: AppName[]; onPick: (a: AppName) => void }) {

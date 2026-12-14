@@ -6,6 +6,7 @@ import { EXPECTED_TRIGGERS, type Db } from './db.ts';
 import { createSales } from './sales.ts';
 import { createReports, defaultCashFlow } from './reports.ts';
 import { createTax, taxReportCsv } from './tax.ts';
+import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
@@ -72,7 +73,7 @@ export type YearClosePreview = {
 };
 
 export type StarterTemplate = 'standard' | 'empty';
-export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate };
+export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate; /** A tax return file instead of books: the return's year and the taxpayer's name. */ kind?: 'books' | 'return'; taxYear?: number; filerName?: string };
 
 /** The starter chart of accounts for new companies. Everything here can be edited afterwards. */
 const STARTER_CHARTS: Record<StarterTemplate, [string, string, 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'][]> = {
@@ -239,10 +240,11 @@ export function createService(
       db.prepare("INSERT INTO users(id, name, username, role, active, created_at) VALUES (?, 'owner', 'owner', 'owner', 1, ?)").run(SEED_OWNER_ID, now());
       db.prepare(
         `INSERT INTO company_settings(id, name, currency, fiscal_year_start_month, amount_decimals, unit_decimals,
-           tax_rounding, date_format, number_format, product_name, accent_color, auto_sign_in_user_id, updated_at)
-         VALUES (1, ?, ?, ?, 2, 2, 'line', 'MM/DD/YYYY', 'us', 'Bookkeeping', '#2563eb', ?, ?)`,
-      ).run(init.name, init.currency, init.fiscalYearStartMonth, SEED_OWNER_ID, now());
-      for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
+           tax_rounding, date_format, number_format, product_name, accent_color, auto_sign_in_user_id, updated_at, kind)
+         VALUES (1, ?, ?, ?, 2, 2, 'line', 'MM/DD/YYYY', 'us', 'Bookkeeping', '#2563eb', ?, ?, ?)`,
+      ).run(init.name, init.currency, init.fiscalYearStartMonth, SEED_OWNER_ID, now(), init.kind ?? 'books');
+      if (init.kind === 'return') taxReturn.start(init.taxYear as number, init.filerName as string); // a return has no chart of accounts
+      else for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
     });
   }
 
@@ -257,6 +259,7 @@ export function createService(
     dateFormat: r.date_format,
     numberFormat: r.number_format,
     productName: r.product_name,
+    kind: (r.kind ?? 'books') as 'books' | 'return',
     accentColor: r.accent_color,
     appleIntelligence: Number(r.apple_intelligence) === 1,
     aiRemote: r.ai_remote as 'none' | 'anthropic' | 'openai',
@@ -1290,6 +1293,7 @@ export function createService(
 
   const reports = createReports({ db, today, balances, period: reportPeriod, accrualIncome: (i) => incomeStatementAccrual(i) });
 
+  const taxReturn = createTaxReturn({ db, tx, log, requirePerm, now, actor, validate });
   const tax = createTax({ db, requirePerm, getSettings, fyRange });
 
   const productivity = createProductivity({
@@ -1788,10 +1792,14 @@ export function createService(
     const auto = autoId();
     const autoOk = !auto || !!db.prepare('SELECT 1 FROM users WHERE id = ? AND active = 1').get(auto);
     const reRow = db.prepare('SELECT a.type, a.archived FROM company_settings s JOIN accounts a ON a.id = s.retained_earnings_account_id').get() as Row | undefined;
-    const reOk = !!reRow && reRow.type === 'equity' && reRow.archived === 0;
+    const reOk = taxReturn.isReturn() || (!!reRow && reRow.type === 'equity' && reRow.archived === 0); // a tax return file has no books, so no retained earnings
     add('access', 'There is an active owner, and sign-in and retained earnings settings are valid', Number(owners.n) > 0 && autoOk && reOk,
       Number(owners.n) === 0 ? 'No active owner' : !autoOk ? 'The automatic sign-in user is inactive' : !reOk ? 'The retained earnings account is missing, archived or not equity' : `${owners.n} active owner(s)`);
 
+    if (taxReturn.isReturn()) {
+      const has = db.prepare("SELECT (SELECT COUNT(*) FROM tax_returns) AS r, (SELECT COUNT(*) FROM tax_filers WHERE role = 'taxpayer') AS t").get() as Row;
+      add('tax_return', 'The file holds one return with its taxpayer', Number(has.r) === 1 && Number(has.t) === 1, Number(has.r) === 1 && Number(has.t) === 1 ? 'One return, one taxpayer' : 'The return or its taxpayer is missing');
+    }
     const sound: string[] = [];
     for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
       const closed = db.prepare("SELECT COUNT(*) AS n FROM periods WHERE status = 'closed' AND key >= substr(?, 1, 7) AND key <= substr(?, 1, 7)").get(fy.start_date, fy.end_date) as Row;
@@ -1811,10 +1819,12 @@ export function createService(
   }
 
   // Setting a file up (a new file's first owner and starter accounts, and the special accounts every file needs) is the engine's own work, recorded under the seeded owner.
-  as(SEED_OWNER_ID, () => { seedIfEmpty(); ensureRetainedEarnings(); ensureSalesAccounts(); ensurePayablesAccounts(); });
+  as(SEED_OWNER_ID, () => { seedIfEmpty(); if (!taxReturn.isReturn()) { ensureRetainedEarnings(); ensureSalesAccounts(); ensurePayablesAccounts(); } });
 
   return {
-    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
+    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory,
+    taxReturn: taxReturn.read, setFilingStatus: taxReturn.setFilingStatus, setFiler: taxReturn.setFiler, removeSpouse: taxReturn.removeSpouse, linkCompany: taxReturn.linkCompany, unlinkCompany: taxReturn.unlinkCompany,
+    listTaxFacts: taxReturn.listFacts, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
     taxReportExport: (input: unknown) => { const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
     setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,

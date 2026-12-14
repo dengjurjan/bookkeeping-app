@@ -5,7 +5,7 @@ import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSyn
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import {
-  EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
+  EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyKind, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
 import { createCheckpointStore } from './checkpoints.ts';
 import { createAutoBackups } from './auto-backup.ts';
@@ -133,7 +133,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!cur) return { open: false as const, folder: dataDir };
     const settings = cur.service.getSettings();
     return {
-      open: true as const, file: cur.file, name: settings.name, encrypted: !!cur.key || isEncryptedFile(cur.path),
+      open: true as const, file: cur.file, name: settings.name, kind: settings.kind, encrypted: !!cur.key || isEncryptedFile(cur.path),
       sizeBytes: statSync(cur.path).size, folder: cur.folder,
     };
   }
@@ -146,7 +146,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       const folder = home.includes(file) ? dataDir : placed[file];
       const path = join(folder, file);
       // A company kept on a drive that is not connected right now is still listed, so it is not mistaken for lost.
-      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, open: false, name: null as string | null };
+      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, open: false, name: null as string | null, kind: null as 'books' | 'return' | null };
       const st = statSync(path);
       const encrypted = isEncryptedFile(path);
       const isCurrent = cur?.file === file;
@@ -154,6 +154,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       return {
         file, folder, missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent, open: isOpen,
         name: isOpen ? opened.get(file)!.service.getSettings().name : encrypted ? null : peekCompanyName(path),
+        kind: isOpen ? opened.get(file)!.service.getSettings().kind : encrypted ? null : peekCompanyKind(path),
       };
     });
   }
@@ -242,7 +243,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     try { lock = takeLock(path); } catch (e) { unregister(); dropFolder(); throw e; }
     try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { lock.release(); unregister(); dropFolder(); throw e; }
     try {
-      const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.template } });
+      const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.kind === 'return' ? 'empty' : c.template, kind: c.kind, taxYear: c.taxYear, filerName: c.filerName } });
       if (approved) approvedFolders.delete(c.folder as string);
       return { ...out, encrypted: !!c.password };
     } catch (e) {

@@ -13,6 +13,7 @@ import { SECURITY_MIGRATION, SESSION_DEVICE_MIGRATION } from './security-schema.
 import { MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION } from './mail-schema.ts';
 import { BANK_MIGRATION, BANK_LINK_MIGRATION } from './bank-schema.ts';
 import { TAX_MIGRATION } from './tax-schema.ts';
+import { TAX_RETURN_MIGRATION } from './tax-return-schema.ts';
 
 /** The small slice of the driver the engine uses. */
 export type Db = {
@@ -433,7 +434,7 @@ const PRODUCT_NAME_MIGRATION = `
 UPDATE company_settings SET product_name = 'Bookkeeping' WHERE product_name = 'Books';
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION];
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION, TAX_RETURN_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.
@@ -506,6 +507,25 @@ export function changeKey(db: Db, newKey: string | null): void {
 }
 
 /** The company name stored in a file, without opening it for writing. Null if it cannot be read. */
+/** Whether a file is books or a tax return, read without opening it as a company; 'books' for a file made before returns existed. */
+export function peekCompanyKind(path: string, key?: string): 'books' | 'return' | null {
+  let raw: InstanceType<typeof Database> | null = null;
+  try {
+    raw = new Database(path, { readonly: true });
+    if (key) {
+      raw.pragma("cipher = 'sqlcipher'");
+      raw.pragma('legacy = 4');
+      raw.pragma(`key = '${sqlQuote(key)}'`);
+    }
+    try { return (raw.prepare('SELECT kind FROM company_settings WHERE id = 1').get() as { kind: string } | undefined)?.kind === 'return' ? 'return' : 'books'; }
+    catch { return raw.prepare('SELECT 1 FROM company_settings WHERE id = 1').get() ? 'books' : null; } // no kind column yet: an older file
+  } catch {
+    return null;
+  } finally {
+    try { raw?.close(); } catch { /* ignore */ }
+  }
+}
+
 export function peekCompanyName(path: string, key?: string): string | null {
   let raw: InstanceType<typeof Database> | null = null;
   try {
