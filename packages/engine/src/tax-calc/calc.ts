@@ -21,7 +21,7 @@ const SUPPORTED = new RegExp(
   'mortgage\\.\\d+\\.origination_date$|spouse\\.(dob|blind|dependent|ssn_valid|no_income_no_return_not_dependent)$|(tips|overtime)\\.(taxpayer|spouse)$|vehicle_loan\\.(interest|vin|qualifies)$|int\\.\\d+\\.box(1|4)$|' +
   '1098\\.\\d+\\.box(1|2)$|mortgage\\.\\d+\\.(end_balance|avg_balance)$|salt\\.(state_estimated|real_estate|personal_property)$|' +
   'medical\\.total$|dependents\\.(children_under_17|other)$|charity\\.(cash|stock_ltcg_fmv|nonitemizer_cash)$|mortgage_insurance\\.premiums$|donation\\.\\d+\\.(org|date|type|ticker|shares|stated_value|goods_services)$|' +
-  'div\\.\\d+\\.box(1a|1b|2a|4)$|capgain\\.(short|long)$|b\\.\\d+\\.(short|long)_net$|r\\.\\d+\\.box(1|2a|4)$|r\\.\\d+\\.(code|ira|taxable_not_determined|total_distribution|owner|date)$|r_override\\.\\d+\\.(taxable|exception)$|hsa\\.(coverage|catchup_persons|direct_contributions)$|w2\\.\\d+\\.box12\\.W$|lot\\.\\d+\\.\\d+$|lot_override\\.\\d+\\.\\d+\\.(basis|term)$|(div|int)\\.\\d+\\.(account|owner)$|payments\\.estimated$|doc\\.ignored\\.[0-9a-f]+$|carryover\\.capital_loss_(short|long)$|nec\\.\\d+\\.(box1|box4|owner)$|bus\\.(receipts|expenses)\\.(taxpayer|spouse)$|w2\\.\\d+\\.owner$|qbi\\.(sstb|w2wages|ubia)\\.(taxpayer|spouse)$)');
+  'div\\.\\d+\\.box(1a|1b|2a|4)$|capgain\\.(short|long)$|b\\.\\d+\\.(short|long)_net$|r\\.\\d+\\.box(1|2a|4)$|r\\.\\d+\\.(code|ira|taxable_not_determined|total_distribution|owner|date)$|r_override\\.\\d+\\.(taxable|exception)$|hsa\\.(coverage|catchup_persons|direct_contributions)$|w2\\.\\d+\\.box12\\.W$|lot\\.\\d+\\.\\d+$|lot_override\\.\\d+\\.\\d+\\.(basis|term)$|(div|int)\\.\\d+\\.(account|owner)$|payments\\.estimated$|doc\\.ignored\\.[0-9a-f]+$|carryover\\.capital_loss_(short|long)$|nec\\.\\d+\\.(box1|box4|owner)$|bus\\.(receipts|expenses)\\.(taxpayer|spouse)$|w2\\.\\d+\\.owner$|qbi\\.(sstb|w2wages|ubia|active)\\.(taxpayer|spouse)$)');
 
 /** Python truthiness of a fact value. */
 const truthy = (v: unknown): boolean => !(v === undefined || v === null || v === false || v === 0 || v === '' || (Array.isArray(v) && v.length === 0));
@@ -486,6 +486,15 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
     } else {
       qbiHow = `20% of qualified business income (profit - deductible half of SE tax): ${parts.join('; ')}; capped at 20% x (taxable income ${ti0} - net capital gain ${ncg}) = ${capQ.toFixed(2)}` +
         (!frac.isZero() ? `; taxable income over the ${thrQ} threshold: wage/UBIA limit` + ([...qs.keys()].some((w) => truthy(get(`qbi.sstb.${w}`))) ? ', specified-service phase-out' : '') + ` phased in ${pct0(frac)}` : '');
+    }
+    // Minimum deduction for active qualified business income (2026, IRC 199A(i); Form 8995 lines 16 and 17): 400 when the income of the businesses
+    // the person materially participates in adds up to at least 1,000; the deduction is the greater of that and the ordinary amount
+    if (LAW) {
+      const active = [...qs].filter(([who]) => truthy(get(`qbi.active.${who}`))).reduce((t, [, v]) => t.add(v), D(0));
+      if (active.ge(D(LAW.qbi_minimum_threshold)) && D(LAW.qbi_minimum).gt(qbiDed)) {
+        qbiDed = D(LAW.qbi_minimum);
+        qbiHow = `minimum deduction ${qbiDed}: income from businesses you materially participate in is ${active.toFixed(2)}, at least ${LAW.qbi_minimum_threshold}; the ordinary 20% amount was lower`;
+      }
     }
   }
   line('13', qbiDed, qbiHow);

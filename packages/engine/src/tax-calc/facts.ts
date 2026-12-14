@@ -14,7 +14,7 @@ const AMOUNT = [
 ];
 const COUNT = [/^dependents\.(children_under_17|other)$/, /^hsa\.catchup_persons$/];
 const FLAG = [/^r\.\d+\.(ira|taxable_not_determined)$/, /^r_override\.\d+\.exception$/, /^qbi\.sstb\.(taxpayer|spouse)$/,
-  /^(taxpayer|spouse)\.(blind|dependent|ssn_valid)$/, /^vehicle_loan\.qualifies$/, /^taxpayer\.spouse_itemizes$/, /^spouse\.no_income_no_return_not_dependent$/];
+  /^(taxpayer|spouse)\.(blind|dependent|ssn_valid)$/, /^qbi\.active\.(taxpayer|spouse)$/, /^vehicle_loan\.qualifies$/, /^taxpayer\.spouse_itemizes$/, /^spouse\.no_income_no_return_not_dependent$/];
 const OWNER = [/^(div|int)\.\d+\.owner$/, /^r\.\d+\.owner$/, /^nec\.\d+\.owner$/, /^w2\.\d+\.owner$/];
 const DATE = [/^(taxpayer|spouse)\.dob$/, /^mortgage\.\d+\.origination_date$/, /^r\.\d+\.date$/, /^donation\.\d+\.date$/];
 

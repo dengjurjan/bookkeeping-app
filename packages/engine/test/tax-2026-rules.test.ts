@@ -59,3 +59,15 @@ test('Form 1040 rows follow the real form of 2025 and 2026', () => {
   assert.deepEqual([get(b, '13b')?.label, get(b, '13b')?.value?.toString(), get(b, '14')?.value?.toString(), get(b, '15')?.value?.toString(), get(b, '12f')], ['Additional deductions (Schedule 1-A, line 38)', '10000', String(15750 + 10000), '74250', undefined]);
   assert.ok(get(a, '11b') && get(a, '12e') && get(a, '25d'));
 });
+
+test('minimum qualified business income deduction of 400 from 2026 (Form 8995 lines 16 and 17)', () => {
+  const biz = (profit: number, more: Record<string, unknown> = {}, year = 2026) => calc(f('single', 50000, { 'bus.receipts.taxpayer': profit, 'bus.expenses.taxpayer': 0, ...more }), year);
+  const a = biz(1100, { 'qbi.active.taxpayer': 1 });
+  assert.equal(v(a, '13'), '400'); // 20% of about 1,022 is 204, lower than the minimum
+  assert.equal(v(a, '15'), D2(v(a, '11')!, v(a, '12')!, 400)); // taxable income = AGI - standard deduction - 400
+  assert.notEqual(v(biz(1100), '13'), '400'); // not marked as materially participating
+  assert.notEqual(v(biz(900, { 'qbi.active.taxpayer': 1 }), '13'), '400'); // under 1,000 of qualified income
+  assert.notEqual(v(biz(1100, { 'qbi.active.taxpayer': 1 }, 2025), '13'), '400'); // not before 2026
+  assert.equal(v(biz(20000, { 'qbi.active.taxpayer': 1 }), '13') !== '400', true); // the ordinary 20% is larger
+});
+const D2 = (agi: string, ded: string, extra: number) => String(Number(agi) - Number(ded) - extra);
