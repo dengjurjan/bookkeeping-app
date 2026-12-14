@@ -180,7 +180,7 @@ test('over HTTP the return reads its linked companies, each as someone signed in
   assert.equal(lineOf(c2, 'C'), '300', "the taxpayer's company (Personal) gives the taxpayer's Schedule C");
   assert.equal(lineOf(c2, 'C (spouse)'), '700', "the spouse's company gives the spouse's own Schedule C");
   assert.deepEqual(c2.incomplete, []);
-  assert.equal(c2.params.verified, false, 'the figures always say the parameters are not verified');
+  assert.equal(c2.params.verified, true, 'the figures say whether the parameters were checked (the 2025 pack was)');
   assert.ok(c2.notModeled.length > 5, 'and what the calculation leaves out');
   const c1 = await calcOf({ [per]: perTok });
   assert.equal(c1.incomplete.length, 1, 'a company that could not be read is named as missing from the figures');

@@ -79,6 +79,8 @@ test('parameter packs: unverified until every section is listed, with a source f
   assert.equal(params.status(2026, { 2026: copy(all) }).verified, true);
   assert.match(params.status(2031, { 2025: PACKS[2025] }).text, /params\/2031\.json/);
   assert.match(params.status(2027, { 2027: copy({}, ['credits']) }).text, /missing section/);
-  assert.equal(params.status(2025).verified, false, 'the shipped 2025 pack is not verified yet');
+  const shipped = params.status(2025);
+  assert.equal(shipped.verified, true, 'every section of the 2025 pack was checked against IRS documents');
+  for (const s of params.sections(PACKS[2025])) assert.match(PACKS[2025].verified[s], /^\d{4}-\d{2}-\d{2} .*(irs\.gov|IRC|Instructions)/, `${s}: a verification says when and against what`);
   for (const s of params.sections(PACKS[2025])) { assert.ok(params.sectionSource(PACKS[2025], s), s); assert.ok([...params.flatten(PACKS[2025][s], s)].length > 0, s); }
 });

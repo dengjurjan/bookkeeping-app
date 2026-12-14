@@ -28,6 +28,12 @@ export const NOT_MODELED: string[] = [
   'HSA distributions (Form 1099-SA) and qualified-expense use',
   'Mortgage debt from before 12/16/2017 and home-equity use of proceeds; the Schedule A phase-out for high incomes beyond the SALT cap',
   'State and local income tax returns',
+  'Additional standard deduction for age 65 or older or blind, and the limited standard deduction of a person who can be claimed as a dependent; a married person filing separately whose spouse itemizes must itemize',
+  'Deductions created by P.L. 119-21 that apply to 2025 (for example qualified tips, qualified overtime, vehicle loan interest and the extra deduction for people 65 or older): check the 2025 Form 1040 instructions and Schedule 1-A',
+  'Whether each dependent qualifies for the child tax credit (age, relationship, residency, valid Social Security number); the number of children and other dependents is taken as entered',
+  'Qualified business income from REIT dividends and publicly traded partnerships; a Schedule C business with separate wage limits',
+  'Spouses who each have their own self-only HSA coverage (each has a separate limit), and Social Security tips (W-2 box 7) counted against the self-employment tax base',
+  'Qualifying surviving spouse as a filing status (it uses the joint brackets and deduction; choose joint until this is added)',
 ];
 
 export type Calculation = {

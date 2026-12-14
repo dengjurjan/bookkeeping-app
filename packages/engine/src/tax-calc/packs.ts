@@ -1,6 +1,7 @@
 // Per-year tax parameter packs, ported unchanged from taxapp (params/<year>.json). A pack is data, never code.
 // "verified" says which sections a person has checked against the cited source and when; a section missing from it is UNVERIFIED,
-// and the app shows that on every page that uses the pack. Nothing here has been verified yet (taxapp's checks A1 to A5 are open).
+// and the app shows that on every page that uses the pack. Verified means the VALUES were read in the cited IRS document or statute; it
+// does not mean the calculation applies every rule (see NOT_MODELED in assemble.ts).
 // Adding a year: copy the nearest year, change every value from the IRS source, and list a section under "verified" only once checked.
 
 export type Pack = Record<string, any> & { year: number; verified: Record<string, string> };
@@ -247,6 +248,15 @@ export const PACKS: Record<number, Pack> = {
       "wage_ubia_wage_share": 0.25,
       "wage_ubia_ubia_share": 0.025
     },
-    "verified": {}
+    "verified": {
+    "brackets": "2026-12-14 read in Rev. Proc. 2024-40 section 2.01, Tables 1 to 4 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf); every rate and bound compared with this pack; also confirmed by every printed row of the 2025 Form 1040 Tax Table (tax-table.test.ts). P.L. 119-21 section 70101 changes rates only for years after 2025. Surviving spouse uses the joint table (Table 1).",
+    "ltcg": "2026-12-14 read in Rev. Proc. 2024-40 section 2.03 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), maximum zero rate and 15 percent rate amounts for each status; all eight amounts compared with this pack. No later change found for 2025.",
+    "standard_deduction": "2026-12-14 Rev. Proc. 2024-40 section 2.15 gave 15,000 / 30,000 / 22,500, raised for 2025 by P.L. 119-21 section 70102 (IRC 63(c)(7)); the amounts here (15,750 single and separate, 31,500 joint, 23,625 head of household) are the ones printed under 2025 Changes in the Instructions for Form 1040 (2025), https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf. The extra amount for age 65 or older or blind is not in this pack.",
+    "self_employment": "2026-12-14 all values read in IRS documents: Schedule SE (2025) lines 4a, 10, 11, 13 (92.35%, 12.4%, 2.9%, one-half deduction) and line 7 (2025 base 176,100) at https://www.irs.gov/pub/irs-prior/f1040sse--2025.pdf; the 400 minimum is IRC 1402(b)(2) and is tested after the 92.35% factor, as the code does. Not modeled: wages from tips (W-2 box 7), church employee income, statutory employees.",
+    "qbi": "2026-12-14 Rev. Proc. 2024-40 section 3.27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf): thresholds 394,600 joint and 197,300 others, phase-in ends 494,600 and 247,300, so ranges of 100,000 and 50,000; 20% and the wage and property limits are IRC 199A. P.L. 119-21 section 70105 widens the ranges and adds a minimum deduction only for years after 2025, so neither applies here. Not modeled: REIT dividends and publicly traded partnership income, multiple businesses with separate wage limits.",
+    "retirement": "2026-12-14 4,300 self-only and 8,550 family: Rev. Proc. 2024-25 section 2.01 (https://www.irs.gov/pub/irs-drop/rp-24-25.pdf); catch-up 1,000: IRC 223(b)(3), not shared between spouses; 6% excise: IRC 4973 and Form 8889 instructions (2025); 10% early-distribution tax: IRC 72(t)(1) and Form 5329 instructions (2025). Not modeled: 25% SIMPLE IRA rate, spouses with separate self-only plans each having their own limit.",
+    "credits": "2026-12-14 Schedule 8812 (2025) at https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf: 2,200 per child (line 5), 500 per other dependent (line 7), phase-out starting at 400,000 joint and 200,000 for every other status (line 8), reduced by 5% of each 1,000 step or part (lines 10 and 11, which is 50 per 1,000). Refundable part, the Social Security number rule and the dependent tests are not modeled.",
+    "high_income": "2026-12-14 Instructions for Schedule A (2025), https://www.irs.gov/pub/irs-pdf/i1040sca.pdf: SALT cap 40,000 (20,000 separate), reduced above 500,000 (250,000 separate), floor 10,000 (5,000 separate), medical floor 7.5% of AGI; the 30% rate is Schedule A worksheet line 7. Instructions for Form 8960 (2025): NIIT 3.8% above 250,000 joint, 125,000 separate, 200,000 others. Instructions for Form 8959 (2025): 0.9% above the same joint and separate amounts and 200,000 others; Form 8959 line 21: regular Medicare 1.45%. Publication 936 (2025): 750,000 (375,000 separate) of acquisition debt. Publication 526 (2025): cash 60% of AGI, capital gain property 30% (within the 60% cap). Not modeled: debt from before 12/16/2017, the new 2026 itemized-deduction limits."
+  }
   },
 };
