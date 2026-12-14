@@ -16,7 +16,7 @@ type Ret = { isReturn: true; taxYear: number; filingStatus: string | null; filer
 type Fact = { key: string; value: string; origin: string; confirmed: boolean; source: string; note: string; setAt: string; setBy: string };
 type LinkRead = Link & { name: string | null; status: 'ok' | 'sign_in_needed' | 'not_allowed' | 'not_open'; report?: TaxYearReport };
 type Calc = {
-  taxYear: number; params: { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
+  taxYear: number; layoutNote?: string; params: { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
   lines: { key: string; value: string; how: string }[]; rows: { section: string; line: string; label: string; value: string | null; how: string; status: string }[]; warnings: string[];
 };
 type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc };
@@ -172,6 +172,7 @@ function Working({ calc, fmt }: { calc: Calc; fmt: Fmt }) {
             </Fragment>))}
           </tbody>
         </table>)}
+      {!calc.error && calc.layoutNote && <p className="muted" style={{ fontSize: 12 }}>{calc.layoutNote}</p>}
       {calc.notUsed.map((m) => <div key={m} className="banner warn">{m}</div>)}
       {calc.warnings.length > 0 && <><b>Warnings</b><ul>{calc.warnings.map((w) => <li key={w}>{w}</li>)}</ul></>}
       <details style={{ marginTop: 8 }}><summary>Rules of the tax law this calculation does not apply ({calc.notModeled.length})</summary>

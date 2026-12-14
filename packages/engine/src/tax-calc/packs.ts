@@ -287,10 +287,10 @@ export const PACKS: Record<number, Pack> = {
   },
   2026: {
       "year": 2026,
-      "status": "PROVISIONAL - built from Rev. Proc. 2025-32 and the Internal Revenue Code before the IRS published the 2026 Form 1040, its instructions or Schedule 1-A; re-check against them when they are released",
+      "status": "PROVISIONAL - built from Rev. Proc. 2025-32, the Internal Revenue Code and the IRS early-release drafts of the 2026 forms and instructions (posted 11/24/2026 to 12/10/2026); the IRS says drafts may change, so re-check when the final instructions are released",
       "sources": {
           "brackets_std_ltcg": "Rev. Proc. 2025-32 (sections 4.01, 4.03, 4.14, 4.26) and IRC 63(c)(7) as amended by P.L. 119-21",
-          "tax_table": "NOT PUBLISHED for 2026: the Tax Table is worked out by the same midpoint rule seen in the 2025 instructions"
+          "tax_table": "Instructions for Form 1040 (2026), early release draft, 2026 Tax Table (every printed row is a test)"
       },
       "retirement": {
           "_sources": "IRC 72(t) 10% additional tax (Form 5329); IRC 223(b) HSA limits per Rev. Proc. 2024-25; IRC 4973 6% excise. UNVERIFIED.",
@@ -526,14 +526,29 @@ export const PACKS: Record<number, Pack> = {
           "wage_ubia_wage_share": 0.25,
           "wage_ubia_ubia_share": 0.025
       },
+      "law_2026": {
+        "_sources": "Rules that start with tax year 2026 (P.L. 119-21): 0.5% of AGI floor on itemized charity (IRC 170(b)(1)(I)); charitable deduction of 1,000 (2,000 joint) for people who do not itemize (IRC 170(p)); qualified mortgage insurance premiums as interest with a 10% reduction per 1,000 (500 separate) of AGI over 100,000 (50,000) (IRC 163(h)(3)(E)); limit on the tax value of itemized deductions at the 37% bracket (IRC 68; 5.4% as in the IRS worksheet, the statute says 2/37). The 400 minimum QBI deduction (IRC 199A(i)) is not modeled.",
+        "charity_floor": 0.005,
+        "nonitemizer_charity": 1000,
+        "nonitemizer_charity_joint": 2000,
+        "mip_threshold": 100000,
+        "mip_threshold_mfs": 50000,
+        "mip_step": 1000,
+        "mip_step_mfs": 500,
+        "mip_step_pct": 0.1,
+        "itemized_reduction_rate": 0.054
+      },
       "verified": {
-          "brackets": "2026-12-14 read in Rev. Proc. 2025-32 section 4.01, Tables 1 to 4 (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): every bound for the four statuses entered from the tables; rates 10/12/22/24/32/35/37 unchanged. Surviving spouse uses Table 1.",
+          "brackets": "2026-12-14 read in Rev. Proc. 2025-32 section 4.01, Tables 1 to 4 (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): every bound for the four statuses entered from the tables; rates 10/12/22/24/32/35/37 unchanged. Surviving spouse uses Table 1. Also confirmed by every printed row (2,062 for each of four statuses) of the 2026 Tax Table in the early-release draft Instructions for Form 1040 (2026), https://www.irs.gov/pub/irs-dft/i1040gi--dft.pdf (tax-table.test.ts).",
           "ltcg": "2026-12-14 read in Rev. Proc. 2025-32 section 4.03 (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): maximum zero rate and 15 percent rate amounts for each status.",
-          "standard_deduction": "2026-12-14 Rev. Proc. 2025-32 section 4.14(1) (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): 32,200 joint and surviving spouse, 24,150 head of household, 16,100 unmarried and married filing separately.",
-          "aged_blind": "2026-12-14 Rev. Proc. 2025-32 section 4.14(2) and (3) (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): dependent limit greater of 1,350 or 450 plus earned income; 1,650 per condition, 2,050 if unmarried and not a surviving spouse.",
+          "standard_deduction": "2026-12-14 Rev. Proc. 2025-32 section 4.14(1) (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): 32,200 joint and surviving spouse, 24,150 head of household, 16,100 unmarried and married filing separately.; the same amounts are printed in the draft Instructions for Form 1040 (2026), https://www.irs.gov/pub/irs-dft/i1040gi--dft.pdf.",
+          "aged_blind": "2026-12-14 Rev. Proc. 2025-32 section 4.14(2) and (3) (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): dependent limit greater of 1,350 or 450 plus earned income; 1,650 per condition, 2,050 if unmarried and not a surviving spouse. The draft Instructions for Form 1040 (2026) (https://www.irs.gov/pub/irs-dft/i1040gi--dft.pdf) print the same worksheet and a chart of 18,150 / 20,200 single, 33,850 to 38,800 joint, 17,750 to 22,700 separate, 26,200 / 28,250 head of household (tax-std-deduction.test.ts); the 65 test is born before January 2, 1962.",
           "qbi": "2026-12-14 Rev. Proc. 2025-32 section 4.26 (https://www.irs.gov/pub/irs-drop/rp-25-32.pdf): thresholds 403,500 / 201,775 / 201,750 and range ends 553,500 / 276,775 / 276,750, so ranges of 150,000 joint and 75,000 otherwise, as P.L. 119-21 section 70105 provides for years after 2025. Minimum deduction of 400 not modeled.",
           "retirement": "2026-12-14 Rev. Proc. 2025-19 section 2.01 (https://www.irs.gov/pub/irs-drop/rp-25-19.pdf): HSA limit 4,400 self-only and 8,750 family for 2026. The 1,000 catch-up (IRC 223(b)(3)), 6% excise (IRC 4973) and 10% early-distribution tax (IRC 72(t)) are statutory and were read for 2025.",
-          "self_employment": "2026-12-14 2026 Social Security wage base 184,500 per the SSA table at https://www.ssa.gov/oact/cola/cbb.html; the 92.35%, 12.4%, 2.9%, 400 minimum and one-half deduction are statutory and were read in the 2025 Schedule SE."
+          "self_employment": "2026-12-14 2026 Social Security wage base 184,500 per the SSA table at https://www.ssa.gov/oact/cola/cbb.html; the 92.35%, 12.4%, 2.9%, 400 minimum and one-half deduction are statutory and were read in the 2025 Schedule SE.",
+        "credits": "2026-12-14 draft Instructions for Schedule 8812 (2026), https://www.irs.gov/pub/irs-dft/i1040s8--dft.pdf: 2,200 per qualifying child, 1,700 refundable, phase-out at 400,000 joint and 200,000 for every other status. The 500 for other dependents is IRC 24(h)(4). Dependent eligibility and the Social Security number rules are not modeled.",
+        "sch1a": "2026-12-14 every amount, threshold, rate and rounding rule was read on Schedule 1-A (Form 1040) 2026, https://www.irs.gov/pub/irs-pdf/f1040s1a.pdf (posted 12/1/2026): 25,000 tips; 12,500 (25,000 joint) overtime; 10,000 loan interest; 6,000 seniors; thresholds 150,000 / 300,000, 100,000 / 200,000, 75,000 / 150,000; 100, 200 per 1,000 and 6%; the senior test is born before January 2, 1962.",
+        "law_2026": "2026-12-14 draft Instructions for Schedule A (2026), https://www.irs.gov/pub/irs-dft/i1040sca--dft.pdf: 0.5% of AGI floor on charity; mortgage insurance premiums line 8d with the worksheet that rounds the excess up to each 1,000 (500 separate) and divides by 10,000 (5,000 separate); Itemized Deduction Worksheet, Line 18 (5.4%, thresholds 768,700 joint and surviving spouse, 640,600 single and head of household, 384,350 separate). Draft Instructions for Form 1040 (2026), https://www.irs.gov/pub/irs-dft/i1040gi--dft.pdf: line 12f, 1,000 (2,000 joint), only if you do not itemize. Statute: IRC 170(b)(1)(I), 170(p), 163(h)(3)(E), 68."
       },
       "aged_blind": {
           "_sources": "IRC 63(f), 63(c)(5): Rev. Proc. 2025-32 section 4.14(2) and (3).",
@@ -559,9 +574,9 @@ export const PACKS: Record<number, Pack> = {
           "senior_threshold_joint": 150000,
           "senior_rate": 0.06
       },
-      "provisional": "The IRS has not yet published the 2026 Form 1040, its instructions or Schedule 1-A. These figures come from Rev. Proc. 2025-32, the Internal Revenue Code and SSA, not from the 2026 forms; the Tax Table for 2026 income under $100,000 is worked out with the rule seen in the 2025 table. Check them against the 2026 instructions when they are released.",
+      "provisional": "The IRS has so far released only early drafts of the 2026 Form 1040 instructions (posted 11/24/2026), Schedule A and its instructions (12/2026) and Schedule 8812 instructions, plus Schedule 1-A and Form 1040 in near-final form; the IRS warns draft instructions may change. These figures agree with those drafts, Rev. Proc. 2025-32, the Internal Revenue Code and the SSA, but must be checked again against the final 2026 instructions.",
       "not_modeled": [
-          "2026 changes from P.L. 119-21 that this calculation does not apply: the 0.5% of income floor on itemized charity, the 35% cap on the tax benefit of itemized deductions for the top bracket, the charity deduction for people who do not itemize, the mortgage insurance premium deduction, and the qualified business income minimum deduction of 400"
+        "2026 rules from P.L. 119-21 and later laws that this calculation does not apply: the 400 minimum qualified business income deduction; the 90% limit on gambling losses; casualty losses (federally or state declared disasters, and the qualified net disaster loss added by P.L. 119-108, which also applies to 2025); the itemized deduction for educator expenses; and the changes to the alternative minimum tax exemption, the dependent care credit and the excess business loss limit"
       ]
   },
 };

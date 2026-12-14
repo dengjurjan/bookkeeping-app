@@ -8,7 +8,7 @@ import { calc, type Business } from './calc.ts';
 import { D } from './decimal.ts';
 import { toEngineFacts } from './facts.ts';
 import * as params from './params.ts';
-import { rows as form1040Rows, type Row } from './form1040.ts';
+import { rows as form1040Rows, layoutNote, type Layout, type Row } from './form1040.ts';
 
 export type LinkInput = {
   file: string; name: string | null; filerRole: 'taxpayer' | 'spouse'; filerName: string;
@@ -40,6 +40,7 @@ export type Calculation = {
   taxYear: number;
   params: params.ParamStatus;
   notModeled: string[];
+  layoutNote: string;
   /** Linked companies whose figures are NOT in this calculation, and why. */
   incomplete: string[];
   /** Amounts in the linked companies that are shown elsewhere but do not feed this calculation yet. */
@@ -53,7 +54,7 @@ export type Calculation = {
 const WHY: Record<string, string> = { sign_in_needed: 'you are not signed in to it here', not_allowed: 'you are not allowed to read its reports', not_open: 'it is not open' };
 
 export function calculateReturn(input: { taxYear: number; filingStatus: string | null; facts: { key: string; value: string }[]; links: LinkInput[] }): Calculation {
-  const out: Calculation = { taxYear: input.taxYear, params: params.status(input.taxYear), notModeled: [...NOT_MODELED, ...(Array.isArray((params.load(input.taxYear) as any).not_modeled) ? (params.load(input.taxYear) as any).not_modeled : [])], incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
+  const out: Calculation = { taxYear: input.taxYear, params: params.status(input.taxYear), layoutNote: '', notModeled: [...NOT_MODELED, ...(Array.isArray((params.load(input.taxYear) as any).not_modeled) ? (params.load(input.taxYear) as any).not_modeled : [])], incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
   const biz: Business = { owners: {}, notes: [] };
   const personal = { income: D(0), deductions: D(0) };
   for (const l of input.links) {
@@ -71,7 +72,9 @@ export function calculateReturn(input: { taxYear: number; filingStatus: string |
   try {
     const { lines, warnings } = calc(toEngineFacts(input.facts, input.filingStatus), input.taxYear, Object.keys(biz.owners).length ? biz : undefined);
     out.lines = [...lines].map(([key, l]) => ({ key, value: l.value.toString(), how: l.how }));
-    out.rows = form1040Rows(lines).map((r: Row) => ({ section: r.section, line: r.line, label: r.label, value: r.value === null ? null : r.value.toString(), how: r.how, status: r.status }));
+    const layout: Layout = input.taxYear === 2025 || input.taxYear === 2026 ? input.taxYear : 'taxapp';
+    out.layoutNote = layoutNote(layout);
+    out.rows = form1040Rows(lines, toEngineFacts(input.facts, input.filingStatus), layout).map((r: Row) => ({ section: r.section, line: r.line, label: r.label, value: r.value === null ? null : r.value.toString(), how: r.how, status: r.status }));
     out.warnings = warnings;
   } catch (e) {
     if (e instanceof RangeError) out.error = e.message; else throw e;

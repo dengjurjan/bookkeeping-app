@@ -20,7 +20,7 @@ const SUPPORTED = new RegExp(
   '^(taxpayer\\.|w2\\.\\d+\\.box(1|2|5|6|17|19)$|w2\\.\\d+\\.box(3|4|16|18)$|w2\\.\\d+\\.box12\\.(D|DD)$|' +
   'mortgage\\.\\d+\\.origination_date$|spouse\\.(dob|blind|dependent|ssn_valid|no_income_no_return_not_dependent)$|(tips|overtime)\\.(taxpayer|spouse)$|vehicle_loan\\.(interest|vin|qualifies)$|int\\.\\d+\\.box(1|4)$|' +
   '1098\\.\\d+\\.box(1|2)$|mortgage\\.\\d+\\.(end_balance|avg_balance)$|salt\\.(state_estimated|real_estate|personal_property)$|' +
-  'medical\\.total$|dependents\\.(children_under_17|other)$|charity\\.(cash|stock_ltcg_fmv)$|donation\\.\\d+\\.(org|date|type|ticker|shares|stated_value|goods_services)$|' +
+  'medical\\.total$|dependents\\.(children_under_17|other)$|charity\\.(cash|stock_ltcg_fmv|nonitemizer_cash)$|mortgage_insurance\\.premiums$|donation\\.\\d+\\.(org|date|type|ticker|shares|stated_value|goods_services)$|' +
   'div\\.\\d+\\.box(1a|1b|2a|4)$|capgain\\.(short|long)$|b\\.\\d+\\.(short|long)_net$|r\\.\\d+\\.box(1|2a|4)$|r\\.\\d+\\.(code|ira|taxable_not_determined|total_distribution|owner|date)$|r_override\\.\\d+\\.(taxable|exception)$|hsa\\.(coverage|catchup_persons|direct_contributions)$|w2\\.\\d+\\.box12\\.W$|lot\\.\\d+\\.\\d+$|lot_override\\.\\d+\\.\\d+\\.(basis|term)$|(div|int)\\.\\d+\\.(account|owner)$|payments\\.estimated$|doc\\.ignored\\.[0-9a-f]+$|carryover\\.capital_loss_(short|long)$|nec\\.\\d+\\.(box1|box4|owner)$|bus\\.(receipts|expenses)\\.(taxpayer|spouse)$|w2\\.\\d+\\.owner$|qbi\\.(sstb|w2wages|ubia)\\.(taxpayer|spouse)$)');
 
 /** Python truthiness of a fact value. */
@@ -404,14 +404,36 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   // long-term appreciated stock (FMV deduction, IRC 170(e)(1) not triggered): 30% AGI limit, within the 60% overall cap
   const propA = min2(min2(fact('charity.stock_ltcg_fmv'), l11.mul(D(String(H.charity_property_agi_limit)))),
     max2(D(0), l11.mul(D(String(H.charity_cash_agi_limit))).sub(cashA)));
-  const charity = cashA.add(propA);
-  const itemized = r0(med.add(salt).add(mort).add(charity));
-  line('Sch A', itemized, `medical ${med} (over 7.5% AGI) + SALT ${salt} (paid ${saltPaid}, cap ${cap}) + mortgage ${mort} (1098 interest ${mortRaw}) + charity ${charity}`);
-  const ded = max2(std, itemized);
-  line('12', ded, itemized.gt(std) ? 'itemized (Sch A)' : `standard deduction${stdHow} (itemized ${itemized} lower)`);
+  // Rules that start with tax year 2026 (P.L. 119-21): only when the year's pack has a law_2026 section
+  const LAW = P.law_2026 as Record<string, number> | undefined;
+  const joint = status === 'mfj' && !qss;
+  const charityLimited = cashA.add(propA);
+  const charity = LAW ? max2(D(0), charityLimited.sub(l11.mul(D(String(LAW.charity_floor))))) : charityLimited; // 0.5% of AGI floor, IRC 170(b)(1)(I)
+  let mip = D(0);
+  const mipRaw = fact('mortgage_insurance.premiums');
+  if (mipRaw.gt(D(0))) {
+    if (!LAW) W.push('mortgage_insurance.premiums is ignored: the deduction for mortgage insurance premiums starts with tax year 2026');
+    else { // IRC 163(h)(3)(E): reduced 10% for each 1,000 (500 if married filing separately) of AGI over 100,000 (50,000), gone at 110,000
+      const sep = status === 'mfs';
+      const excessM = l11.sub(D(sep ? LAW.mip_threshold_mfs : LAW.mip_threshold));
+      const stepsM = excessM.gt(D(0)) ? excessM.div(D(sep ? LAW.mip_step_mfs : LAW.mip_step)).ceil() : D(0);
+      mip = r0(mipRaw.mul(D(1).sub(min2(D(1), stepsM.mul(D(String(LAW.mip_step_pct)))))));
+    }
+  }
+  const itemized = r0(med.add(salt).add(mort).add(mip).add(charity));
+  line('Sch A', itemized, `medical ${med} (over 7.5% AGI) + SALT ${salt} (paid ${saltPaid}, cap ${cap}) + mortgage ${mort} (1098 interest ${mortRaw})` + (LAW ? ` + mortgage insurance ${mip}` : '') + ` + charity ${charity}` + (LAW ? ` (${charityLimited} within the limits, less 0.5% of AGI)` : ''));
+  // charitable deduction for people who do not itemize (IRC 170(p)): cash to public charities, at most 1,000 (2,000 joint), only with the standard deduction
+  let nonItem = D(0);
+  if (LAW && !std.isZero()) nonItem = min2(fact('charity.nonitemizer_cash'), D(joint ? LAW.nonitemizer_charity_joint : LAW.nonitemizer_charity));
+  let itemize = itemized.gt(std.add(nonItem));
+  let ded = itemize ? itemized : std;
+  let n12f = itemize ? D(0) : nonItem;
+  line('12', ded, itemize ? 'itemized (Sch A)' : `standard deduction${stdHow} (itemized ${itemized} lower)`);
+  if (n12f.gt(D(0))) line('12f', n12f, 'charitable contribution deduction for non-itemizers: cash gifts to public charities, at most 1,000 (2,000 joint), IRC 170(p)');
+  if (LAW && !itemize && fact('charity.cash').gt(D(0)) && !has(facts, 'charity.nonitemizer_cash')) W.push(`Charity: you take the standard deduction, so cash gifts are not deducted on Schedule A. Up to ${joint ? LAW.nonitemizer_charity_joint : LAW.nonitemizer_charity} of cash gifts to public charities (not donor-advised funds or supporting organizations) can be deducted on line 12f: enter that amount as charity.nonitemizer_cash`);
   const s1a = schedule1a(l11);
   if (s1a.used) line('13b', s1a.total, s1a.how);
-  const ti0 = max2(D(0), l11.sub(ded).sub(s1a.total));
+  const ti0 = max2(D(0), l11.sub(ded).sub(n12f).sub(s1a.total));
 
   // Qualified business income deduction (Form 8995 below the income threshold, 8995-A above it)
   let qbiDed = D(0), qbiHow = 'no self-employment income, so no qualified business income';
@@ -467,7 +489,24 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
     }
   }
   line('13', qbiDed, qbiHow);
-  const l15 = line('15', max2(D(0), ti0.sub(qbiDed)), '11 - 12 - 13 (QBI deduction), floor 0');
+  // Limit on the tax value of itemized deductions (IRC 68, 2026): 5.4% (the IRS worksheet's rate; the statute says 2/37) of the smaller of the
+  // itemized deductions and the income over the start of the 37% bracket, after the other deductions but not used for the QBI deduction above
+  if (LAW && itemize) {
+    const brs = (P.brackets[status] as [number | null, number][]).filter(([t]) => t !== null);
+    const thr37 = D(brs[brs.length - 1][0] as number);
+    const over = max2(D(0), l11.sub(s1a.total).sub(qbiDed).sub(thr37));
+    if (over.gt(D(0))) {
+      const red = r0(min2(itemized, over).mul(D(String(LAW.itemized_reduction_rate))));
+      const after = itemized.sub(red);
+      itemize = after.gt(std.add(nonItem));
+      ded = itemize ? after : std;
+      n12f = itemize ? D(0) : nonItem;
+      line('12', ded, itemize ? `itemized (Sch A) ${itemized} less ${red}: ${LAW.itemized_reduction_rate} of the smaller of the itemized deductions and the income over ${thr37} (Itemized Deduction Worksheet, Schedule A line 18)` : `standard deduction${stdHow} (itemized ${after} lower after the limit)`);
+      if (n12f.gt(D(0))) line('12f', n12f, 'charitable contribution deduction for non-itemizers (IRC 170(p))');
+    }
+  }
+  const tiFinal = max2(D(0), l11.sub(ded).sub(n12f).sub(s1a.total));
+  const l15 = line('15', max2(D(0), tiFinal.sub(qbiDed)), '11 - 12 - 13 (QBI deduction), floor 0');
 
   // Qualified Dividends and Capital Gain Tax Worksheet
   const ltgPref = max2(D(0), min2(lt.add(cgd), net));

@@ -39,13 +39,53 @@ const ROWS: [string, string, string, string | null, string][] = [
   ['Refund or amount you owe', '37', 'Amount you owe', '37', ''],
 ];
 
+export type Layout = 'taxapp' | 2025 | 2026;
+
+/** Which form the line numbers follow: taxapp's (2024) layout for the parity proof, or the real form for a year this app prepares. */
+export function layoutNote(layout: Layout): string {
+  if (layout === 'taxapp') return LAYOUT_NOTE;
+  return layout === 2025
+    ? 'Line numbers follow the 2025 Form 1040 (Created 9/5/25): adjusted gross income on 11b, deductions on 12e, 13a (qualified business income) and 13b (Schedule 1-A), added on line 14. Lines marked not computed are outside what this app supports.'
+    : 'Line numbers follow the 2026 Form 1040 as the IRS posted it on 12/1/2026 (Created 11/17/26): 12e, 12f (charity for people who do not itemize), 13a (Schedule 1-A), 13b (qualified business income), added on line 14. The IRS may still change it. Lines marked not computed are outside what this app supports.';
+}
+
+/** The rows for a layout: the 2024 rows renumbered and extended to the form of the year, with the Schedule 1-A and non-itemizer lines. */
+function layoutRows(layout: Layout): typeof ROWS {
+  if (layout === 'taxapp') return ROWS;
+  const y26 = layout === 2026;
+  const out: typeof ROWS = [];
+  for (const r of ROWS) {
+    const row = [...r] as typeof r;
+    if (r[1] === '11') row[1] = '11b';
+    if (r[1] === '24') row[1] = y26 ? '24a' : '24';
+    if (r[1] === '25') row[1] = '25d';
+    if (r[1] === '27-32') row[1] = y26 ? '27a–32c' : '27a–32';
+    if (r[1] === '12') {
+      row[1] = '12e'; out.push(row);
+      if (y26) out.push(['Deductions', '12f', 'Charitable contribution deduction for non-itemizers', '12f', 'cash gifts to public charities, at most 1,000 (2,000 joint)']);
+      continue;
+    }
+    if (r[1] === '13') {
+      const qbi: typeof r = ['Deductions', y26 ? '13b' : '13a', 'Qualified business income deduction', '13', 'Form 8995 / 8995-A'];
+      const s1a: typeof r = ['Deductions', y26 ? '13a' : '13b', 'Additional deductions (Schedule 1-A, line ' + (y26 ? '44' : '38') + ')', '13b', 'qualified tips, qualified overtime, vehicle loan interest, deduction for seniors'];
+      out.push(...(y26 ? [s1a, qbi] : [qbi, s1a]));
+      out.push(['Deductions', '14', 'Add lines 12e' + (y26 ? ', 12f' : '') + ', 13a and 13b', '@14', 'derived']);
+      continue;
+    }
+    out.push(row);
+  }
+  return out;
+}
+
 export type Row = { section: string; line: string; label: string; value: Dec | null; how: string; status: 'computed' | 'not computed' };
 
-export function rows(lines: Lines, facts: Facts = {}): Row[] {
+export function rows(lines: Lines, facts: Facts = {}, layout: Layout = 'taxapp'): Row[] {
   const out: Row[] = [];
-  for (const [sec, ln, label, key, rel] of ROWS) {
+  for (const [sec, ln, label, key, rel] of layoutRows(layout)) {
     let v: Dec | null = null, how = '';
-    if (key === '@other_taxes' && lines.has('24') && lines.has('16')) {
+    if (key === '@14') {
+      if (lines.has('12')) { v = ['12', '12f', '13', '13b'].reduce((t, k) => (lines.has(k) ? t.add(lines.get(k)!.value) : t), D(0)); how = 'derived: 12e + 12f + 13a + 13b'; }
+    } else if (key === '@other_taxes' && lines.has('24') && lines.has('16')) {
       v = lines.get('24')!.value.sub(lines.get('16')!.value.sub(lines.has('19') ? lines.get('19')!.value : D(0)));
       how = 'derived: line 24 − (line 16 − line 19)';
     } else if (key === '@estimated' && 'payments.estimated' in facts) {
