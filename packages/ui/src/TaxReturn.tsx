@@ -19,7 +19,11 @@ type Calc = {
   taxYear: number; layoutNote?: string; params: { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
   lines: { key: string; value: string; how: string }[]; rows: { section: string; line: string; label: string; value: string | null; how: string; status: string }[]; warnings: string[];
 };
-type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc };
+type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc; unconfirmed: number };
+type Doc = { filename: string; kind: string; facts: number; importedAt: string; importedBy: string };
+type Imported = { name: string; read: boolean; stored: string[]; warnings: string[]; failed?: string };
+const fileBase64 = (f: File) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] ?? ''); r.onerror = () => reject(new Error('Could not read the file')); r.readAsDataURL(f); });
+const KIND_NAME: Record<string, string> = { w2: 'W-2', '1098': 'Form 1098' };
 
 export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const w = useCan()('settings.manage');
@@ -33,6 +37,9 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const [linkFile, setLinkFile] = useState('');
   const [linkRole, setLinkRole] = useState<'taxpayer' | 'spouse'>('taxpayer');
   const [fact, setFact] = useState({ key: '', value: '', note: '' });
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const [imported, setImported] = useState<Imported[]>([]);
+  const [busy, setBusy] = useState(false);
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
 
@@ -41,11 +48,25 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
       const r = await api<Ret>('GET', '/api/tax-return');
       setRet(r);
       setFacts(await api<Fact[]>('GET', '/api/tax-return/facts'));
+      setDocs(await api<Doc[]>('GET', '/api/tax-return/documents'));
       setFiles(await api<CompanyFile[]>('GET', '/api/company/files').catch(() => []));
       setRead(await api<ReturnReport>('POST', '/api/tax/return-report', { signIns: savedSignIns() }));
     } catch (e) { fail(e); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  /** Files picked from the computer, one after another: each is read on the engine and its values come back as proposals to confirm. */
+  const pick = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setBusy(true); setError(null); setIssues([]);
+    const out: Imported[] = [];
+    for (const f of Array.from(list)) {
+      try {
+        const r = await api<{ read: boolean; stored: string[]; warnings: string[] }>('POST', '/api/tax-return/documents', { filename: f.name, contentBase64: await fileBase64(f) });
+        out.push({ name: f.name, read: r.read, stored: r.stored, warnings: r.warnings });
+      } catch (e) { out.push({ name: f.name, read: false, stored: [], warnings: [], failed: e instanceof ApiFailure ? e.message : 'Unexpected error' }); }
+    }
+    setImported(out); setBusy(false); await load();
+  };
   const act = async (fn: () => Promise<unknown>, ok?: string) => { setError(null); setIssues([]); try { await fn(); if (ok) toast(ok); await load(); } catch (e) { fail(e); } };
 
   if (!ret) return <><Err msg={error} /><span className="muted">Loading…</span></>;
@@ -124,15 +145,29 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           {okLinks.flatMap((l) => l.report!.warnings).length > 0 && <ul className="muted">{okLinks.flatMap((l) => l.report!.warnings).map((x) => <li key={x}>{x}</li>)}</ul>}
         </>)}
 
-        {read && <Working calc={read.calculation} fmt={fmt} />}
+        {read && <Working calc={read.calculation} fmt={fmt} unconfirmed={read.unconfirmed} />}
+
+        <h3 className="setsection">Documents</h3>
+        <p className="muted" style={{ marginTop: 0 }}>Pick tax forms from this computer (PDF). They are read here, on this computer; only the values are kept, each with where on the page it was read, and nothing counts until you confirm it. The documents themselves are not stored in this file.</p>
+        {w && <label className="btn" style={{ display: 'inline-block', cursor: busy ? 'wait' : 'pointer' }}>{busy ? 'Reading…' : 'Pick documents…'}
+          <input type="file" accept="application/pdf,.pdf" multiple disabled={busy} style={{ display: 'none' }} onChange={(e) => { const l = e.target.files; void pick(l).then(() => { e.target.value = ''; }); }} /></label>}
+        {imported.length > 0 && <ul style={{ marginTop: 10 }}>{imported.map((i) => (<li key={i.name}><b>{i.name}</b>: {i.failed ? i.failed : i.read ? `${i.stored.length} value${i.stored.length === 1 ? '' : 's'} read, waiting for your confirmation below` : 'nothing was read'}
+          {i.warnings.length > 0 && <ul>{i.warnings.map((x) => <li key={x} className="muted">{x}</li>)}</ul>}</li>))}</ul>}
+        {docs.length > 0 && <table style={{ marginTop: 10 }}><thead><tr><th>Document</th><th>Form</th><th className="num">Values</th><th>Read</th></tr></thead>
+          <tbody>{docs.map((d) => <tr key={d.filename + d.importedAt}><td>{d.filename}</td><td>{KIND_NAME[d.kind] ?? d.kind}</td><td className="num">{d.facts}</td><td className="muted">{d.importedAt.slice(0, 10)} by {d.importedBy}</td></tr>)}</tbody></table>}
+
+        {facts.some((f) => !f.confirmed) && <div className="banner warn" role="status" style={{ marginTop: 16 }}>
+          <b>{facts.filter((f) => !f.confirmed).length} value{facts.filter((f) => !f.confirmed).length === 1 ? '' : 's'} read from documents wait for your confirmation.</b> The calculation above leaves them out until you confirm them. Check each against the document, then confirm it or remove it.
+          {w && <div style={{ marginTop: 8 }}><button type="button" className="btn" onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: facts.filter((f) => !f.confirmed).map((f) => f.key) }), 'Confirmed')}>Confirm all {facts.filter((f) => !f.confirmed).length}</button></div>}
+        </div>}
 
         <h3 className="setsection">Facts this return rests on</h3>
-        <p className="muted" style={{ marginTop: 0 }}>A value you type is confirmed by you, with the note you give. Values read from documents will join this list and wait for your confirmation.</p>
+        <p className="muted" style={{ marginTop: 0 }}>A value you type is confirmed by you, with the note you give. Values read from documents join this list and wait for your confirmation.</p>
         <table>
           <thead><tr><th>Fact</th><th>Value</th><th>Source</th><th>Note</th><th /></tr></thead>
           <tbody>
             {facts.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td>{f.source}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</td><td className="muted">{f.note}</td>
-              <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} title="Remove this fact" onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
+              <td>{!f.confirmed && <button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button>} <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} title="Remove this fact" onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
             {facts.length === 0 && <tr><td colSpan={5} className="muted">No facts yet.</td></tr>}
           </tbody>
         </table>
@@ -149,7 +184,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
 }
 
 /** The Form 1040 working view. It is never shown without what it is not: unverified parameters, rules left out, companies not read. */
-function Working({ calc, fmt }: { calc: Calc; fmt: Fmt }) {
+function Working({ calc, fmt, unconfirmed }: { calc: Calc; fmt: Fmt; unconfirmed: number }) {
   const sections = [...new Set(calc.rows.map((r) => r.section))];
   return (
     <>
@@ -157,6 +192,7 @@ function Working({ calc, fmt }: { calc: Calc; fmt: Fmt }) {
       <div className="banner warn"><b>Not a filing-ready return.</b> This is a working calculation. {calc.params.text}
         {calc.params.provisional && <> <b>Provisional figures:</b> {calc.params.provisional}</>}
         {calc.params.unverified.length > 0 && <> The tax figures it uses (brackets, deductions, limits) have not yet been checked against the IRS sources, so do not rely on any amount below until they have been. Unverified: {calc.params.unverified.join(', ')}.</>}</div>
+      {unconfirmed > 0 && <div className="banner warn" role="alert"><b>{unconfirmed} value{unconfirmed === 1 ? '' : 's'} read from documents {unconfirmed === 1 ? 'is' : 'are'} not confirmed and left out of this calculation.</b> The amounts below are incomplete until you confirm them (see Documents below).</div>}
       {calc.incomplete.map((m) => <div key={m} className="banner warn">{m}</div>)}
       {calc.error && <div className="banner warn" role="alert">{calc.error}</div>}
       {!calc.error && (

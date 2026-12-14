@@ -74,3 +74,21 @@ CREATE TRIGGER tax_facts_only_in_return_files BEFORE INSERT ON tax_facts
 WHEN NOT ${IS_RETURN}
 BEGIN SELECT RAISE(ABORT, 'only a tax return file holds facts'); END;
 `;
+
+// Migration 36: the documents a return's facts were read from (PLAN.md MI-70). Only the file's name, its fingerprint and what kind of form it was are kept, never
+// the document itself, so the same file cannot be read in twice and every extracted fact can be traced to its source.
+export const TAX_DOCUMENTS_MIGRATION = `
+CREATE TABLE tax_documents(
+  id TEXT PRIMARY KEY,
+  filename TEXT NOT NULL CHECK(length(filename) BETWEEN 1 AND 200),
+  sha256 TEXT NOT NULL UNIQUE CHECK(length(sha256) = 64),
+  kind TEXT NOT NULL CHECK(kind IN ('w2','1098')),
+  facts INTEGER NOT NULL CHECK(facts >= 0),
+  imported_at TEXT NOT NULL,
+  imported_by TEXT NOT NULL REFERENCES users(id));
+CREATE TRIGGER tax_documents_only_in_return_files BEFORE INSERT ON tax_documents
+WHEN NOT ${IS_RETURN}
+BEGIN SELECT RAISE(ABORT, 'only a tax return file holds documents'); END;
+CREATE TRIGGER tax_documents_never_change BEFORE UPDATE ON tax_documents
+BEGIN SELECT RAISE(ABORT, 'a document record never changes'); END;
+`;

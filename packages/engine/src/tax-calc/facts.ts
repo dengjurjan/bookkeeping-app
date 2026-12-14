@@ -6,7 +6,7 @@ import type { Facts } from './calc.ts';
 export type FactKind = 'amount' | 'count' | 'flag' | 'text' | 'date' | { choice: string[] };
 
 const AMOUNT = [
-  /^w2\.\d+\.box(1|2|3|4|5|6|16|17|18|19)$/, /^w2\.\d+\.box12\.(D|DD|W)$/, /^int\.\d+\.box(1|4)$/, /^div\.\d+\.box(1a|1b|2a|4)$/, /^1098\.\d+\.box(1|2)$/,
+  /^w2\.\d+\.box(1|2|3|4|5|6|16|17|18|19)$/, /^w2\.\d+\.box12\.(d|dd|w)$/, /^int\.\d+\.box(1|4)$/, /^div\.\d+\.box(1a|1b|2a|4)$/, /^1098\.\d+\.box(1|2)$/,
   /^mortgage\.\d+\.(end_balance|avg_balance)$/, /^salt\.(state_estimated|real_estate|personal_property)$/, /^medical\.total$/, /^charity\.(cash|stock_ltcg_fmv)$/,
   /^capgain\.(short|long)$/, /^b\.\d+\.(short|long)_net$/, /^r\.\d+\.(box1|box2a|box4)$/, /^r_override\.\d+\.taxable$/, /^hsa\.direct_contributions$/,
   /^payments\.estimated$/, /^carryover\.capital_loss_(short|long)$/, /^nec\.\d+\.(box1|box4)$/, /^bus\.(receipts|expenses)\.(taxpayer|spouse)$/,
@@ -47,8 +47,10 @@ export function factProblem(key: string, value: string): string | null {
 export function toEngineFacts(rows: { key: string; value: string }[], filingStatus: string | null): Facts {
   const f: Facts = {};
   if (filingStatus) f['taxpayer.filing_status'] = filingStatus;
-  for (const { key, value } of rows) {
-    const k = factKind(key);
+  for (const { key: stored, value } of rows) {
+    // A stored key is lower case (the file's own rule), but the form's box 12 codes are capital letters, and that is how the calculation names them.
+    const key = stored.replace(/(\.box12\.)([a-z]+)$/, (_m, a: string, c: string) => a + c.toUpperCase());
+    const k = factKind(stored);
     f[key] = k === 'flag' ? (value === 'yes' ? 1 : 0) : value;
   }
   return f;

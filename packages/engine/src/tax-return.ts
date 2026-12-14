@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import { ApiError } from './errors.ts';
 import { factProblem } from './tax-calc/facts.ts';
-import { hasSpouse, filerInput, filingStatusInput, linkCompanyInput, removeFactInput, setFactInput, unlinkCompanyInput } from '../../shared/src/index.ts';
+import { confirmFactsInput, hasSpouse, filerInput, filingStatusInput, linkCompanyInput, removeFactInput, setFactInput, unlinkCompanyInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Db = { prepare(sql: string): { all(...a: any[]): unknown[]; get(...a: any[]): unknown; run(...a: any[]): unknown } };
@@ -126,5 +126,66 @@ export function createTaxReturn(ctx: {
     return tx(() => { db.prepare('DELETE FROM tax_facts WHERE key = ?').run(key); log('tax_facts', key, 'remove', { key, value: before.value }); return listFacts(); });
   }
 
-  return { read, start, setFilingStatus, setFiler, removeSpouse, linkCompany, unlinkCompany, listFacts, setFact, removeFact, isReturn };
+  /**
+   * Values read from a document, stored as proposals: not confirmed, so the calculation ignores them until a person confirms each one. The reader
+   * numbers from zero; here the numbers continue after the ones already on the return, so a second W-2 becomes w2.1. A file already read in (same
+   * fingerprint) is refused. A single-valued key that already holds a different value is left alone and said so.
+   */
+  function recordDocument(input: { filename: string; sha256: string; kind: 'w2' | '1098'; facts: { key: string; value: string; source: string }[]; warnings: string[] }) {
+    requirePerm('settings.manage'); needReturn();
+    if (db.prepare('SELECT 1 FROM tax_documents WHERE sha256 = ?').get(input.sha256)) throw new ApiError(409, 'already_read', 'This exact file was already read into this return.');
+    const family = (key: string) => (/^(1098|mortgage)\./.test(key) ? '1098' : key.split('.')[0]);
+    const taken = new Map<string, number>();
+    for (const r of db.prepare("SELECT key FROM tax_facts WHERE key GLOB 'w2.[0-9]*' OR key GLOB '1098.[0-9]*' OR key GLOB 'mortgage.[0-9]*'").all() as Row[]) {
+      const m = /^(w2|1098|mortgage)\.(\d+)\./.exec(String(r.key));
+      if (m) taken.set(family(String(r.key)), Math.max(taken.get(family(String(r.key))) ?? -1, Number(m[2])));
+    }
+    const warnings = [...input.warnings];
+    const stored: string[] = [];
+    return tx(() => {
+      const at = now(), by = actor();
+      for (const f of input.facts) {
+        const m = /^(w2|1098|mortgage)\.(\d+)\.(.+)$/.exec(f.key);
+        const key = m ? `${m[1]}.${Number(m[2]) + (taken.get(family(f.key)) ?? -1) + 1}.${m[3]}` : f.key;
+        const problem = factProblem(key, f.value);
+        if (problem) { warnings.push(`${key}: not stored (${problem})`); continue; }
+        const have = db.prepare('SELECT value FROM tax_facts WHERE key = ?').get(key) as Row | undefined;
+        if (have) { if (have.value !== f.value) warnings.push(`${key}: the return already holds ${have.value}; the document says ${f.value}, which was not stored`); continue; }
+        db.prepare("INSERT INTO tax_facts(key, value, origin, confirmed, source, note, set_by, set_at) VALUES (?,?, 'extracted', 0, ?, '', ?, ?)").run(key, f.value, f.source.slice(0, 300), by, at);
+        stored.push(key);
+      }
+      db.prepare('INSERT INTO tax_documents(id, filename, sha256, kind, facts, imported_at, imported_by) VALUES (?,?,?,?,?,?,?)').run(randomUUID(), input.filename.slice(0, 200), input.sha256, input.kind, stored.length, at, by);
+      log('tax_documents', input.sha256.slice(0, 12), 'read', { filename: input.filename, kind: input.kind, keys: stored });
+      return { stored, warnings, facts: listFacts() };
+    });
+  }
+
+  /** A person confirms values read from documents; each is then used by the calculation. A value they typed is confirmed already. */
+  function confirmFacts(input: unknown) {
+    requirePerm('settings.manage'); needReturn();
+    const { keys } = validate(confirmFactsInput, input);
+    return tx(() => {
+      const done: string[] = [];
+      for (const key of keys) {
+        const row = db.prepare('SELECT confirmed FROM tax_facts WHERE key = ?').get(key) as Row | undefined;
+        if (!row) throw new ApiError(404, 'not_found', `${key} is not on this return.`);
+        if (Number(row.confirmed) === 1) continue;
+        db.prepare('UPDATE tax_facts SET confirmed = 1, set_by = ?, set_at = ? WHERE key = ?').run(actor(), now(), key);
+        done.push(key);
+      }
+      if (done.length) log('tax_facts', done.length === 1 ? done[0] : `${done.length} facts`, 'confirm', { keys: done });
+      return listFacts();
+    });
+  }
+
+  /** Refuses, before anything is read, someone who may not change the return or a file that is not a return. */
+  function requireDocumentAccess() { requirePerm('settings.manage'); needReturn(); }
+
+  function listDocuments() {
+    requirePerm('read'); needReturn();
+    return (db.prepare('SELECT d.filename, d.kind, d.facts, d.imported_at, COALESCE(u.name, d.imported_by) AS by FROM tax_documents d LEFT JOIN users u ON u.id = d.imported_by ORDER BY d.imported_at, d.filename').all() as Row[])
+      .map((d) => ({ filename: d.filename as string, kind: d.kind as string, facts: Number(d.facts), importedAt: d.imported_at as string, importedBy: d.by as string }));
+  }
+
+  return { read, start, setFilingStatus, recordDocument, requireDocumentAccess, confirmFacts, listDocuments, setFiler, removeSpouse, linkCompany, unlinkCompany, listFacts, setFact, removeFact, isReturn };
 }

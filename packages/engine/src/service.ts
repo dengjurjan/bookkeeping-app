@@ -1824,7 +1824,7 @@ export function createService(
   return {
     getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory,
     taxReturn: taxReturn.read, setFilingStatus: taxReturn.setFilingStatus, setFiler: taxReturn.setFiler, removeSpouse: taxReturn.removeSpouse, linkCompany: taxReturn.linkCompany, unlinkCompany: taxReturn.unlinkCompany,
-    listTaxFacts: taxReturn.listFacts, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
+    listTaxFacts: taxReturn.listFacts, recordTaxDocument: taxReturn.recordDocument, requireTaxDocumentAccess: taxReturn.requireDocumentAccess, confirmTaxFacts: taxReturn.confirmFacts, listTaxDocuments: taxReturn.listDocuments, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
     taxReportExport: (input: unknown) => { const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
     setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,

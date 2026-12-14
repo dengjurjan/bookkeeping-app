@@ -12,6 +12,7 @@ import { createApp } from '../src/server.ts';
 import { removeDir } from './remove-dir.ts';
 import { secureOwner } from './support.ts';
 import { createServer, fetch } from './secure.ts';
+import { it as pdfIt, pdfOf, w2Page } from './tax-docs-fixtures.ts';
 
 const returnSvc = (extra: Record<string, unknown> = {}) =>
   createService(openDb(':memory:'), { today: () => '2026-03-01', init: { name: 'Doe household 2025', kind: 'return', taxYear: 2025, filerName: 'Pat Doe', ...extra } as any });
@@ -189,4 +190,81 @@ test('over HTTP the return reads its linked companies, each as someone signed in
   ws.closeBackground({ file: biz });
   assert.equal((await rr({ [per]: perTok })).json.links.find((l: any) => l.file === biz).status, 'not_open', 'a linked company that is not open is said to be so');
   void ret;
+});
+
+test('documents: read values are stored unconfirmed, numbering continues, the same file is refused, and a person confirms each value', () => {
+  const s = returnSvc();
+  const doc = (sha: string, over: Record<string, string> = {}) => ({
+    filename: `made-up-${sha[0]}.pdf`, sha256: sha.repeat(64).slice(0, 64), kind: 'w2' as const, warnings: [],
+    facts: [{ key: 'w2.0.box1', value: over.box1 ?? '52000.00', source: 'made-up p1 box 1' }, { key: 'w2.0.box2', value: '6100.50', source: 'made-up p1 box 2' }],
+  });
+  const a = s.as('user-owner', () => s.recordTaxDocument(doc('a')));
+  assert.deepEqual(a.stored, ['w2.0.box1', 'w2.0.box2']);
+  const b = s.as('user-owner', () => s.recordTaxDocument(doc('b', { box1: '40000.00' })));
+  assert.deepEqual(b.stored, ['w2.1.box1', 'w2.1.box2'], 'a second W-2 becomes w2.1');
+  assert.equal(code(() => s.as('user-owner', () => s.recordTaxDocument(doc('a')))), 'already_read');
+  const facts = s.as('user-owner', () => s.listTaxFacts());
+  assert.ok(facts.every((f: any) => f.origin === 'extracted' && f.confirmed === false));
+  assert.deepEqual(s.as('user-owner', () => s.listTaxDocuments()).map((d: any) => [d.filename, d.kind, d.facts]), [['made-up-a.pdf', 'w2', 2], ['made-up-b.pdf', 'w2', 2]]);
+  const after = s.as('user-owner', () => s.confirmTaxFacts({ keys: ['w2.0.box1'] })) as any[];
+  assert.deepEqual(after.filter((f) => f.confirmed).map((f) => f.key), ['w2.0.box1']);
+  assert.equal(code(() => s.as('user-owner', () => s.confirmTaxFacts({ keys: ['w2.9.box1'] }))), 'not_found');
+  // a value the return already holds is never silently replaced
+  const c = s.as('user-owner', () => s.recordTaxDocument({ ...doc('c'), facts: [{ key: 'salt.real_estate', value: '3000.00', source: 'x' }] }));
+  const d = s.as('user-owner', () => s.recordTaxDocument({ ...doc('d'), facts: [{ key: 'salt.real_estate', value: '3100.00', source: 'x' }] }));
+  assert.deepEqual([c.stored, d.stored], [['salt.real_estate'], []]);
+  assert.match(d.warnings.join(' '), /already holds 3000\.00.*3100\.00.*not stored/);
+});
+
+test('documents: a books file refuses them, and a return accepts a document that held nothing', () => {
+  const books = createService(openDb(':memory:'), { today: () => '2026-03-01' });
+  assert.equal(code(() => books.recordTaxDocument({ filename: 'a', sha256: 'a'.repeat(64), kind: 'w2', facts: [], warnings: [] })), 'not_a_return');
+  const s = returnSvc();
+  s.as('user-owner', () => s.recordTaxDocument({ filename: 'a.pdf', sha256: 'a'.repeat(64), kind: 'w2', facts: [], warnings: [] }));
+});
+
+test('over HTTP a W-2 picked from the computer is read, waits for confirmation, and only then counts', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'books-ret-doc-'));
+  const ws = createWorkspace({ dataDir: dir });
+  const server = createServer(createApp(ws, { devLog: true }));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  t.after(() => { server.close(); ws.close(); removeDir(dir); });
+  const port = (server.address() as AddressInfo).port;
+  const call = async (method: string, path: string, body?: unknown, token?: string) => {
+    const r = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: (await r.json().catch(() => null)) as any };
+  };
+  ws.create({ name: 'Doe 2025', kind: 'return', taxYear: 2025, filerName: 'Pat Doe' });
+  const oid = (await call('GET', '/api/users')).json[0].id as string;
+  await call('POST', `/api/users/${oid}/password`, { newPassword: 'purple tractor window 99' });
+  await call('PUT', '/api/session/auto-sign-in', { userId: null });
+  const tok = (await call('POST', '/api/session/login', { username: 'owner', password: 'purple tractor window 99' })).json.token as string;
+  await call('PUT', '/api/tax-return/filing-status', { filingStatus: 'single' }, tok);
+  const send = async (name: string, bytes: Buffer) => call('POST', '/api/tax-return/documents', { filename: name, contentBase64: bytes.toString('base64') }, tok);
+  const wages = async () => ((await call('POST', '/api/tax/return-report', { signIns: {} }, tok)).json);
+  const w2 = await pdfOf(w2Page());
+  const r1 = await send('made-up W-2.pdf', w2);
+  assert.equal(r1.status, 200, JSON.stringify(r1.json));
+  assert.equal(r1.json.read, true); assert.equal(r1.json.kind, 'w2');
+  assert.ok(r1.json.stored.includes('w2.0.box1') && r1.json.stored.includes('w2.0.box12.d'), r1.json.stored.join());
+  assert.deepEqual(r1.json.warnings, []);
+  const facts = (await call('GET', '/api/tax-return/facts', undefined, tok)).json as any[];
+  assert.ok(facts.every((f) => !f.confirmed && f.origin === 'extracted'));
+  assert.equal(facts.find((f) => f.key === 'w2.0.box1').value, '52000.00');
+  const before = await wages();
+  assert.equal(before.unconfirmed, r1.json.stored.length, 'the unconfirmed values are counted');
+  assert.equal(before.calculation.lines.find((l: any) => l.key === '1a')?.value, '0', 'and left out of the calculation until confirmed');
+  assert.equal((await send('again.pdf', w2)).status, 409, 'the same file is refused, whatever it is called');
+  assert.equal((await call('POST', '/api/tax-return/facts/confirm', { keys: facts.map((f) => f.key) }, tok)).status, 200);
+  const after = await wages();
+  assert.equal(after.unconfirmed, 0);
+  assert.equal(after.calculation.lines.find((l: any) => l.key === '1a')?.value, '52000.00', 'confirmed, the wages count');
+  assert.equal((await call('GET', '/api/tax-return/documents', undefined, tok)).json[0].filename, 'made-up W-2.pdf');
+  // a page with no recognisable form, and a file that is not a PDF, store nothing
+  const other = await send('other.pdf', await pdfOf([pdfIt('A letter about something else', 40, 700)]));
+  assert.deepEqual([other.status, other.json.read, other.json.stored], [200, false, []]);
+  assert.match(other.json.warnings.join(' '), /not one of the kinds that can be read/);
+  const notPdf = await send('x.pdf', Buffer.from('hello'));
+  assert.equal(notPdf.status, 422);
+  assert.equal(((await call('GET', '/api/tax-return/documents', undefined, tok)).json as any[]).length, 1);
 });

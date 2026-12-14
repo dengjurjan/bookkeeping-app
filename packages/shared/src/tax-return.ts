@@ -32,3 +32,5 @@ export const setFactInput = z.object({
   note: z.string().transform(cleanText).pipe(z.string().max(300, 'At most 300 characters')).default(''),
 });
 export const removeFactInput = z.object({ key: factKey });
+
+export const confirmFactsInput = z.object({ keys: z.array(factKey).min(1).max(500) });

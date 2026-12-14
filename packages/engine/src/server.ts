@@ -12,6 +12,8 @@
 //    sign-in is on.
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
 import { calculateReturn } from './tax-calc/assemble.ts';
+import { readTaxDocument } from './tax-docs/index.ts';
+import { PdfProblem } from './pdf-text.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -38,7 +40,28 @@ export const DEFAULT_BODY = 1_000_000;
 /** Files and CSV imports are the only requests allowed to be large (a 10 MB file is about 14 MB as text). */
 export const BIG_BODY = 15_000_000;
 /** The routes that take a large body (a file). */
-export const BIG_BODY_ROUTES = /^\/api\/(attachments|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
+/**
+ * A tax document picked from the person's computer: read here (the reading waits on a worker, so the sender's identity is applied again afterwards,
+ * not carried across the wait), then stored as unconfirmed proposals. The document itself is not kept; only its name and fingerprint are.
+ */
+async function importTaxDocument(service: Service, body: unknown, userId: string) {
+  service.as(userId, () => service.requireTaxDocumentAccess()); // before the body is even looked at
+  const v = (body ?? {}) as { filename?: unknown; contentBase64?: unknown };
+  const bad = (m: string, path: string) => new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path, message: m }]);
+  if (typeof v.filename !== 'string' || !v.filename.trim() || v.filename.length > 200) throw bad('Required, at most 200 characters', 'filename');
+  if (typeof v.contentBase64 !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(v.contentBase64)) throw bad('The file was not sent correctly.', 'contentBase64');
+  const bytes = Buffer.from(v.contentBase64, 'base64');
+  if (bytes.length > 10 * 1024 * 1024) throw bad('The file is larger than 10 MB.', 'contentBase64');
+  const name = v.filename.trim().replace(/[\u0000-\u001f]/g, ' ');
+  let r;
+  try { r = await readTaxDocument(name, bytes); }
+  catch (e) { if (e instanceof PdfProblem) throw new ApiError(422, 'bad_pdf', e.message); throw e; }
+  if (!r.kind || !r.facts.length) return { read: false as const, kind: r.kind, stored: [] as string[], warnings: r.warnings }; // nothing readable: nothing is recorded
+  const out = service.as(userId, () => service.recordTaxDocument({ filename: name, sha256: r.sha256, kind: r.kind!, facts: r.facts, warnings: r.warnings }));
+  return { read: true as const, kind: r.kind, stored: out.stored, warnings: out.warnings };
+}
+
+export const BIG_BODY_ROUTES = /^\/api\/(attachments|tax-return\/documents|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
 const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof|device.?code|user.?code/i;
 /** Answers that are secret as a whole, whatever their fields are called: the join code. */
 /** One round of the mail monitor over every open company, one after the other. A company that fails is reported and never stops the others (MI-45). */
@@ -269,9 +292,11 @@ export function createApp(workspace: Workspace, opts: {
           try { return { ...l, name, status: 'ok' as const, report: h.service.as(u.id, () => h.service.taxYearReport({ year: ret.taxYear })) }; }
           catch (e) { if (e instanceof ApiError && e.status === 403) return { ...l, name, status: 'not_allowed' as const }; throw e; }
         });
-      const facts = active.as(activeUser.id, () => active.listTaxFacts());
+      const allFacts = active.as(activeUser.id, () => active.listTaxFacts());
+      const facts = allFacts.filter((f) => f.confirmed); // values read from documents count only once a person has confirmed them
+      const unconfirmed = allFacts.length - facts.length;
       const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined })) });
-      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation };
+      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed };
     }
     const hit = all.find((x) => x.file === b.file);
     if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');
@@ -493,6 +518,9 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && path === '/api/tax-return/facts') return service.listTaxFacts();
     if (method === 'PUT' && path === '/api/tax-return/facts') return service.setTaxFact(body);
     if (method === 'POST' && path === '/api/tax-return/facts/remove') return service.removeTaxFact(body);
+    if (method === 'POST' && path === '/api/tax-return/facts/confirm') return service.confirmTaxFacts(body);
+    if (method === 'GET' && path === '/api/tax-return/documents') return service.listTaxDocuments();
+    if (method === 'POST' && path === '/api/tax-return/documents') return importTaxDocument(service, body, userId);
     if (method === 'POST' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/(archive|unarchive)$/))) return service.setArchived(m[1], m[2] === 'archive');
     if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
     if (method === 'POST' && path === '/api/entries') return service.createDraft(body);
