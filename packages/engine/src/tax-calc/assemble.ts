@@ -29,7 +29,7 @@ export const NOT_MODELED: string[] = [
   'Mortgage debt from before 12/16/2017 and home-equity use of proceeds; the Schedule A phase-out for high incomes beyond the SALT cap',
   'State and local income tax returns',
   'The standard deduction of a dependent counts only wages and business profit as earned income (scholarships, other Schedule 1 income and adjustments are not read); a person whose spouse itemizes on a separate return is told through a yes/no fact, not found out from the other return',
-  'Deductions created by P.L. 119-21 for 2025 to 2028 (Schedule 1-A, Form 1040 line 13b: qualified tips, qualified overtime, passenger vehicle loan interest, and the extra deduction for people 65 or older): not applied yet, so taxable income can be too high',
+  'Schedule 1-A (tips, overtime, vehicle loan interest, seniors) takes the qualified amounts as entered: it does not check that the work is on the tipped-occupation list, that overtime is the FLSA premium, or that the vehicle qualifies; it does not take tips of a self-employed person or contractor overtime, and adds no excluded foreign or Puerto Rico income to the income used for the limits',
   'Whether each dependent qualifies for the child tax credit (age, relationship, residency, valid Social Security number); the number of children and other dependents is taken as entered',
   'Qualified business income from REIT dividends and publicly traded partnerships; a Schedule C business with separate wage limits',
   'Spouses who each have their own self-only HSA coverage (each has a separate limit), and Social Security tips (W-2 box 7) counted against the self-employment tax base',

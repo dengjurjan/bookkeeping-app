@@ -10,11 +10,11 @@ const AMOUNT = [
   /^mortgage\.\d+\.(end_balance|avg_balance)$/, /^salt\.(state_estimated|real_estate|personal_property)$/, /^medical\.total$/, /^charity\.(cash|stock_ltcg_fmv)$/,
   /^capgain\.(short|long)$/, /^b\.\d+\.(short|long)_net$/, /^r\.\d+\.(box1|box2a|box4)$/, /^r_override\.\d+\.taxable$/, /^hsa\.direct_contributions$/,
   /^payments\.estimated$/, /^carryover\.capital_loss_(short|long)$/, /^nec\.\d+\.(box1|box4)$/, /^bus\.(receipts|expenses)\.(taxpayer|spouse)$/,
-  /^qbi\.(w2wages|ubia)\.(taxpayer|spouse)$/, /^lot_override\.\d+\.\d+\.basis$/, /^donation\.\d+\.(shares|stated_value)$/,
+  /^qbi\.(w2wages|ubia)\.(taxpayer|spouse)$/, /^(tips|overtime)\.(taxpayer|spouse)$/, /^vehicle_loan\.interest$/, /^lot_override\.\d+\.\d+\.basis$/, /^donation\.\d+\.(shares|stated_value)$/,
 ];
 const COUNT = [/^dependents\.(children_under_17|other)$/, /^hsa\.catchup_persons$/];
 const FLAG = [/^r\.\d+\.(ira|taxable_not_determined)$/, /^r_override\.\d+\.exception$/, /^qbi\.sstb\.(taxpayer|spouse)$/,
-  /^(taxpayer|spouse)\.(blind|dependent)$/, /^taxpayer\.spouse_itemizes$/, /^spouse\.no_income_no_return_not_dependent$/];
+  /^(taxpayer|spouse)\.(blind|dependent|ssn_valid)$/, /^vehicle_loan\.qualifies$/, /^taxpayer\.spouse_itemizes$/, /^spouse\.no_income_no_return_not_dependent$/];
 const OWNER = [/^(div|int)\.\d+\.owner$/, /^r\.\d+\.owner$/, /^nec\.\d+\.owner$/, /^w2\.\d+\.owner$/];
 const DATE = [/^(taxpayer|spouse)\.dob$/, /^mortgage\.\d+\.origination_date$/, /^r\.\d+\.date$/, /^donation\.\d+\.date$/];
 
@@ -27,7 +27,7 @@ export function factKind(key: string): FactKind | null {
   if (key === 'hsa.coverage') return { choice: ['self', 'family'] };
   if (/^lot_override\.\d+\.\d+\.term$/.test(key)) return { choice: ['short', 'long', 'undetermined'] };
   if (/^r\.\d+\.code$/.test(key)) return 'text';
-  if (/^donation\.\d+\.(org|type|ticker|goods_services)$/.test(key)) return 'text';
+  if (/^donation\.\d+\.(org|type|ticker|goods_services)$/.test(key) || key === 'vehicle_loan.vin') return 'text';
   return null;
 }
 

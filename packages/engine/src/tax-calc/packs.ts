@@ -257,7 +257,8 @@ export const PACKS: Record<number, Pack> = {
           "retirement": "2026-12-14 4,300 self-only and 8,550 family: Rev. Proc. 2024-25 section 2.01 (https://www.irs.gov/pub/irs-drop/rp-24-25.pdf); catch-up 1,000: IRC 223(b)(3), not shared between spouses; 6% excise: IRC 4973 and Form 8889 instructions (2025); 10% early-distribution tax: IRC 72(t)(1) and Form 5329 instructions (2025). Not modeled: 25% SIMPLE IRA rate, spouses with separate self-only plans each having their own limit.",
           "credits": "2026-12-14 Schedule 8812 (2025) at https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf: 2,200 per child (line 5), 500 per other dependent (line 7), phase-out starting at 400,000 joint and 200,000 for every other status (line 8), reduced by 5% of each 1,000 step or part (lines 10 and 11, which is 50 per 1,000). Refundable part, the Social Security number rule and the dependent tests are not modeled.",
           "high_income": "2026-12-14 Instructions for Schedule A (2025), https://www.irs.gov/pub/irs-pdf/i1040sca.pdf: SALT cap 40,000 (20,000 separate), reduced above 500,000 (250,000 separate), floor 10,000 (5,000 separate), medical floor 7.5% of AGI; the 30% rate is Schedule A worksheet line 7. Instructions for Form 8960 (2025): NIIT 3.8% above 250,000 joint, 125,000 separate, 200,000 others. Instructions for Form 8959 (2025): 0.9% above the same joint and separate amounts and 200,000 others; Form 8959 line 21: regular Medicare 1.45%. Publication 936 (2025): 750,000 (375,000 separate) of acquisition debt. Publication 526 (2025): cash 60% of AGI, capital gain property 30% (within the 60% cap). Not modeled: debt from before 12/16/2017, the new 2026 itemized-deduction limits.",
-          "aged_blind": "2026-12-14 Rev. Proc. 2024-40 section 3.15(2) and (3) (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf): 1,600 per condition for a married person, 2,000 if unmarried and not a surviving spouse; a dependent's basic amount is at most the greater of 1,350 or 450 plus earned income. Both match the chart and Worksheet for Dependents in the Instructions for Form 1040 (2025), https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf."
+          "aged_blind": "2026-12-14 Rev. Proc. 2024-40 section 3.15(2) and (3) (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf): 1,600 per condition for a married person, 2,000 if unmarried and not a surviving spouse; a dependent's basic amount is at most the greater of 1,350 or 450 plus earned income. Both match the chart and Worksheet for Dependents in the Instructions for Form 1040 (2025), https://www.irs.gov/pub/irs-prior/i1040gi--2025.pdf.",
+      "sch1a": "2026-12-14 every amount, limit, threshold and rate was read on Schedule 1-A (Form 1040) 2025, https://www.irs.gov/pub/irs-prior/f1040s1a--2025.pdf: tips 25,000; overtime 12,500 (25,000 joint); loan interest 10,000; seniors 6,000; thresholds 150,000 / 300,000, 100,000 / 200,000, 75,000 / 150,000; 100, 200 per 1,000 and 6%; rounding down for tips and overtime, up for loan interest; the total goes on Form 1040 line 13b. Rules for who qualifies are in the Instructions for Form 1040 (2025), Schedule 1-A pages."
       },
       "aged_blind": {
           "_sources": "IRC 63(f), 63(c)(5): amounts from Rev. Proc. 2024-40 section 3.15 and the Standard Deduction Chart and Worksheet for Dependents in the 2025 Form 1040 instructions.",
@@ -265,6 +266,23 @@ export const PACKS: Record<number, Pack> = {
           "unmarried_amount": 2000,
           "dependent_minimum": 1350,
           "dependent_earned_add": 450
+      },
+      "sch1a": {
+          "_sources": "IRC 224 (tips), 225 (overtime), 163(h)(4) (passenger vehicle loan interest), 151(d)(5)(C) (seniors), as added by P.L. 119-21; the amounts and limits are the ones printed on Schedule 1-A (Form 1040), tax years 2025 to 2028.",
+          "tips_max": 25000,
+          "overtime_max": 12500,
+          "overtime_max_joint": 25000,
+          "tips_overtime_threshold": 150000,
+          "tips_overtime_threshold_joint": 300000,
+          "tips_overtime_per_thousand": 100,
+          "vehicle_max": 10000,
+          "vehicle_threshold": 100000,
+          "vehicle_threshold_joint": 200000,
+          "vehicle_per_thousand": 200,
+          "senior_amount": 6000,
+          "senior_threshold": 75000,
+          "senior_threshold_joint": 150000,
+          "senior_rate": 0.06
       }
   },
   2026: {
@@ -523,6 +541,23 @@ export const PACKS: Record<number, Pack> = {
           "unmarried_amount": 2050,
           "dependent_minimum": 1350,
           "dependent_earned_add": 450
+      },
+      "sch1a": {
+          "_sources": "IRC 224 (tips), 225 (overtime), 163(h)(4) (passenger vehicle loan interest), 151(d)(5)(C) (seniors), as added by P.L. 119-21; the amounts and limits are the ones printed on Schedule 1-A (Form 1040), tax years 2025 to 2028.",
+          "tips_max": 25000,
+          "overtime_max": 12500,
+          "overtime_max_joint": 25000,
+          "tips_overtime_threshold": 150000,
+          "tips_overtime_threshold_joint": 300000,
+          "tips_overtime_per_thousand": 100,
+          "vehicle_max": 10000,
+          "vehicle_threshold": 100000,
+          "vehicle_threshold_joint": 200000,
+          "vehicle_per_thousand": 200,
+          "senior_amount": 6000,
+          "senior_threshold": 75000,
+          "senior_threshold_joint": 150000,
+          "senior_rate": 0.06
       },
       "provisional": "The IRS has not yet published the 2026 Form 1040, its instructions or Schedule 1-A. These figures come from Rev. Proc. 2025-32, the Internal Revenue Code and SSA, not from the 2026 forms; the Tax Table for 2026 income under $100,000 is worked out with the rule seen in the 2025 table. Check them against the 2026 instructions when they are released.",
       "not_modeled": [

@@ -69,7 +69,7 @@ test('the 2026 pack is provisional until the IRS publishes the 2026 forms, and s
   assert.equal(st.ok, true);
   assert.equal(st.verified, false);
   assert.match(st.provisional ?? '', /not yet published/);
-  assert.deepEqual(st.unverified.sort(), ['credits', 'high_income']);
+  assert.deepEqual(st.unverified.sort(), ['credits', 'high_income', 'sch1a']);
   assert.match(st.text, /PROVISIONAL/);
   assert.equal(params.status(2025).provisional, null);
   assert.equal(PACKS[2026].verified.brackets.startsWith('2026-'), true);

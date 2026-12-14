@@ -18,7 +18,7 @@ export type Business = { owners: Partial<Record<'taxpayer' | 'spouse', { income:
 
 const SUPPORTED = new RegExp(
   '^(taxpayer\\.|w2\\.\\d+\\.box(1|2|5|6|17|19)$|w2\\.\\d+\\.box(3|4|16|18)$|w2\\.\\d+\\.box12\\.(D|DD)$|' +
-  'mortgage\\.\\d+\\.origination_date$|spouse\\.(dob|blind|dependent|no_income_no_return_not_dependent)$|int\\.\\d+\\.box(1|4)$|' +
+  'mortgage\\.\\d+\\.origination_date$|spouse\\.(dob|blind|dependent|ssn_valid|no_income_no_return_not_dependent)$|(tips|overtime)\\.(taxpayer|spouse)$|vehicle_loan\\.(interest|vin|qualifies)$|int\\.\\d+\\.box(1|4)$|' +
   '1098\\.\\d+\\.box(1|2)$|mortgage\\.\\d+\\.(end_balance|avg_balance)$|salt\\.(state_estimated|real_estate|personal_property)$|' +
   'medical\\.total$|dependents\\.(children_under_17|other)$|charity\\.(cash|stock_ltcg_fmv)$|donation\\.\\d+\\.(org|date|type|ticker|shares|stated_value|goods_services)$|' +
   'div\\.\\d+\\.box(1a|1b|2a|4)$|capgain\\.(short|long)$|b\\.\\d+\\.(short|long)_net$|r\\.\\d+\\.box(1|2a|4)$|r\\.\\d+\\.(code|ira|taxable_not_determined|total_distribution|owner|date)$|r_override\\.\\d+\\.(taxable|exception)$|hsa\\.(coverage|catchup_persons|direct_contributions)$|w2\\.\\d+\\.box12\\.W$|lot\\.\\d+\\.\\d+$|lot_override\\.\\d+\\.\\d+\\.(basis|term)$|(div|int)\\.\\d+\\.(account|owner)$|payments\\.estimated$|doc\\.ignored\\.[0-9a-f]+$|carryover\\.capital_loss_(short|long)$|nec\\.\\d+\\.(box1|box4|owner)$|bus\\.(receipts|expenses)\\.(taxpayer|spouse)$|w2\\.\\d+\\.owner$|qbi\\.(sstb|w2wages|ubia)\\.(taxpayer|spouse)$)');
@@ -285,6 +285,81 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
     const total = basic.add(per.mul(D(boxes)));
     return { std: total, stdHow: ` ${total}: ${claimed ? how : `basic ${stdBasic}`}` + (boxes ? ` + ${boxes} x ${per} (age 65 or older or blind)` : '') };
   }
+  /**
+   * Schedule 1-A "Additional deductions" (P.L. 119-21, tax years 2025 to 2028), Form 1040 line 13b. Line numbers are those of the 2025
+   * Schedule 1-A. Allowed with the standard deduction or with itemizing; they lower taxable income, not AGI. The amounts entered as
+   * qualified tips, qualified overtime and loan interest are taken as entered: whether the work, the pay or the vehicle qualifies is
+   * for the person to decide from the instructions (the app lists this as not checked).
+   */
+  function schedule1a(magi: Dec): { total: Dec; how: string; used: boolean } {
+    const S = P.sch1a;
+    if (!S) throw new RangeError("this year's tax parameters have no sch1a section (needed for Schedule 1-A)");
+    const married = status === 'mfj';
+    const people: ('taxpayer' | 'spouse')[] = married ? ['taxpayer', 'spouse'] : ['taxpayer'];
+    const ssn = (w: 'taxpayer' | 'spouse') => truthy(get(`${w}.ssn_valid`));
+    const parts: string[] = [];
+    let total = D(0), used = false;
+    const thr = (a: number, j: number) => D(married ? j : a);
+    // tips and overtime: no deduction on a separate return; a valid Social Security number for the person who earned them
+    const reduce = (cap: Dec, thrA: number, thrJ: number, perThousand: number, roundUp: boolean) => {
+      const excess = magi.sub(thr(thrA, thrJ));
+      if (!excess.gt(D(0))) return { amount: cap, cut: D(0) };
+      const steps = roundUp ? excess.div(D(1000)).ceil() : excess.floorDiv(D(1000));
+      const cut = steps.mul(D(perThousand));
+      return { amount: max2(D(0), cap.sub(cut)), cut };
+    };
+    const earned = (key: 'tips' | 'overtime') => {
+      let sum = D(0);
+      for (const w of people) {
+        const amt = fact(`${key}.${w}`);
+        if (!amt.gt(D(0))) continue;
+        if (!ssn(w)) { W.push(`Schedule 1-A: ${key} of the ${w} not deducted, because ${w}.ssn_valid is not yes (a Social Security number valid for employment, issued by the filing deadline, is required)`); continue; }
+        sum = sum.add(amt);
+      }
+      if (!married && status !== 'mfs' && fact(`${key}.spouse`).gt(D(0))) W.push(`Schedule 1-A: ${key}.spouse is ignored; only a joint return counts a spouse's amount`);
+      return sum;
+    };
+    for (const key of ['tips', 'overtime'] as const) {
+      const amountsGiven = fact(`${key}.taxpayer`).gt(D(0)) || fact(`${key}.spouse`).gt(D(0));
+      if (!amountsGiven) continue;
+      if (status === 'mfs') { W.push(`Schedule 1-A: qualified ${key === 'tips' ? 'tips' : 'overtime'} cannot be deducted on a separate return (a married person must file jointly)`); continue; }
+      const entered = earned(key);
+      if (!entered.gt(D(0))) continue;
+      const cap = key === 'tips' ? D(S.tips_max) : D(married ? S.overtime_max_joint : S.overtime_max);
+      const base = min2(entered, cap);
+      const { amount, cut } = reduce(base, S.tips_overtime_threshold, S.tips_overtime_threshold_joint, S.tips_overtime_per_thousand, false);
+      total = total.add(amount); used = true;
+      parts.push(`qualified ${key} ${amount} (entered ${entered}, limit ${cap}${cut.gt(D(0)) ? `, reduced ${cut} for income over ${thr(S.tips_overtime_threshold, S.tips_overtime_threshold_joint)}` : ''})`);
+    }
+    // passenger vehicle loan interest: allowed on a separate return; interest already deducted on Schedule C, E or F is not entered here
+    const interest = fact('vehicle_loan.interest');
+    if (interest.gt(D(0))) {
+      if (!truthy(get('vehicle_loan.qualifies'))) W.push('Schedule 1-A: vehicle loan interest not deducted, because vehicle_loan.qualifies is not yes (new vehicle, final assembly in the U.S., personal use, first lien, loan taken out after 2024)');
+      else if (!truthy(get('vehicle_loan.vin'))) W.push('Schedule 1-A: vehicle loan interest not deducted, because vehicle_loan.vin is missing (the vehicle identification number must be on the return)');
+      else {
+        const base = min2(interest, D(S.vehicle_max));
+        const { amount, cut } = reduce(base, S.vehicle_threshold, S.vehicle_threshold_joint, S.vehicle_per_thousand, true);
+        total = total.add(amount); used = true;
+        parts.push(`vehicle loan interest ${amount} (entered ${interest}, limit ${S.vehicle_max}${cut.gt(D(0)) ? `, reduced ${cut} for income over ${thr(S.vehicle_threshold, S.vehicle_threshold_joint)}` : ''})`);
+      }
+    }
+    // seniors: per person aged 65 or older at the end of the year, on a joint return when married; needs a valid Social Security number
+    const senior = people.filter((w) => { const dob = get(`${w}.dob`); return typeof dob === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dob) && dob <= `${year - 64}-01-01`; });
+    if (senior.length && status === 'mfs') W.push('Schedule 1-A: the deduction for seniors cannot be taken on a separate return');
+    else if (senior.length) {
+      const ok = senior.filter(ssn);
+      for (const w of senior) if (!ssn(w)) W.push(`Schedule 1-A: the deduction for seniors is not taken for the ${w} until ${w}.ssn_valid is yes (a Social Security number issued by the filing deadline is required)`);
+      if (ok.length) {
+        const excess = magi.sub(thr(S.senior_threshold, S.senior_threshold_joint));
+        const each = excess.gt(D(0)) ? max2(D(0), D(S.senior_amount).sub(excess.mul(D(String(S.senior_rate))))) : D(S.senior_amount);
+        const t = each.mul(D(ok.length));
+        total = total.add(t); used = true;
+        parts.push(`seniors ${t} (${ok.length} x ${each}${excess.gt(D(0)) ? `, ${S.senior_amount} less ${S.senior_rate} of income over ${thr(S.senior_threshold, S.senior_threshold_joint)}` : ''})`);
+      }
+    }
+    if (used) total = r0(total);
+    return { total, how: parts.length ? `Schedule 1-A line 38 (income for the limits: AGI ${magi}): ${parts.join('; ')}` : 'no additional deductions', used };
+  }
   const H = P.high_income;
   const stdBasic = D(P.standard_deduction[status]);
   const { std, stdHow } = standardDeduction();
@@ -327,7 +402,9 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   line('Sch A', itemized, `medical ${med} (over 7.5% AGI) + SALT ${salt} (paid ${saltPaid}, cap ${cap}) + mortgage ${mort} (1098 interest ${mortRaw}) + charity ${charity}`);
   const ded = max2(std, itemized);
   line('12', ded, itemized.gt(std) ? 'itemized (Sch A)' : `standard deduction${stdHow} (itemized ${itemized} lower)`);
-  const ti0 = max2(D(0), l11.sub(ded));
+  const s1a = schedule1a(l11);
+  if (s1a.used) line('13b', s1a.total, s1a.how);
+  const ti0 = max2(D(0), l11.sub(ded).sub(s1a.total));
 
   // Qualified business income deduction (Form 8995 below the income threshold, 8995-A above it)
   let qbiDed = D(0), qbiHow = 'no self-employment income, so no qualified business income';

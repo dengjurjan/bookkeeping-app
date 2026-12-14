@@ -1,7 +1,7 @@
 // Tax parameter packs and whether they are verified (ported from taxapp's params.py).
 import { PACKS, type Pack } from './packs.ts';
 
-export const REQUIRED = ['brackets', 'standard_deduction', 'ltcg', 'high_income', 'retirement', 'credits'] as const;
+export const REQUIRED = ['brackets', 'standard_deduction', 'ltcg', 'high_income', 'retirement', 'credits', 'sch1a'] as const;
 const META = new Set(['year', 'status', 'sources', 'verified', 'provisional', 'not_modeled']);
 
 export class MissingParams extends Error {}
