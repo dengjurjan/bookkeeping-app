@@ -229,6 +229,44 @@ export function createApp(workspace: Workspace, opts: {
     return { user: network ? null : service.autoSignInUser(), token: null }; // never an automatic user from the network
   }
 
+  /**
+   * The tax-year report reads every OPEN company, so it carries each company's own sign-in: the body holds `signIns` (company file to
+   * sign-in token). A company is read only as a user who is allowed in THAT company; one the caller is not signed in to is listed as
+   * needing a sign-in and nothing of its books is returned. Nothing here writes.
+   */
+  function taxAcross(req: IncomingMessage, path: string, body: unknown, active: Service, activeUser: { id: string }): unknown {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const tokens = (b.signIns && typeof b.signIns === 'object' ? b.signIns : {}) as Record<string, unknown>;
+    const who = (file: string, svc: Service): { id: string } | null => {
+      if (svc === active) return activeUser;
+      const t = tokens[file];
+      if (typeof t === 'string' && t) return svc.userForToken(t, placeOf(req));
+      return network ? null : svc.autoSignInUser();
+    };
+    const all = workspace.openServices();
+    if (path === '/api/tax/report') {
+      return {
+        companies: all.map(({ file, service }) => {
+          const name = service.getSettings().name;
+          const u = who(file, service);
+          if (!u) return { file, name, status: 'sign_in_needed' as const };
+          try { return { file, name, status: 'ok' as const, report: service.as(u.id, () => service.taxYearReport(b)) }; }
+          catch (e) { if (e instanceof ApiError && e.status === 403) return { file, name, status: 'not_allowed' as const }; throw e; }
+        }),
+      };
+    }
+    const hit = all.find((x) => x.file === b.file);
+    if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');
+    const u = who(hit.file, hit.service);
+    if (!u) throw new ApiError(401, 'login_required', 'Sign in to that company first.');
+    return hit.service.as(u.id, () => {
+      if (path === '/api/tax/entries') return hit.service.taxEntries(b);
+      if (path === '/api/tax/document') { const d = hit.service.taxDocument(b); return { binary: d.bytes, filename: d.filename, contentType: d.contentType }; }
+      if (path === '/api/tax/export') { const d = hit.service.taxReportExport(b); return { binary: d.bytes, filename: d.filename, contentType: d.contentType }; }
+      throw new ApiError(404, 'not_found', `No route for ${path}`);
+    });
+  }
+
   /** The owner's side of connected computers. Only on the loopback listener (the server's own window), and only for a user who manages users. */
   function devicesRoute(service: Service, method: string, path: string, userId: string, body: unknown = {}): unknown {
     service.requirePerm('users.manage');
@@ -426,6 +464,7 @@ export function createApp(workspace: Workspace, opts: {
       if (method === 'DELETE') return service.deleteAccount(m[1]);
     }
     if (method === 'PUT' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/cash-flow$/))) return service.setCashFlow(m[1], body);
+    if (method === 'PUT' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/tax-category$/))) return service.setTaxCategory(m[1], body);
     if (method === 'POST' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/(archive|unarchive)$/))) return service.setArchived(m[1], m[2] === 'archive');
     if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
     if (method === 'POST' && path === '/api/entries') return service.createDraft(body);
@@ -823,7 +862,8 @@ export function createApp(workspace: Workspace, opts: {
           if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
           actingUserId = user.id;
           present.set(user.id, { name: user.name, at: Date.now() });
-          const out = service.as(user.id, () => withRevision(service, method, path, reqBody, (b) => route(service, method, path, url.searchParams, b, token, user.id), user.id));
+          const out = method === 'POST' && path.startsWith('/api/tax/') ? taxAcross(req, path, reqBody, service, user)
+            : service.as(user.id, () => withRevision(service, method, path, reqBody, (b) => route(service, method, path, url.searchParams, b, token, user.id), user.id));
           if (out && typeof out === 'object' && 'binary' in (out as object)) binary = out as Binary;
           else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;

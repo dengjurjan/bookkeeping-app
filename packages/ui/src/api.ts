@@ -34,6 +34,8 @@ export const forgetSignIn = (file: string) => { const m = readSaved(); delete m[
 let pendingSignIn: string | null = null;
 /** Called once switching to `file` has worked: the next restart of the app uses that company's remembered sign-in, if there is one. */
 export const prepareSwitchTo = (file: string) => { pendingSignIn = readSaved()[file] ?? null; };
+/** The remembered sign-ins of the other open companies, sent with the tax-year report so each company is read as someone allowed in it. */
+export const savedSignIns = (): Record<string, string> => readSaved();
 export const takePendingSignIn = (): string | null => { const t = pendingSignIn; pendingSignIn = null; return t; };
 
 /** Tells the app that sign-in or the open company changed under it, so it can show the right screen. */
@@ -117,7 +119,7 @@ export type Settings = {
   billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string;
   payablesAccountsLocked?: boolean;
 };
-export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; isControl: boolean };
+export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; taxCategory: string | null; isControl: boolean };
 export type Line = { id: string; lineNo: number; accountId: string; accountCode: string; accountName: string; debit: string; credit: string; memo: string };
 export type Entry = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
@@ -216,6 +218,16 @@ export async function fetchFile(path: string): Promise<Blob> {
   const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
   if (!res.ok) { const d = await res.json().catch(() => null); throw new ApiFailure(d?.error?.code ?? 'failed', d?.error?.message ?? 'Could not open the file'); }
   return res.blob();
+}
+
+/** Like openFile, for a file asked for with a body (a document of another open company, which needs that company's sign-in in the body). */
+export async function openFilePost(path: string, body: unknown) {
+  const token = getToken();
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  if (!res.ok) { const d = await res.json().catch(() => null); throw new ApiFailure(d?.error?.code ?? 'failed', d?.error?.message ?? 'Could not open the file'); }
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url, '_blank');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /** Opens a file the engine serves (an invoice PDF) in a new tab. A plain link cannot carry the sign-in token. */
@@ -328,3 +340,16 @@ export type BankLine = {
   entry: { id: string; number: number | null; status: string; fromReceipt: boolean } | null;
 };
 export type BankSuggestion = { kind: 'payment' | 'bill_payment' | 'receipt' | 'bill'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };
+
+// ---------------------------------------------------------------- tax year (across the open companies)
+export type TaxAccountLine = { accountId: string; code: string; name: string; amount: string };
+export type TaxYearReport = {
+  company: { name: string; currency: string }; year: number; from: string; to: string; label: string; fiscalYearStartMonth: number;
+  groups: { group: string; label: string; total: string; categories: { key: string; label: string; total: string; accounts: TaxAccountLine[] }[] }[];
+  uncategorised: { accountId: string; code: string; name: string; type: string; amount: string }[];
+  totals: { businessIncome: string; cogs: string; businessExpenses: string; businessNet: string; personalIncome: string; personalDeductions: string };
+  warnings: string[];
+};
+export type TaxCompany = { file: string; name: string; status: 'ok' | 'sign_in_needed' | 'not_allowed'; report?: TaxYearReport };
+export type TaxDocument = { kind: 'attachment' | 'mail'; id: string; filename: string; contentType: string; size: number; from: string };
+export type TaxEntries = { account: { id: string; code: string; name: string; type: string }; entries: { entryId: string; number: number; date: string; memo: string; source: string; amount: string; documents: TaxDocument[] }[] };

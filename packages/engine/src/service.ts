@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { EXPECTED_TRIGGERS, type Db } from './db.ts';
 import { createSales } from './sales.ts';
 import { createReports, defaultCashFlow } from './reports.ts';
+import { createTax, taxReportCsv } from './tax.ts';
 import { createProductivity } from './productivity.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
@@ -31,6 +32,8 @@ import {
   journalEntryInput,
   parseAmount,
   toCanonical,
+  taxCategoryProblem,
+  defaultTaxCategory,
   type JournalEntryInput,
 } from '../../shared/src/index.ts';
 
@@ -359,6 +362,7 @@ export function createService(
     hasBalance: Number(r.has_balance ?? 0) === 1,
     isRetainedEarnings: Number(r.is_retained_earnings ?? 0) === 1,
     cashFlow: (r.cash_flow ?? null) as string | null,
+    taxCategory: (r.tax_category ?? null) as string | null,
     isControl: Number(r.is_control ?? 0) === 1,
   });
   const ACCOUNT_SQL = `SELECT a.*, EXISTS(SELECT 1 FROM journal_lines l WHERE l.account_id = a.id) AS has_history,
@@ -367,11 +371,12 @@ export function createService(
     EXISTS(SELECT 1 FROM company_settings s WHERE s.retained_earnings_account_id = a.id) AS is_retained_earnings,
     EXISTS(SELECT 1 FROM company_settings s WHERE a.id IN (s.receivables_account_id, s.deposits_account_id, s.payables_account_id, s.prepayments_account_id)) AS is_control FROM accounts a`;
 
-  function insertAccount(a: { code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'; cashFlow?: string }) {
+  function insertAccount(a: { code: string; name: string; type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'; cashFlow?: string; taxCategory?: string | null }) {
     const id = randomUUID();
     const normal = a.type === 'asset' || a.type === 'expense' ? 'debit' : 'credit';
-    db.prepare('INSERT INTO accounts(id, code, name, type, normal_balance, created_at, cash_flow) VALUES (?,?,?,?,?,?,?)').run(
+    db.prepare('INSERT INTO accounts(id, code, name, type, normal_balance, created_at, cash_flow, tax_category) VALUES (?,?,?,?,?,?,?,?)').run(
       id, a.code, a.name, a.type, normal, now(), a.cashFlow ?? defaultCashFlow(a.type, a.name),
+      a.taxCategory === undefined ? defaultTaxCategory(a.type, a.name) : a.taxCategory,
     );
     return id;
   }
@@ -390,8 +395,12 @@ export function createService(
       if (!allowed.includes(a.cashFlow))
         throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'cashFlow', message: allowed.length ? `A ${a.type} account can be ${allowed.join(', ')}` : `A ${a.type} account has no place on the cash flow statement` }]);
     }
+    if (a.taxCategory !== undefined && a.taxCategory !== '') {
+      const why = taxCategoryProblem(a.type, a.taxCategory);
+      if (why) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'taxCategory', message: why }]);
+    }
     return tx(() => {
-      const id = insertAccount(a);
+      const id = insertAccount({ ...a, taxCategory: a.taxCategory === '' ? null : a.taxCategory });
       log('accounts', id, 'create', a);
       return accountFromRow(db.prepare(`${ACCOUNT_SQL} WHERE a.id = ?`).get(id) as Row);
     });
@@ -797,6 +806,22 @@ export function createService(
     return tx(() => {
       db.prepare('UPDATE accounts SET cash_flow = ? WHERE id = ?').run(value, id);
       log('accounts', id, 'set_cash_flow', { before: a.cashFlow, after: value });
+      return requireAccount(id);
+    });
+  }
+
+  /** Where this account belongs on a tax return. An empty value clears it (the report then lists the account as not categorised). */
+  function setTaxCategory(id: string, input: unknown) {
+    requirePerm('accounts.write');
+    const a = requireAccount(id);
+    const value = String((input as { taxCategory?: unknown } | null)?.taxCategory ?? '');
+    if (value !== '') {
+      const why = taxCategoryProblem(a.type as string, value);
+      if (why) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'taxCategory', message: why }]);
+    }
+    return tx(() => {
+      db.prepare('UPDATE accounts SET tax_category = ? WHERE id = ?').run(value === '' ? null : value, id);
+      log('accounts', id, 'set_tax_category', { before: a.taxCategory, after: value === '' ? null : value });
       return requireAccount(id);
     });
   }
@@ -1264,6 +1289,8 @@ export function createService(
   });
 
   const reports = createReports({ db, today, balances, period: reportPeriod, accrualIncome: (i) => incomeStatementAccrual(i) });
+
+  const tax = createTax({ db, requirePerm, getSettings, fyRange });
 
   const productivity = createProductivity({
     db, tx, validate, log, actor, requirePerm, now, today,
@@ -1787,7 +1814,9 @@ export function createService(
   as(SEED_OWNER_ID, () => { seedIfEmpty(); ensureRetainedEarnings(); ensureSalesAccounts(); ensurePayablesAccounts(); });
 
   return {
-    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setArchived, deleteAccount,
+    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
+    taxReportExport: (input: unknown) => { const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
+    setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,

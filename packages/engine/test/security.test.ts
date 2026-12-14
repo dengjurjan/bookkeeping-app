@@ -68,7 +68,7 @@ test('a viewer can read but cannot change anything through any address', async (
   const token = login.json.token as string;
   assert.ok(token, JSON.stringify(login.json));
   // things a viewer may do although they are not GET: sign out, and ask the engine to check a form (nothing is stored)
-  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/presence\/viewing$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open))/;
+  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/presence\/viewing$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open))|^\/api\/tax\/(report|entries|document|export)$/; // the tax-year report asks with a body (it carries other companies' sign-ins) but only ever reads: tax-year.test.ts holds it to signed-in users of each company
   const offenders: string[] = [];
   for (const path of allPaths()) {
     for (const method of ['POST', 'PUT', 'DELETE']) {

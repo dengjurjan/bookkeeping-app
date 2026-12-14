@@ -43,7 +43,7 @@ const refuse = (status: number, code: string, message: string, issues: { path: s
 /** A spreadsheet runs text that starts with these as a formula, so such text is made harmless. Numbers are left alone. */
 const FORMULA_START = /^[=+\-@\t\r]/;
 const NUMERIC = /^-?\d+(\.\d+)?$/;
-function cell(v: unknown, num?: boolean): string {
+export function cell(v: unknown, num?: boolean): string {
   let s = v === null || v === undefined ? '' : String(v);
   if (!(num && NUMERIC.test(s)) && FORMULA_START.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;

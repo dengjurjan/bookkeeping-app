@@ -12,7 +12,7 @@ import { AiSettings } from './AiSettings.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
-import { formatAmount, formatCompact } from '@shared';
+import { formatAmount, formatCompact, TAX_CATEGORIES, TAX_GROUPS } from '@shared';
 import {
   api, ApiFailure, getToken, setToken, takePendingSignIn, SHOW_DEV_PANEL,
   type Account, type AuditRow, type BalanceSheet, type BookCheck, type CompanyInfo, type DevLog, type Entry, type GeneralLedger, type IncomeStatement, type Issue,
@@ -33,6 +33,7 @@ import { HealthScreen, useHealth } from './Health.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 import { useAccessibilityFixes } from './Accessibility.tsx';
 import { CashFlowView, EquityStatementView, SalesTaxView } from './Reports2.tsx';
+import { TaxYearView } from './TaxYear.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Computers } from './Computers.tsx';
@@ -701,6 +702,12 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
               onChange={(v) => act(() => api('PUT', `/api/accounts/${a.id}/cash-flow`, { cashFlow: v }))}>
               {(a.type === 'asset' ? ['cash', 'operating', 'investing'] : a.type === 'liability' ? ['operating', 'financing'] : ['financing']).map((c) => <option key={c}>{c}</option>)}
             </Combobox>)}</div>
+        {(a.type === 'revenue' || a.type === 'expense') && (
+          <div style={{ gridColumn: '1 / -1' }}><label className="f">Tax category</label>
+            <Combobox value={a.taxCategory ?? ''} disabled={!w} title="Where this account belongs on a tax return. The tax-year report groups by it; an account with none is listed on its own."
+              onChange={(v) => act(() => api('PUT', `/api/accounts/${a.id}/tax-category`, { taxCategory: v }))}
+              options={[{ value: '', label: 'No category yet' }, ...TAX_CATEGORIES.filter((c) => (c.types as string[]).includes(a.type)).map((c) => ({ value: c.key, label: c.label, group: TAX_GROUPS.find((g) => g.group === c.group)?.label }))]} />
+          </div>)}
       </div>
       <p className="muted" style={{ marginBottom: 0 }}>{a.archived ? 'Archived' : a.hasHistory ? 'In use' : 'Unused'} · Changes to the code and name are saved automatically.</p>
     </>
@@ -733,11 +740,12 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
       <Notify kind="err" message={error} />
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
         <div className="scrolltable" style={{ marginTop: 0 }}><table>
-          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Status</th><th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" /></th></tr></thead>
-          <tbody>{shown.length === 0 && <tr><td colSpan={6} className="muted">Nothing matches “{q.trim()}”.</td></tr>}{shown.map((a) => (
+          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Tax category</th><th>Status</th><th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" /></th></tr></thead>
+          <tbody>{shown.length === 0 && <tr><td colSpan={7} className="muted">Nothing matches “{q.trim()}”.</td></tr>}{shown.map((a) => (
             <tr key={a.id} className={'click' + (open === a.id ? ' selected' : '')} aria-selected={open === a.id} onClick={() => setOpen(a.id)}>
               <td>{a.code}</td><td>{a.name}</td><td>{a.type}</td>
               <td>{a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow}</td>
+              <td>{a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span>}</td>
               <td colSpan={2}>{a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span>}</td>
             </tr>))}
           </tbody>
@@ -780,7 +788,7 @@ function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChan
 
 // ---------------------------------------------------------------- Reports
 
-type ReportTab = 'home' | 'tb' | 'is' | 'bs' | 'cf' | 'eq' | 'tax' | 'gl' | 'ar' | 'ap';
+type ReportTab = 'home' | 'tb' | 'is' | 'bs' | 'cf' | 'eq' | 'tax' | 'taxyear' | 'gl' | 'ar' | 'ap';
 
 /** Loads a report from the engine whenever its query changes. */
 function useReport<T>(path: string | null) {
@@ -817,6 +825,7 @@ const REPORT_SECTIONS: { title: string; items: [ReportTab, string, string][] }[]
   ] },
   { title: 'Tax', items: [
     ['tax', 'Sales tax', 'Taxable sales and tax charged by rate, net of credit memos, proven against the tax accounts.'],
+    ['taxyear', 'Tax year', 'Income and deductible expenses by tax category across every open company, with the entries and documents behind each figure.'],
   ] },
 ];
 const REPORTS: [ReportTab, string][] = REPORT_SECTIONS.flatMap((s) => s.items.map(([r, t]): [ReportTab, string] => [r, t]));
@@ -870,6 +879,7 @@ function Reports({ report: tab, fmt, accounts, settings, go }: { report: ReportT
       {tab === 'cf' && <CashFlowView fmt={fmt} />}
       {tab === 'eq' && <EquityStatementView fmt={fmt} />}
       {tab === 'tax' && <SalesTaxView fmt={fmt} />}
+      {tab === 'taxyear' && <TaxYearView fmt={fmt} />}
       {tab === 'tb' && <TrialBalanceView fmt={fmt} ctx={ctx} />}
       {tab === 'gl' && <GeneralLedgerView fmt={fmt} accounts={accounts} />}
       {tab === 'ar' && <AgingView fmt={fmt} />}

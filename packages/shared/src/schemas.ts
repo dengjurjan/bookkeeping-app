@@ -63,6 +63,8 @@ export const accountInput = z.object({
   type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
   /** Where its movements appear on the cash flow statement. Left out, it is worked out from the type and name; 'cash' makes an asset a bank or cash account. */
   cashFlow: z.enum(['cash', 'operating', 'investing', 'financing']).optional(),
+  /** Where it belongs on a tax return (see tax.ts). Left out, a plain name gets the usual one and anything else stays unset. */
+  taxCategory: z.string().max(24).optional(),
 });
 export type AccountInput = z.infer<typeof accountInput>;
 
