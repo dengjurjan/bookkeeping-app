@@ -12,6 +12,8 @@
 //    sign-in is on.
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
 import { calculateReturn } from './tax-calc/assemble.ts';
+import { hasSpouse } from '../../shared/src/index.ts';
+import { stepStatus, STEPS_NOT_BUILT } from './tax-calc/steps.ts';
 import { readTaxDocument } from './tax-docs/index.ts';
 import { PdfProblem } from './pdf-text.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -296,7 +298,8 @@ export function createApp(workspace: Workspace, opts: {
       const facts = allFacts.filter((f) => f.confirmed); // values read from documents count only once a person has confirmed them
       const unconfirmed = allFacts.length - facts.length;
       const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined })) });
-      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed };
+      const steps = stepStatus({ filingStatus: ret.filingStatus, married: hasSpouse(ret.filingStatus), hasSpouse: ret.filers.some((f) => f.role === 'spouse'), documents: active.as(activeUser.id, () => active.listTaxDocuments()).length, facts: allFacts });
+      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed, steps, stepsNotBuilt: STEPS_NOT_BUILT };
     }
     const hit = all.find((x) => x.file === b.file);
     if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');

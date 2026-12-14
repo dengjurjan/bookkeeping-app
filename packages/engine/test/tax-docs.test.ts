@@ -73,3 +73,16 @@ test('classify: a W-2 and a 1098 are told apart by their own words, even when th
   assert.equal(classify([untitled]), '1098');
   assert.equal(classify([[it('Form 1099-INT Interest Income', 10, 700)]]), null);
 });
+
+import { stepStatus } from '../src/tax-calc/steps.ts';
+test('steps: a step is done only when its values are confirmed; unconfirmed document values hold the review step open', () => {
+  const base = { filingStatus: 'mfj', married: true, hasSpouse: true, documents: 0, facts: [] as { key: string; confirmed: boolean }[] };
+  const of = (i: typeof base) => Object.fromEntries(stepStatus(i).map((s) => [s.id, s.state]));
+  assert.deepEqual(of({ ...base, filingStatus: null as any, married: false, hasSpouse: false }), { basics: 'todo', documents: 'todo', review: 'todo', payments: 'todo', deductions: 'todo', dependents: 'todo', retirement: 'done', results: 'opt' });
+  assert.equal(stepStatus({ ...base, hasSpouse: false })[0].state, 'todo', 'a married return needs the spouse');
+  const facts = [{ key: 'w2.0.box1', confirmed: false }, { key: 'w2.0.box12.w', confirmed: true }, { key: '1098.0.box1', confirmed: true }, { key: 'payments.estimated', confirmed: false }, { key: 'salt.state_estimated', confirmed: true }];
+  const s = of({ ...base, documents: 2, facts });
+  assert.deepEqual([s.documents, s.review, s.payments, s.deductions, s.retirement], ['done', 'warn', 'todo', 'todo', 'todo']);
+  const done = of({ ...base, documents: 2, facts: facts.map((f) => ({ ...f, confirmed: true })).concat([{ key: 'mortgage.0.avg_balance', confirmed: true }, { key: 'hsa.coverage', confirmed: true }, { key: 'dependents.children_under_17', confirmed: true }]) });
+  assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'opt']);
+});
