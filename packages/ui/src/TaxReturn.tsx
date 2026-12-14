@@ -87,7 +87,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     const save = (v: string) => act(() => api('PUT', '/api/tax-return/facts', { key, value: v, note: 'entered on the ' + page + ' step' }));
     const miss = o.required && !(cur && cur.confirmed);
     return (
-      <div key={key} className="q" style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '4px 16px', padding: '10px 0', borderBottom: '1px solid var(--line, #e3e6eb)' }}>
+      <div key={key} className="q">
         <div><b>{label}</b>{cur?.confirmed && <span className="chip posted" style={{ marginLeft: 8 }}>saved</span>}{cur && !cur.confirmed && <span className="chip draft" style={{ marginLeft: 8 }}>not confirmed</span>}</div>
         <div className="row">
           {o.kind === 'select'
@@ -95,8 +95,8 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
             : <input key={cur?.value ?? ''} defaultValue={cur?.value ?? ''} disabled={!w} inputMode="decimal" size={14} aria-label={label} onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== cur?.value) void save(v); }} />}
           {o.none && <button type="button" className="btn" disabled={!w} onClick={() => save('0')}>None / 0</button>}
         </div>
-        <div className="muted" style={{ fontSize: 12 }}>{help}</div><div />
-        {miss && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12, gridColumn: '1 / -1' }}>Needs your answer: the return is incomplete without it.</div>}
+        {help && <div className="qhelp">{help}</div>}
+        {miss && <div role="alert" className="qwhy">Needs your answer: the return is incomplete without it.</div>}
       </div>);
   };
   const sumOf = (re: RegExp) => facts.filter((f) => re.test(f.key) && f.confirmed).reduce((t, f) => t + parseAmount(f.value), 0n);
@@ -112,18 +112,18 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const lineOf = (k: string) => read?.calculation.lines.find((l) => l.key === k);
   const unconfirmedFacts = facts.filter((f) => !f.confirmed);
   const TILES: [string, string][] = [['9', 'Total income'], ['11', 'AGI'], ['12', 'Deduction'], ['15', 'Taxable income'], ['16', 'Income tax'], ['24', 'Total tax'], ['33', 'Payments'], ['34', 'Refund'], ['37', 'Amount owed']];
-  const card = (children: React.ReactNode) => <div style={{ padding: '4px 0' }}>{children}</div>;
+  const card = (children: React.ReactNode) => <>{children}</>;
 
   const homePage = (<>
-    <h3 className="setsection" style={{ marginTop: 6 }}>Progress: {doneCount} of {required.length} steps complete</h3>
-    <div style={{ height: 8, background: 'var(--line, #e3e6eb)', maxWidth: 480 }}><div style={{ height: 8, width: `${required.length ? (100 * doneCount) / required.length : 0}%`, background: 'var(--ok, #0f7b45)' }} /></div>
+    <h3 className="setsection">Progress: {doneCount} of {required.length} steps complete</h3>
+    <div className="rbar"><i style={{ width: `${required.length ? (100 * doneCount) / required.length : 0}%` }} /></div>
     <div style={{ marginTop: 10 }}><button type="button" className="btn primary" onClick={() => setPage(nextStep)}>{doneCount ? 'Continue' : 'Start'}: {stepOf(nextStep)?.label ?? 'Results'} →</button></div>
     {read && read.stepsNotBuilt.length > 0 && <div className="banner warn" style={{ marginTop: 12 }}><b>Not in this app yet:</b> {read.stepsNotBuilt.join(', ')}. The return is not complete without them, so a green progress bar here does not mean the return is finished.</div>}
     <h3 className="setsection">Return summary</h3>
     {read?.calculation.error ? <div className="banner warn">{read.calculation.error} <button type="button" className="btn" onClick={() => setPage('basics')}>Set filing status</button></div> : (<>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+      <div className="rtiles">
         {TILES.filter(([k]) => lineOf(k) && (parseAmount(lineOf(k)!.value) !== 0n || ['9', '11', '24'].includes(k))).map(([k, n]) => (
-          <div key={k} style={{ border: '1px solid var(--line, #e3e6eb)', padding: '8px 10px' }}><span className="muted" style={{ fontSize: 12 }}>{n}</span><div><b style={{ color: k === '34' ? 'var(--ok)' : k === '37' ? 'var(--bad)' : undefined }}>{fmt(lineOf(k)!.value)}</b></div></div>))}
+          <div key={k} className="rtile"><span>{n}</span><b style={{ color: k === '34' ? 'var(--ok)' : k === '37' ? 'var(--bad)' : undefined }}>{fmt(lineOf(k)!.value)}</b></div>))}
       </div>
       <p className="muted" style={{ fontSize: 12 }}>Working figures only, not a filing-ready return. See Results for what they rest on and what is left out.</p></>)}
     <h3 className="setsection">Needs attention</h3>
@@ -274,21 +274,21 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const titles: Record<string, string> = { home: 'Home', facts: 'All facts', ...Object.fromEntries(steps.map((s) => [s.id, s.label])) };
 
   return (
-    <FitCard>
-      <div className="row"><b>Tax return {ret.taxYear}</b><span className="spacer" /></div>
+    <FitCard always>
+      <div className="rhead"><b>Tax return {ret.taxYear}</b></div>
       <Err msg={error} />
-      <div style={{ display: 'flex', gap: 20, minHeight: 0, flex: 1 }}>
-        <nav aria-label="Return steps" style={{ width: 210, flex: 'none', borderRight: '1px solid var(--line, #e3e6eb)', paddingRight: 12 }}>
+      <div className="rbody">
+        <div className="rsteps" role="navigation" aria-label="Return steps">
           {ids.map((id) => { const s = stepOf(id); return (
-            <button key={id} type="button" className="btn" aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}
-              style={{ display: 'flex', width: '100%', justifyContent: 'space-between', textAlign: 'left', marginBottom: 4, fontWeight: page === id ? 700 : 400, ...(id === 'facts' ? { marginTop: 14 } : {}) }}>
-              <span>{titles[id] ?? id}</span><span style={{ color: s?.state === 'done' ? 'var(--ok)' : s?.state === 'warn' ? 'var(--warn)' : 'var(--muted)' }} title={s?.note}>{mark(s)}</span></button>); })}
-        </nav>
-        <div className="scrolltable" style={{ flex: 1, minWidth: 0 }}>
+            <button key={id} type="button" className={'rstep' + (page === id ? ' on' : '') + (id === 'facts' ? ' sep' : '')} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>
+              <span>{titles[id] ?? id}</span><span className={'rmark ' + (s?.state ?? '')} title={s?.note}>{mark(s)}</span></button>); })}
+        </div>
+        <div className="rpage">
+          <h2>{titles[page] ?? 'Home'}</h2>
           {pages[page] ?? homePage}
-          {at > 0 && at < ids.length - 1 && page !== 'facts' && <div className="row" style={{ marginTop: 18, justifyContent: 'space-between' }}>
+          {at > 0 && at < ids.length - 1 && <div className="rnav">
             <button type="button" className="btn" onClick={() => setPage(ids[at - 1])}>← {titles[ids[at - 1]]}</button>
-            {ids[at + 1] !== 'facts' && <button type="button" className="btn primary" onClick={() => setPage(ids[at + 1])}>{titles[ids[at + 1]]} →</button>}</div>}
+            {ids[at + 1] !== 'facts' ? <button type="button" className="btn primary" onClick={() => setPage(ids[at + 1])}>{titles[ids[at + 1]]} →</button> : <span />}</div>}
         </div>
       </div>
     </FitCard>
