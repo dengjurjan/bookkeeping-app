@@ -18,7 +18,7 @@ export type Business = { owners: Partial<Record<'taxpayer' | 'spouse', { income:
 
 const SUPPORTED = new RegExp(
   '^(taxpayer\\.|w2\\.\\d+\\.box(1|2|5|6|17|19)$|w2\\.\\d+\\.box(3|4|16|18)$|w2\\.\\d+\\.box12\\.(D|DD)$|' +
-  'mortgage\\.\\d+\\.origination_date$|int\\.\\d+\\.box(1|4)$|' +
+  'mortgage\\.\\d+\\.origination_date$|spouse\\.(dob|blind|dependent|no_income_no_return_not_dependent)$|int\\.\\d+\\.box(1|4)$|' +
   '1098\\.\\d+\\.box(1|2)$|mortgage\\.\\d+\\.(end_balance|avg_balance)$|salt\\.(state_estimated|real_estate|personal_property)$|' +
   'medical\\.total$|dependents\\.(children_under_17|other)$|charity\\.(cash|stock_ltcg_fmv)$|donation\\.\\d+\\.(org|date|type|ticker|shares|stated_value|goods_services)$|' +
   'div\\.\\d+\\.box(1a|1b|2a|4)$|capgain\\.(short|long)$|b\\.\\d+\\.(short|long)_net$|r\\.\\d+\\.box(1|2a|4)$|r\\.\\d+\\.(code|ira|taxable_not_determined|total_distribution|owner|date)$|r_override\\.\\d+\\.(taxable|exception)$|hsa\\.(coverage|catchup_persons|direct_contributions)$|w2\\.\\d+\\.box12\\.W$|lot\\.\\d+\\.\\d+$|lot_override\\.\\d+\\.\\d+\\.(basis|term)$|(div|int)\\.\\d+\\.(account|owner)$|payments\\.estimated$|doc\\.ignored\\.[0-9a-f]+$|carryover\\.capital_loss_(short|long)$|nec\\.\\d+\\.(box1|box4|owner)$|bus\\.(receipts|expenses)\\.(taxpayer|spouse)$|w2\\.\\d+\\.owner$|qbi\\.(sstb|w2wages|ubia)\\.(taxpayer|spouse)$)');
@@ -253,8 +253,41 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   const l9 = line('9', sumD([intr, od, l7, retTaxable, hsaExcess, bizNet], wages), '1a + 2b + 3b + 7 + 4b/5b retirement + HSA excess + Schedule C profit');
   const l11 = line('11', l9.sub(seHalf), !seHalf.isZero() ? 'AGI = 9 - deductible half of self-employment tax' : 'AGI; no adjustments supported yet');
   line('10', seHalf, 'Schedule 1 adjustments: deductible half of self-employment tax');
+  /**
+   * Standard deduction with the rules around it, from the 2025 Form 1040 instructions (line 12 and its chart and worksheet):
+   *   - extra amount per person aged 65 or older and per person blind (IRC 63(f)); a person reaches 65 the day before the birthday;
+   *   - a spouse's boxes count on a joint return, and on a separate return only when that spouse had no income, files no return and
+   *     cannot be claimed as a dependent; they never count for head of household;
+   *   - someone who can be claimed as a dependent has a limited basic amount (IRC 63(c)(5)), worksheet for line 12e;
+   *   - a married person filing separately whose spouse itemizes has no standard deduction (IRC 63(c)(6)(A)).
+   * With none of the facts below entered, this is the basic standard deduction, as in taxapp.
+   */
+  function standardDeduction(): { std: Dec; stdHow: string } {
+    const married = status === 'mfj' || status === 'mfs';
+    if (status === 'mfs' && truthy(get('taxpayer.spouse_itemizes'))) return { std: D(0), stdHow: ' (zero: the spouse itemizes on a separate return, IRC 63(c)(6)(A))' };
+    const aged = (who: 'taxpayer' | 'spouse') => { const dob = get(`${who}.dob`); return typeof dob === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dob) && dob <= `${year - 64}-01-01`; };
+    const blind = (who: 'taxpayer' | 'spouse') => truthy(get(`${who}.blind`));
+    const spouseCounts = status === 'mfj' || (status === 'mfs' && truthy(get('spouse.no_income_no_return_not_dependent')));
+    let boxes = (aged('taxpayer') ? 1 : 0) + (blind('taxpayer') ? 1 : 0);
+    if (spouseCounts) boxes += (aged('spouse') ? 1 : 0) + (blind('spouse') ? 1 : 0);
+    const claimed = truthy(get('taxpayer.dependent')) || (status === 'mfj' && truthy(get('spouse.dependent')));
+    if (!boxes && !claimed) return { std: stdBasic, stdHow: '' };
+    const AB = P.aged_blind;
+    if (!AB) throw new RangeError("this year's tax parameters have no aged_blind section (needed for the additional standard deduction and the dependent's limit)");
+    const per = D(married ? AB.married_amount : AB.unmarried_amount); // unmarried: single and head of household
+    let basic = stdBasic, how = '';
+    if (claimed) {
+      const earned = wages.add(bizNet).sub(seHalf); // Form 1040 line 1z + Schedule 1 line 3 - line 15 (the other Schedule 1 lines are not supported)
+      const l2 = max2(D(AB.dependent_minimum), earned.add(D(AB.dependent_earned_add)));
+      basic = min2(l2, stdBasic);
+      how = `dependent's limit ${basic} (greater of ${AB.dependent_minimum} or earned income ${earned} + ${AB.dependent_earned_add}, no more than ${stdBasic})`;
+    }
+    const total = basic.add(per.mul(D(boxes)));
+    return { std: total, stdHow: ` ${total}: ${claimed ? how : `basic ${stdBasic}`}` + (boxes ? ` + ${boxes} x ${per} (age 65 or older or blind)` : '') };
+  }
   const H = P.high_income;
-  const std = D(P.standard_deduction[status]);
+  const stdBasic = D(P.standard_deduction[status]);
+  const { std, stdHow } = standardDeduction();
 
   // Schedule A
   const medRaw = fact('medical.total');
@@ -293,7 +326,7 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   const itemized = r0(med.add(salt).add(mort).add(charity));
   line('Sch A', itemized, `medical ${med} (over 7.5% AGI) + SALT ${salt} (paid ${saltPaid}, cap ${cap}) + mortgage ${mort} (1098 interest ${mortRaw}) + charity ${charity}`);
   const ded = max2(std, itemized);
-  line('12', ded, itemized.gt(std) ? 'itemized (Sch A)' : `standard deduction (itemized ${itemized} lower)`);
+  line('12', ded, itemized.gt(std) ? 'itemized (Sch A)' : `standard deduction${stdHow} (itemized ${itemized} lower)`);
   const ti0 = max2(D(0), l11.sub(ded));
 
   // Qualified business income deduction (Form 8995 below the income threshold, 8995-A above it)

@@ -28,8 +28,8 @@ export const NOT_MODELED: string[] = [
   'HSA distributions (Form 1099-SA) and qualified-expense use',
   'Mortgage debt from before 12/16/2017 and home-equity use of proceeds; the Schedule A phase-out for high incomes beyond the SALT cap',
   'State and local income tax returns',
-  'Additional standard deduction for age 65 or older or blind, and the limited standard deduction of a person who can be claimed as a dependent; a married person filing separately whose spouse itemizes must itemize',
-  'Deductions created by P.L. 119-21 that apply to 2025 (for example qualified tips, qualified overtime, vehicle loan interest and the extra deduction for people 65 or older): check the 2025 Form 1040 instructions and Schedule 1-A',
+  'The standard deduction of a dependent counts only wages and business profit as earned income (scholarships, other Schedule 1 income and adjustments are not read); a person whose spouse itemizes on a separate return is told through a yes/no fact, not found out from the other return',
+  'Deductions created by P.L. 119-21 for 2025 to 2028 (Schedule 1-A, Form 1040 line 13b: qualified tips, qualified overtime, passenger vehicle loan interest, and the extra deduction for people 65 or older): not applied yet, so taxable income can be too high',
   'Whether each dependent qualifies for the child tax credit (age, relationship, residency, valid Social Security number); the number of children and other dependents is taken as entered',
   'Qualified business income from REIT dividends and publicly traded partnerships; a Schedule C business with separate wage limits',
   'Spouses who each have their own self-only HSA coverage (each has a separate limit), and Social Security tips (W-2 box 7) counted against the self-employment tax base',
@@ -53,7 +53,7 @@ export type Calculation = {
 const WHY: Record<string, string> = { sign_in_needed: 'you are not signed in to it here', not_allowed: 'you are not allowed to read its reports', not_open: 'it is not open' };
 
 export function calculateReturn(input: { taxYear: number; filingStatus: string | null; facts: { key: string; value: string }[]; links: LinkInput[] }): Calculation {
-  const out: Calculation = { taxYear: input.taxYear, params: params.status(input.taxYear), notModeled: NOT_MODELED, incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
+  const out: Calculation = { taxYear: input.taxYear, params: params.status(input.taxYear), notModeled: [...NOT_MODELED, ...(Array.isArray((params.load(input.taxYear) as any).not_modeled) ? (params.load(input.taxYear) as any).not_modeled : [])], incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
   const biz: Business = { owners: {}, notes: [] };
   const personal = { income: D(0), deductions: D(0) };
   for (const l of input.links) {

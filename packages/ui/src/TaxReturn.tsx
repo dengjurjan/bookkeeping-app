@@ -16,7 +16,7 @@ type Ret = { isReturn: true; taxYear: number; filingStatus: string | null; filer
 type Fact = { key: string; value: string; origin: string; confirmed: boolean; source: string; note: string; setAt: string; setBy: string };
 type LinkRead = Link & { name: string | null; status: 'ok' | 'sign_in_needed' | 'not_allowed' | 'not_open'; report?: TaxYearReport };
 type Calc = {
-  taxYear: number; params: { ok: boolean; verified: boolean; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
+  taxYear: number; params: { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
   lines: { key: string; value: string; how: string }[]; rows: { section: string; line: string; label: string; value: string | null; how: string; status: string }[]; warnings: string[];
 };
 type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc };
@@ -155,6 +155,7 @@ function Working({ calc, fmt }: { calc: Calc; fmt: Fmt }) {
     <>
       <h3 className="setsection">Form 1040 working view</h3>
       <div className="banner warn"><b>Not a filing-ready return.</b> This is a working calculation. {calc.params.text}
+        {calc.params.provisional && <> <b>Provisional figures:</b> {calc.params.provisional}</>}
         {calc.params.unverified.length > 0 && <> The tax figures it uses (brackets, deductions, limits) have not yet been checked against the IRS sources, so do not rely on any amount below until they have been. Unverified: {calc.params.unverified.join(', ')}.</>}</div>
       {calc.incomplete.map((m) => <div key={m} className="banner warn">{m}</div>)}
       {calc.error && <div className="banner warn" role="alert">{calc.error}</div>}

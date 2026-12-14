@@ -2,7 +2,7 @@
 import { PACKS, type Pack } from './packs.ts';
 
 export const REQUIRED = ['brackets', 'standard_deduction', 'ltcg', 'high_income', 'retirement', 'credits'] as const;
-const META = new Set(['year', 'status', 'sources', 'verified']);
+const META = new Set(['year', 'status', 'sources', 'verified', 'provisional', 'not_modeled']);
 
 export class MissingParams extends Error {}
 
@@ -28,17 +28,18 @@ export function sectionSource(P: Pack, s: string): string {
   return inner || src[s] || src[['brackets', 'standard_deduction', 'ltcg'].includes(s) ? 'brackets_std_ltcg' : ''] || '';
 }
 
-export type ParamStatus = { ok: boolean; verified: boolean; unverified: string[]; text: string };
+export type ParamStatus = { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string };
 
 export function status(year: number, packs: Record<number, Pack> = PACKS): ParamStatus {
   let P: Pack;
   try { P = load(year, packs); } catch (e) {
-    if (e instanceof MissingParams) return { ok: false, verified: false, unverified: [], text: e.message };
+    if (e instanceof MissingParams) return { ok: false, verified: false, provisional: null, unverified: [], text: e.message };
     throw e;
   }
   const done = P.verified ?? {};
   const todo = sections(P).filter((s) => !(s in done));
-  return { ok: true, verified: todo.length === 0, unverified: todo, text: `${year} tax parameters: ` + (todo.length === 0 ? 'all sections verified.' : `${todo.length} of ${sections(P).length} sections unverified.`) };
+  const provisional = typeof P.provisional === 'string' ? P.provisional : null;
+  return { ok: true, verified: todo.length === 0 && !provisional, provisional, unverified: todo, text: `${year} tax parameters: ` + (provisional ? 'PROVISIONAL (the IRS 2026 forms are not out). ' : '') + (todo.length === 0 ? 'all sections verified.' : `${todo.length} of ${sections(P).length} sections unverified.`) };
 }
 
 /** Leaf values of a section as [dotted path, value], skipping _source notes. */

@@ -13,9 +13,10 @@ const AMOUNT = [
   /^qbi\.(w2wages|ubia)\.(taxpayer|spouse)$/, /^lot_override\.\d+\.\d+\.basis$/, /^donation\.\d+\.(shares|stated_value)$/,
 ];
 const COUNT = [/^dependents\.(children_under_17|other)$/, /^hsa\.catchup_persons$/];
-const FLAG = [/^r\.\d+\.(ira|taxable_not_determined)$/, /^r_override\.\d+\.exception$/, /^qbi\.sstb\.(taxpayer|spouse)$/];
+const FLAG = [/^r\.\d+\.(ira|taxable_not_determined)$/, /^r_override\.\d+\.exception$/, /^qbi\.sstb\.(taxpayer|spouse)$/,
+  /^(taxpayer|spouse)\.(blind|dependent)$/, /^taxpayer\.spouse_itemizes$/, /^spouse\.no_income_no_return_not_dependent$/];
 const OWNER = [/^(div|int)\.\d+\.owner$/, /^r\.\d+\.owner$/, /^nec\.\d+\.owner$/, /^w2\.\d+\.owner$/];
-const DATE = [/^mortgage\.\d+\.origination_date$/, /^r\.\d+\.date$/, /^donation\.\d+\.date$/];
+const DATE = [/^(taxpayer|spouse)\.dob$/, /^mortgage\.\d+\.origination_date$/, /^r\.\d+\.date$/, /^donation\.\d+\.date$/];
 
 export function factKind(key: string): FactKind | null {
   if (AMOUNT.some((r) => r.test(key))) return 'amount';
