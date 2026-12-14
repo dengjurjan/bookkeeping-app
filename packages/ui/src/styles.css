@@ -148,7 +148,7 @@ label.f { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4
 .avatar.initials { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); color: var(--accent); font-weight: 700; letter-spacing: .02em; user-select: none; }
 .who-cell { display: inline-flex; align-items: center; gap: 9px; }
 
-.toasts { position: fixed; top: 16px; right: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 32px)); pointer-events: none; }
+.toasts { position: fixed; top: 16px; right: 16px; left: auto; bottom: auto; margin: 0; padding: 0; border: 0; background: none; overflow: visible; z-index: 50; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 32px)); pointer-events: none; }
 .toast { pointer-events: auto; padding: 8px 8px 11px 12px; border-radius: 0; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--ok); box-shadow: 0 6px 24px rgba(0,0,0,.25); animation: toast-in .18s ease-out; }
 .toast.warn { border-left-color: var(--warn); }
 .toast.err { border-left-color: var(--bad); }
@@ -301,7 +301,7 @@ label.f { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4
 /* "New" is an entry in the menu, just above Administration; its pop-up is drawn on the page beside it */
 nav .navnew { margin: auto 0 2px; }
 nav .navnew ~ .navgroup.bottom { margin-top: 0; }
-.newmenu-backdrop { position: fixed; inset: 0; z-index: 59; background: color-mix(in srgb, var(--bg) 35%, transparent); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); animation: newmenu-fade .15s ease; } /* the page goes soft while the menu is open; a click on it closes the menu */
+.newmenu-backdrop { position: fixed; inset: 0; z-index: 59; background: color-mix(in srgb, var(--bg) 35%, transparent); backdrop-filter: blur(5px); animation: newmenu-fade .15s ease; } /* the page goes soft while the menu is open; a click on it closes the menu */
 @keyframes newmenu-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .newmenu-backdrop { animation: none; } }
 .newmenu-pop { position: absolute; right: 0; bottom: calc(100% + 10px); max-height: calc(100vh - 120px); overflow-y: auto; z-index: 30; min-width: 210px; background: var(--panel); border: 1px solid var(--line); border-radius: 0; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
@@ -323,7 +323,7 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .modal-foot { display: flex; align-items: center; gap: 8px; padding: 10px 22px; background: var(--bg); border-top: 1px solid var(--line); border-radius: 0; }
 .modal-foot:empty { display: none; }
 .modal-foot .spacer { flex: 1; }
-.modal::backdrop { background: rgba(0,0,0,.4); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); } /* the page behind a dialog is softened so the dialog is the only thing in focus */
+.modal::backdrop { background: rgba(0,0,0,.4); backdrop-filter: blur(6px); } /* the page behind a dialog is softened so the dialog is the only thing in focus */
 .modal input, .modal select { height: 36px; box-sizing: border-box; }
 .modal select { appearance: none; -webkit-appearance: none; min-width: 130px; padding: 0 34px 0 12px; cursor: pointer; font-weight: 500;
   background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center; }
@@ -687,14 +687,24 @@ nav .navhead .menutoggle { margin: -1px 0 6px 6px; }
 .rstep .rmark { flex: none; width: 16px; text-align: center; color: var(--muted); }
 .rstep .rmark.done { color: var(--ok); } .rstep .rmark.warn { color: var(--warn); }
 .rstep.sep { margin-top: 14px; }
-.rpage { flex: 1; min-width: 0; align-self: stretch; min-height: 0; overflow: auto; padding-right: 4px; }
-.rpage > h2 { margin: 0 0 14px; font-size: 18px; }
+.rpage { flex: 1; min-width: 0; align-self: stretch; min-height: 0; display: flex; flex-direction: column; }
+.rcontent { flex: 1; min-height: 0; overflow: auto; padding-right: 4px; }
+.rcontent > h2 { margin: 0 0 14px; font-size: 18px; }
 .rpage .setsection:first-of-type { margin-top: 0; }
 .rpage .q { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .rpage .q .qhelp { grid-column: 1; font-size: 12.5px; color: var(--muted); }
 .rpage .q .qwhy { grid-column: 1 / -1; font-size: 12.5px; color: var(--bad); }
-.rnav { display: flex; justify-content: space-between; gap: 12px; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); }
+.rnav { flex: none; display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
 .rtiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .rtile { border: 1px solid var(--line); padding: 10px 12px; }
 .rtile span { font-size: 12px; color: var(--muted); } .rtile b { display: block; margin-top: 2px; font-size: 16px; }
 .rbar { height: 8px; max-width: 480px; background: var(--line); } .rbar i { display: block; height: 8px; background: var(--ok); }
+
+/* The printable recovery seed sheet: invisible on screen, and the only thing on the page when printing. */
+.seedsheet { display: none; }
+@media print {
+  body * { visibility: hidden; }
+  .seedsheet, .seedsheet * { visibility: visible; }
+  .seedsheet { display: block; position: absolute; left: 0; top: 0; width: 100%; padding: 40px; color: #000; background: #fff; }
+  .seedsheetcode { font: 700 26px ui-monospace, Menlo, monospace; letter-spacing: 2px; margin: 24px 0; word-break: break-all; }
+}

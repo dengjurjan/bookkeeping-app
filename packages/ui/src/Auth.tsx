@@ -31,11 +31,62 @@ function Problem({ error, issues }: { error: string | null; issues?: Issue[] }) 
 
 // ---------------------------------------------------------------- Login
 
+/** Forgot the Administrator password: the recovery seed sets a new one everywhere and re-encrypts the encrypted files with it. */
+function Recover({ onBack, onSignedIn }: { onBack: () => void; onSignedIn: () => void }) {
+  const [seed, setSeed] = useState('');
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ reset: string[]; rekeyed: string[]; skipped: { file: string; why: string }[]; username: string } | null>(null);
+  const [state, setState] = useState<'ask' | 'working' | 'done'>('ask');
+  const [busy, setBusy] = useState(false);
+  const weak = pw ? passwordIssue(pw) : null;
+  const bad = weak ?? (again && again !== pw ? 'The two passwords do not match.' : null);
+  const go = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setError(null); setState('working'); // the engine re-keys every encrypted company file in this one request
+    try {
+      const r = await api<{ reset: string[]; rekeyed: string[]; skipped: { file: string; why: string }[]; username: string }>('POST', '/api/company/recover', { seed, newPassword: pw });
+      setDone(r); setState('done');
+      try { const l = await api<{ token: string }>('POST', '/api/session/login', { username: r.username, password: pw }); setToken(l.token); setSignedIn(true); } catch { /* the sign-in screen stays available */ }
+      setPw(''); setAgain('');
+    } catch (err) { setError(err instanceof ApiFailure ? err.message : 'Unexpected error'); setState('ask'); }
+    finally { setBusy(false); }
+  };
+  const [signedIn, setSignedIn] = useState(false);
+  return (
+    <form className="card" onSubmit={go}>
+      <Problem error={error} />
+      <h2 style={{ marginTop: 0 }}>Forgot password</h2>
+      {state === 'working' ? (<p role="status" aria-live="polite">Re-encrypting your company files with the new password. This takes a moment per file. Please keep this window open…</p>)
+      : done ? (<>
+        <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 12px' }}>
+          {done.reset.map((f) => <li key={f}><span style={{ color: 'var(--ok)' }}>✓</span> {f}: {done.rekeyed.includes(f) ? 're-encrypted with the new password' : 'password changed (not encrypted)'}</li>)}
+          {done.skipped.map((s) => <li key={s.file}><span style={{ color: 'var(--bad)' }}>✗</span> <b>{s.file}</b>: {s.why}</li>)}
+        </ul>
+        <button type="button" className="btn primary" style={{ width: '100%' }} onClick={signedIn ? onSignedIn : onBack}>{signedIn ? 'Continue' : 'Back to sign in'}</button>
+      </>) : (<>
+        <label className="f" htmlFor="seed">Recovery seed</label>
+        <input id="seed" autoFocus autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" style={{ width: '100%', marginBottom: 12, fontFamily: 'ui-monospace, Menlo, monospace' }} value={seed} onChange={(e) => setSeed(e.target.value)} />
+        <label className="f">New password (12 or more characters)</label>
+        <PasswordInput autoComplete="new-password" style={{ width: '100%', marginBottom: 12 }} value={pw} onChange={(e) => setPw(e.target.value)} />
+        <label className="f">New password again</label>
+        <PasswordInput autoComplete="new-password" style={{ width: '100%', marginBottom: 6 }} value={again} onChange={(e) => setAgain(e.target.value)} />
+        {bad && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12, marginBottom: 8 }}>{bad}</div>}
+        <div className="row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+          <button type="button" className="btn cancel" onClick={onBack}>Back</button>
+          <button className="btn primary" disabled={busy || !seed.trim() || !pw || !!bad || pw !== again}>Reset password</button>
+        </div>
+      </>)}
+    </form>
+  );
+}
+
 export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { companyName: string; autoUserName?: string; onDone: () => void; onContinueAuto: () => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forgot, setForgot] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setError(null);
@@ -51,6 +102,7 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { c
     <main style={{ minHeight: '100vh', boxSizing: 'border-box', padding: '0 14px', margin: '0 auto', maxWidth: 380, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
       <h1 className="sronly">Sign in</h1>
       <p className="sub">{companyName}</p>
+      {forgot ? <Recover onBack={() => setForgot(false)} onSignedIn={onDone} /> : (<>
       <form className="card" onSubmit={submit}>
         <Problem error={error} />
         <label className="f" htmlFor="u">Username</label>
@@ -58,7 +110,9 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { c
         <label className="f" htmlFor="p">Password</label>
         <PasswordInput placeholder="Password" id="p" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
         <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
+        <button type="button" className="btn cancel" style={{ width: '100%', marginTop: 8 }} onClick={() => setForgot(true)}>Forgot password?</button>
       </form>
+      </>)}
       {autoUserName && <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onContinueAuto}>Continue as {autoUserName} (automatic sign-in)</button>}
     </main>
   );

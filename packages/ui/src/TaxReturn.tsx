@@ -177,6 +177,8 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           <tbody>{docs.map((d) => <tr key={d.filename + d.importedAt}><td>{d.filename}</td><td>{KIND_NAME[d.kind] ?? d.kind}</td><td className="num">{d.facts}</td><td className="muted">{d.importedAt.slice(0, 10)} by {d.importedBy}</td></tr>)}</tbody></table>}
   </>);
   const reviewPage = card(<>
+    {married && [...new Set(facts.map((f) => /^w2\.(\d+)\.box1$/.exec(f.key)?.[1]).filter((n): n is string => !!n))].map((n) =>
+      ask(`w2.${n}.owner`, `Whose is W-2 #${Number(n) + 1}?`, 'On a married return each W-2 belongs to one of you.', { kind: 'select', options: [['taxpayer', taxpayer.name], ...(spouseFiler ? [['spouse', spouseFiler.name] as [string, string]] : [])], required: true }))}
     {unconfirmedFacts.length === 0 ? <p className="muted">{facts.length ? 'Everything on the return is confirmed.' : 'Nothing has been read yet. Pick documents on the Documents step.'}</p> : (<>
       <div className="banner warn" role="status"><b>{unconfirmedFacts.length} value{unconfirmedFacts.length === 1 ? '' : 's'} read from documents wait for your confirmation.</b> The calculation leaves them out until you confirm them. Check each against its document.
         {w && <div style={{ marginTop: 8 }}><button type="button" className="btn" onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: unconfirmedFacts.map((f) => f.key) }), 'Confirmed')}>Confirm all {unconfirmedFacts.length}</button></div>}</div>
@@ -284,8 +286,10 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
               <span>{titles[id] ?? id}</span><span className={'rmark ' + (s?.state ?? '')} title={s?.note}>{mark(s)}</span></button>); })}
         </div>
         <div className="rpage">
-          <h2>{titles[page] ?? 'Home'}</h2>
-          {pages[page] ?? homePage}
+          <div className="rcontent">
+            <h2>{titles[page] ?? 'Home'}</h2>
+            {pages[page] ?? homePage}
+          </div>
           {at > 0 && at < ids.length - 1 && <div className="rnav">
             <button type="button" className="btn" onClick={() => setPage(ids[at - 1])}>← {titles[ids[at - 1]]}</button>
             {ids[at + 1] !== 'facts' ? <button type="button" className="btn primary" onClick={() => setPage(ids[at + 1])}>{titles[ids[at + 1]]} →</button> : <span />}</div>}

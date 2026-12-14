@@ -823,8 +823,15 @@ export function createApp(workspace: Workspace, opts: {
     const isInfo = method === 'GET' && path === '/api/company';
     const isFiles = method === 'GET' && path === '/api/company/files';
     const isFolder = method === 'GET' && path === '/api/company/default-folder';
+    const isSetup = method === 'GET' && path === '/api/company/setup';
+    const isRecoverySeed = method === 'POST' && path === '/api/company/recovery-seed';
+    const isRecover = method === 'POST' && path === '/api/company/recover';
     const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open' || path === '/api/company/close');
-    if (!isInfo && !isFiles && !isFolder && !isChange) return undefined;
+    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isChange) return undefined;
+    if (isRecover) { // forgot the password: nobody is signed in, so this cannot ask who; it is this computer's own screen only, and the seed is the proof
+      if (network) throw new ApiError(403, 'forbidden', 'Recovery can only be done on this computer.');
+      return workspace.recover(body);
+    }
     const service = workspace.service;
     let who: SessionUser | null = null;
     if (service) who = whoIs(service, req).user;
@@ -844,6 +851,8 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (isFiles) return workspace.listFiles();
     if (isFolder) return { folder: workspace.dataDir };
+    if (isSetup) return { administrator: workspace.hasAdministrator(), recovery: workspace.hasRecovery() };
+    if (isRecoverySeed) return workspace.startRecovery();
     if (path === '/api/company/close') return workspace.closeBackground(body);
     return path === '/api/company/new' ? workspace.create(body) : workspace.open(body);
   }
@@ -971,7 +980,7 @@ export function createApp(workspace: Workspace, opts: {
   };
 }
 
-// Started directly: node packages/engine/src/server.ts [--port 4000] [--db path/to/file.books | --dir folder]
+// Started directly: node packages/engine/src/server.ts [--port 4000] [--db path/to/file.books | --dir folder] [--empty]
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const here = dirname(fileURLToPath(import.meta.url));
   const arg = (name: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -982,6 +991,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const workspace = createWorkspace({ dataDir, deviceId: 'device-local' });
   try {
     if (existsSync(resolve(dataDir, first))) workspace.open({ file: first });
+    else if (process.argv.includes('--empty')) { /* start with no company, as the desktop app does on its first launch */ }
     else workspace.create({ name: first === 'company.books' ? 'My Company' : first.replace(/\.books$/, '') });
   } catch (e) {
     if (e instanceof ApiError && (e.code === 'password_required' || e.code === 'wrong_password'))

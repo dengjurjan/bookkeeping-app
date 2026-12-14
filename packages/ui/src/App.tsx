@@ -125,7 +125,7 @@ export function App() {
   if (boot.phase === 'link')
     return <LinkProblem status={boot.status} onRetry={() => { void start(); }}
       onForgot={() => setBoot({ phase: 'connect', notice: boot.status.state === 'certificate_changed' ? 'The server looks different from before. Connect with a new code from its owner.' : 'This computer was removed from the server. Connect again with a new code from its owner.' })} />;
-  if (boot.phase === 'company') return <ChooseCompany onOpened={() => { forceLogin.current = false; setToken(null); void start(); }} />;
+  if (boot.phase === 'company') return <ChooseCompany onOpened={(signedIn) => { forceLogin.current = false; if (!signedIn) setToken(null); void start(); }} />;
   if (boot.phase === 'login')
     return <Login companyName={boot.company} autoUserName={boot.autoUserName} onDone={() => { forceLogin.current = false; void start(); }}
       onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} />;

@@ -193,12 +193,25 @@ export const setPasswordInput = z.object({ newPassword: passwordField, currentPa
 
 // ---- company files ----
 export const companyFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.books$/, 'Not a valid company file name');
+/** Forgot-password recovery: the seed the Administrator saved, and the new password. */
+export const recoverInput = z.object({ seed: z.string().min(1).max(100), newPassword: passwordField });
+/** The Administrator (owner) a new company file starts with: set when the file is made, so the file never exists with an owner who has no password. */
+export const newOwnerInput = z.object({
+  username: usernameField,
+  firstName: namePart.optional().transform((v) => v ?? null),
+  lastName: namePart.optional().transform((v) => v ?? null),
+  password: passwordField,
+}).superRefine(bothNames).superRefine((o, ctx) => {
+  if (o.username.length >= 3 && o.password.toLowerCase().includes(o.username.toLowerCase())) ctx.addIssue({ code: 'custom', path: ['password'], message: 'The password must not contain the username.' });
+});
 export const newCompanyInput = z.object({
   name: requiredText(120),
   currency: z.string().regex(/^[A-Z]{3}$/, 'Three capital letters, e.g. USD').default('USD'),
   fiscalYearStartMonth: z.number().int().min(1).max(12).default(1),
   template: z.enum(['standard', 'empty']).default('standard'),
   password: passwordField.optional(),
+  /** The file's Administrator, with their own password. */
+  owner: newOwnerInput.optional(),
   /** Where to save the new company file; left out means the program's main folder. */
   folder: z.string().max(1000).optional(),
   /** 'return' makes a tax return file (one return for one tax year) instead of books. */

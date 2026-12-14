@@ -38,6 +38,7 @@ export function Toaster() {
   const timers = useRef(new Map<number, number>());
   const pinned = useRef(new Set<number>());
   const kindOf = useRef(new Map<number, Kind>());
+  const box = useRef<HTMLDivElement>(null);
   const stop = (id: number) => { window.clearTimeout(timers.current.get(id)); timers.current.delete(id); };
   const drop = (id: number) => { stop(id); pinned.current.delete(id); setItems((l) => l.filter((x) => x.id !== id)); };
   const arm = (id: number) => { stop(id); if (!pinned.current.has(id)) timers.current.set(id, window.setTimeout(() => drop(id), SHOW_MS[kindOf.current.get(id) ?? 'ok'])); };
@@ -67,8 +68,15 @@ export function Toaster() {
     const t = timers.current;
     return () => { listeners.delete(on); t.forEach((x) => window.clearTimeout(x)); t.clear(); };
   }, []);
+  // An open dialog sits in the browser's top layer, above everything with a z-index, so a message shown while one is open would be hidden behind it.
+  // The message list is therefore a popover too (also top layer), taken out and put back whenever it has something to show, which puts it above whatever opened last.
+  useEffect(() => {
+    const el = box.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el?.showPopover) return;
+    try { if (el.matches(':popover-open')) el.hidePopover?.(); if (items.length) el.showPopover(); } catch { /* a browser without popovers keeps the plain z-index */ }
+  }, [items]);
   return (
-    <div className="toasts" aria-live="polite" aria-relevant="additions">
+    <div ref={box} className="toasts" popover="manual" aria-live="polite" aria-relevant="additions">
       {items.map((i) => (
         <div key={i.id} className={'toast ' + i.kind} role={i.kind === 'err' ? 'alert' : 'status'}
           onMouseEnter={() => stop(i.id)} onMouseLeave={() => arm(i.id)} onFocus={() => stop(i.id)} onBlur={() => arm(i.id)}>

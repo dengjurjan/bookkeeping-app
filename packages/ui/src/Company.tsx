@@ -11,6 +11,7 @@ import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { companyFolderName, passwordIssue } from '@shared';
 import { PasswordInput } from './PasswordInput.tsx';
+import { AdminFields, adminBody, adminProblem, FirstRun, NO_ADMIN, RecoverySeed, type Admin } from './Setup.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const when = (iso: string) => `${fd(iso.slice(0, 10))} ${iso.slice(11, 16)}`; // the company's date format, then the time
@@ -72,6 +73,12 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false); // a new password is typed twice: the second time is asked for when Create is pressed
   const [again, setAgain] = useState('');
+  const [admin, setAdmin] = useState<Admin>(NO_ADMIN);
+  const [seed, setSeed] = useState('');
+  const [seedOk, setSeedOk] = useState(false);
+  const [seedPhase, setSeedPhase] = useState<'show' | 'verify'>('show');
+  const [needAdmin, setNeedAdmin] = useState(false); // the application has no Administrator yet: this company's is chosen here and then used for every company
+  useEffect(() => { api<{ administrator: boolean }>('GET', '/api/company/setup').then((r) => setNeedAdmin(!r.administrator)).catch(() => undefined); }, []);
   /** Where the file is saved. Starts at the program's main folder; the desktop app picks another with the system chooser, a browser types a path. */
   const [mainFolder, setMainFolder] = useState('');
   const [folder, setFolder] = useState<string | null>(null); // null: the main folder
@@ -85,12 +92,13 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
   const needsPassword = protect && !!form.password;
   const mismatch = confirming && again !== form.password;
   const weak = protect ? passwordIssue(form.password) : null;
-  const blocked = busy || !!weak || (confirming && mismatch);
+  const adminIssue = needAdmin ? adminProblem(admin) ?? (seedOk ? null : 'Type groups 3 and 6 of the recovery seed.') : null;
+  const blocked = busy || !!weak || (confirming && mismatch) || !!adminIssue;
   const create = async () => {
     if (blocked) return;
     if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
     setBusy(true); setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, kind, ...(kind === 'return' ? { taxYear: /^\d{4}$/.test(ret.taxYear) ? Number(ret.taxYear) : undefined, filerName: ret.filerName } : {}), folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    try { await api('POST', '/api/company/new', { ...form, kind, ...(kind === 'return' ? { taxYear: /^\d{4}$/.test(ret.taxYear) ? Number(ret.taxYear) : undefined, filerName: ret.filerName } : {}), ...(needAdmin ? { owner: adminBody(admin) } : {}), folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
@@ -124,6 +132,18 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
             <Combobox style={{ width: '100%' }} value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
         </div>
         </>)}
+        {needAdmin && (<>
+          <h3 className="setsection">Administrator</h3>
+          <p className="muted" style={{ marginTop: 0 }}>The Administrator is the owner account of this program. It is set up once and every company you make starts with it.</p>
+          <AdminFields value={admin} onChange={setAdmin} issues={issues} />
+          <h3 className="setsection">Recovery seed</h3>
+          <RecoverySeed phase={seedPhase} seed={seed} onSeed={setSeed} onChecked={setSeedOk} who={admin.username} />
+          <div className="row" style={{ gap: 8, marginTop: 10 }}>
+            {seedPhase === 'show'
+              ? <button type="button" className="btn" disabled={!seed} onClick={() => setSeedPhase('verify')}>I have saved it, check it</button>
+              : <button type="button" className="btn" onClick={() => setSeedPhase('show')}>Show the seed again</button>}
+          </div>
+        </>)}
         <h3 className="setsection">Where it is saved</h3>
         <div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', width: '100%', minHeight: 34 }}>
@@ -155,7 +175,7 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
             ? <button data-icon="back" title="Back" aria-label="Back" type="button" className="btn cancel" onClick={() => { setConfirming(false); setAgain(''); }} disabled={busy}>Back</button>
             : <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>}
           <span className="spacer" />
-          <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={weak ? (form.password ? weak : 'Enter a password, or untick the box above') : ''}>{confirming ? `Verify and create ${kind === 'return' ? 'tax return' : 'company'}` : `Create ${kind === 'return' ? 'tax return' : 'company'}`}</button>
+          <button type="submit" form="new-company-form" className="btn primary" disabled={blocked} title={adminIssue ?? (weak ? (form.password ? weak : 'Enter a password, or untick the box above') : '')}>{confirming ? `Verify and create ${kind === 'return' ? 'tax return' : 'company'}` : `Create ${kind === 'return' ? 'tax return' : 'company'}`}</button>
         </ModalActions>
       </form>
     </Modal>
@@ -232,7 +252,11 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }:
 }
 
 /** Shown before any company is open. */
-export function ChooseCompany({ onOpened, kind }: { onOpened: () => void; kind?: 'books' | 'return' }) {
+export function ChooseCompany({ onOpened, kind }: { onOpened: (signedIn?: boolean) => void; kind?: 'books' | 'return' }) {
+  const [first, setFirst] = useState<boolean | null>(null); // true on a first launch: no company file exists yet
+  useEffect(() => { Promise.all([api<CompanyFile[]>('GET', '/api/company/files'), api<{ administrator: boolean }>('GET', '/api/company/setup')]).then(([f, s]) => setFirst(f.length === 0 && !s.administrator)).catch(() => setFirst(false)); }, []);
+  if (first === null) return <main className="muted">Loading…</main>;
+  if (first) return <FirstRun kind={kind ?? 'books'} onDone={onOpened} />;
   return (
     <main style={{ maxWidth: 820 }}>
       <h1>{kind === 'return' ? 'Choose a tax return' : 'Choose a company'}</h1>

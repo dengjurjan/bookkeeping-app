@@ -83,6 +83,15 @@ test('steps: a step is done only when its values are confirmed; unconfirmed docu
   const facts = [{ key: 'w2.0.box1', confirmed: false }, { key: 'w2.0.box12.w', confirmed: true }, { key: '1098.0.box1', confirmed: true }, { key: 'payments.estimated', confirmed: false }, { key: 'salt.state_estimated', confirmed: true }];
   const s = of({ ...base, documents: 2, facts });
   assert.deepEqual([s.documents, s.review, s.payments, s.deductions, s.retirement], ['done', 'warn', 'todo', 'todo', 'todo']);
-  const done = of({ ...base, documents: 2, facts: facts.map((f) => ({ ...f, confirmed: true })).concat([{ key: 'mortgage.0.avg_balance', confirmed: true }, { key: 'hsa.coverage', confirmed: true }, { key: 'dependents.children_under_17', confirmed: true }]) });
+  const done = of({ ...base, documents: 2, facts: facts.map((f) => ({ ...f, confirmed: true })).concat([{ key: 'w2.0.owner', confirmed: true }, { key: 'mortgage.0.avg_balance', confirmed: true }, { key: 'hsa.coverage', confirmed: true }, { key: 'dependents.children_under_17', confirmed: true }]) });
   assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'opt']);
+});
+
+test('steps: on a married return a W-2 with no owner holds the review step open; once its owner is confirmed it closes', () => {
+  const base = { filingStatus: 'mfj', married: true, hasSpouse: true, documents: 1 };
+  const w2 = [{ key: 'w2.0.box1', confirmed: true }, { key: 'w2.1.box1', confirmed: true }, { key: 'w2.0.owner', confirmed: true }];
+  const r = stepStatus({ ...base, facts: w2 }).find((x) => x.id === 'review')!;
+  assert.deepEqual([r.state, r.note], ['warn', 'Say whose W-2 it is']);
+  assert.equal(stepStatus({ ...base, facts: [...w2, { key: 'w2.1.owner', confirmed: true }] }).find((x) => x.id === 'review')!.state, 'done');
+  assert.equal(stepStatus({ ...base, married: false, filingStatus: 'single', facts: w2 }).find((x) => x.id === 'review')!.state, 'done');
 });

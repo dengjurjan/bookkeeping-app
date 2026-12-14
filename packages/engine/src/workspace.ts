@@ -11,9 +11,10 @@ import { createCheckpointStore } from './checkpoints.ts';
 import { createAutoBackups } from './auto-backup.ts';
 import { acquireLock, lockHolder, type HeldLock, type LockOptions } from './lock.ts';
 import { createSecretStore, type SecretStore } from './secrets.ts';
-import { ApiError, createService, type Service } from './service.ts';
+import { createRecovery, newSeed, normalizeSeed, openWith, seal, unseal, type Recovery } from './recovery.ts';
+import { ApiError, createService, hashPassword, type Service } from './service.ts';
 import {
-  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField,
+  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -209,7 +210,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     try {
       const db = openDb(path, encrypted ? { key: password } : {});
       tries.delete(file);
-      try { return makeCurrent(file, db, encrypted ? password : undefined, lock); } catch (e) { try { db.close(); } catch { /* ignore */ } throw e; }
+      try { const out = makeCurrent(file, db, encrypted ? password : undefined, lock); if (encrypted) rememberKey(file, password); return out; } catch (e) { try { db.close(); } catch { /* ignore */ } throw e; }
     } catch (e) {
       lock.release();
       if (e instanceof WrongPasswordError) {
@@ -222,8 +223,98 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     }
   }
 
+  // The Administrator belongs to the application, not to a file: chosen once (first launch), and every company made afterwards starts with that same account.
+  // Only the password's hash is kept, in the program's private folder next to the other secrets.
+  const adminPath = join(dataDir, 'private', 'administrator.json');
+  type Admin = { username: string; firstName: string | null; lastName: string | null; passwordHash: string };
+  const readAdmin = (): Admin | null => {
+    try { const a = JSON.parse(readFileSync(adminPath, 'utf8')); return a && typeof a.username === 'string' && typeof a.passwordHash === 'string' ? a : null; } catch { return null; }
+  };
+  const hasAdministrator = () => readAdmin() !== null;
+  function writeAdmin(a: Admin) {
+    mkdirSync(join(dataDir, 'private'), { recursive: true, mode: 0o700 });
+    const tmp = `${adminPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(a), { mode: 0o600 });
+    renameSync(tmp, adminPath);
+  }
+
+  // ---- recovery seed ----
+  const recPath = join(dataDir, 'private', 'recovery.json');
+  const readRec = (): Recovery | null => { try { const r = JSON.parse(readFileSync(recPath, 'utf8')); return r && typeof r.publicKey === 'string' && typeof r.privateKey === 'string' ? { wraps: {}, ...r } : null; } catch { return null; } };
+  const writeRec = (r: Recovery) => {
+    mkdirSync(join(dataDir, 'private'), { recursive: true, mode: 0o700 });
+    const tmp = `${recPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(r), { mode: 0o600 });
+    renameSync(tmp, recPath);
+  };
+  /** Makes the seed and returns it, this once. Only before the Administrator exists: after that a seed is never replaced from outside. */
+  function startRecovery() {
+    if (readAdmin()) throw new ApiError(409, 'administrator_exists', 'The Administrator is already set up.');
+    const seed = newSeed();
+    writeRec(createRecovery(seed));
+    return { seed };
+  }
+  /** Keeps (or drops) the sealed copy of a file's password, so the seed can open it. Without a seed made yet there is nothing to do. */
+  function rememberKey(file: string, key: string | undefined) {
+    const r = readRec();
+    if (!r) return;
+    if (key) r.wraps[file] = seal(r, key); else delete r.wraps[file];
+    writeRec(r);
+  }
+  const seedTries = { fails: 0, until: 0 };
+  /** Forgot the Administrator password: with the seed, sets a new one in every company and re-encrypts the encrypted files with it. */
+  function recover(input: unknown) {
+    const p = validate(recoverInput, input);
+    const rec = readRec();
+    const admin = readAdmin();
+    if (!rec || !admin) throw new ApiError(404, 'no_recovery', 'No recovery seed was set up on this computer.');
+    if (seedTries.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong seeds. Try again in ${Math.max(1, Math.ceil((seedTries.until - nowMs()) / 1000))} seconds.`);
+    const typed = normalizeSeed(p.seed);
+    let priv;
+    try { if (!typed) throw new Error('shape'); priv = openWith(rec, typed); } catch {
+      seedTries.fails += 1;
+      if (seedTries.fails >= MAX_FILE_PASSWORD_TRIES) { seedTries.until = nowMs() + 60_000; seedTries.fails = 0; }
+      throw new ApiError(401, 'wrong_seed', 'That is not the recovery seed for this computer. Check each group of four characters.');
+    }
+    seedTries.fails = 0;
+    if (p.newPassword.toLowerCase().includes(admin.username.toLowerCase()) && admin.username.length >= 3) throw new ApiError(422, 'validation', 'The password must not contain the username.');
+    const hash = hashPassword(p.newPassword);
+    const reset: string[] = [];
+    const rekeyed: string[] = []; // the encrypted ones, locked again with the new password
+    const skipped: { file: string; why: string }[] = [];
+    const touch = (db: Db) => {
+      db.prepare('UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?').run(hash, 'user-owner');
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run('user-owner');
+    };
+    for (const f of listFiles() as { file: string }[]) {
+      const open = opened.get(f.file);
+      try {
+        if (open) { touch(open.db); if (open.key) { changeKey(open.db, p.newPassword); open.key = p.newPassword; rec.wraps[f.file] = seal(rec, p.newPassword); rekeyed.push(f.file); } reset.push(f.file); continue; }
+        const path = filePath(f.file);
+        const enc = isEncryptedFile(path);
+        const sealed = rec.wraps[f.file];
+        if (enc && !sealed) { skipped.push({ file: f.file, why: 'This encrypted file was not covered by the seed. Open it with its own password.' }); continue; }
+        const lock = takeLock(path);
+        let db: Db | undefined;
+        try {
+          db = openDb(path, enc ? { key: unseal(priv, sealed!) } : {});
+          touch(db);
+          if (enc) { changeKey(db, p.newPassword); rec.wraps[f.file] = seal(rec, p.newPassword); rekeyed.push(f.file); }
+          reset.push(f.file);
+        } finally { try { db?.close(); } catch { /* ignore */ } lock.release(); }
+      } catch (e) { skipped.push({ file: f.file, why: e instanceof ApiError ? e.message : 'The file could not be opened (it may be in use by another program).' }); }
+    }
+    writeAdmin({ ...admin, passwordHash: hash });
+    writeRec(rec);
+    for (const f of reset) tries.delete(f);
+    return { reset, rekeyed, skipped, username: admin.username };
+  }
+
   function create(input: unknown) {
     const c = validate(newCompanyInput, input);
+    const hadAdmin = readAdmin();
+    // Without one yet, the Administrator given with this request is hashed now (the new file needs it from its first moment) and kept only once the file exists.
+    const admin: Admin | null = hadAdmin ?? (c.owner ? { username: c.owner.username, firstName: c.owner.firstName, lastName: c.owner.lastName, passwordHash: hashPassword(c.owner.password) } : null);
     const { folder: parent, approved } = chosenFolder(c.folder);
     // With a folder given, the company gets a folder of its own inside it, named after the company (<folder>/<Company name>/<file>.books).
     // Without one (the older, flat way) the file goes straight in the main folder.
@@ -243,7 +334,9 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     try { lock = takeLock(path); } catch (e) { unregister(); dropFolder(); throw e; }
     try { db = openDb(path, c.password ? { key: c.password } : {}); } catch (e) { lock.release(); unregister(); dropFolder(); throw e; }
     try {
-      const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.kind === 'return' ? 'empty' : c.template, kind: c.kind, taxYear: c.taxYear, filerName: c.filerName } });
+      const out = makeCurrent(file, db, c.password || undefined, lock, { init: { name: c.name, currency: c.currency, fiscalYearStartMonth: c.fiscalYearStartMonth, template: c.kind === 'return' ? 'empty' : c.template, kind: c.kind, taxYear: c.taxYear, filerName: c.filerName, owner: admin ?? undefined } });
+      if (admin && !hadAdmin) writeAdmin(admin);
+      rememberKey(file, c.password || undefined);
       if (approved) approvedFolders.delete(c.folder as string);
       return { ...out, encrypted: !!c.password };
     } catch (e) {
@@ -407,6 +500,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       throw new ApiError(401, 'wrong_password', 'The current password is not right.');
     changeKey(cur.db, pw);
     cur.key = pw;
+    rememberKey(cur.file, pw);
     return { encrypted: true, changed: encrypted };
   }
 
@@ -417,6 +511,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!p.currentPassword || !sameSecret(p.currentPassword, cur.key)) throw new ApiError(401, 'wrong_password', 'The current password is not right.');
     changeKey(cur.db, null);
     cur.key = undefined;
+    rememberKey(cur.file, undefined);
     return { encrypted: false };
   }
 
@@ -458,7 +553,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
     openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
+    dataDir, secrets, hasAdministrator, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

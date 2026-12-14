@@ -73,7 +73,7 @@ export type YearClosePreview = {
 };
 
 export type StarterTemplate = 'standard' | 'empty';
-export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate; /** A tax return file instead of books: the return's year and the taxpayer's name. */ kind?: 'books' | 'return'; taxYear?: number; filerName?: string };
+export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate; /** A tax return file instead of books: the return's year and the taxpayer's name. */ kind?: 'books' | 'return'; taxYear?: number; filerName?: string; /** The Administrator the file starts with (already checked by the caller): their sign-in name, their names and password. */ owner?: { username: string; firstName: string | null; lastName: string | null; passwordHash: string } };
 
 /** The starter chart of accounts for new companies. Everything here can be edited afterwards. */
 const STARTER_CHARTS: Record<StarterTemplate, [string, string, 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'][]> = {
@@ -109,7 +109,7 @@ const LOCK_SECONDS = 60;
 // stored hash, so older, cheaper hashes still verify and are replaced by a current one the next time that person signs in.
 const SCRYPT_N = 1 << 17;
 const SCRYPT_MAXMEM = 512 * 1024 * 1024;
-function hashPassword(pw: string): string {
+export function hashPassword(pw: string): string {
   const salt = randomBytes(16);
   const h = scryptSync(pw, salt, 32, { N: SCRYPT_N, r: 8, p: 1, maxmem: SCRYPT_MAXMEM });
   return `scrypt$${SCRYPT_N}$8$1$${salt.toString('hex')}$${h.toString('hex')}`;
@@ -243,6 +243,12 @@ export function createService(
            tax_rounding, date_format, number_format, product_name, accent_color, auto_sign_in_user_id, updated_at, kind)
          VALUES (1, ?, ?, ?, 2, 2, 'line', 'MM/DD/YYYY', 'us', 'Bookkeeping', '#2563eb', ?, ?, ?)`,
       ).run(init.name, init.currency, init.fiscalYearStartMonth, SEED_OWNER_ID, now(), init.kind ?? 'books');
+      if (init.owner) { // the Administrator chosen in the first-launch wizard: their own password from the start, and no automatic sign-in for anyone
+        const ow = init.owner;
+        db.prepare('UPDATE users SET username = ?, first_name = ?, last_name = ?, name = ?, password_hash = ? WHERE id = ?').run(ow.username, ow.firstName, ow.lastName, shownName(ow.firstName, ow.lastName, ow.username), ow.passwordHash, SEED_OWNER_ID);
+        db.prepare('UPDATE company_settings SET auto_sign_in_user_id = NULL WHERE id = 1').run();
+        log('users', SEED_OWNER_ID, 'create_owner', { username: ow.username, passwordSet: true }, SEED_OWNER_ID);
+      }
       if (init.kind === 'return') taxReturn.start(init.taxYear as number, init.filerName as string); // a return has no chart of accounts
       else for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
     });

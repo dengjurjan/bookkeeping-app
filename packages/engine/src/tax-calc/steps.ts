@@ -16,10 +16,12 @@ export function stepStatus(input: { filingStatus: string | null; married: boolea
   const confirmed = new Set(input.facts.filter((f) => f.confirmed).map((f) => f.key));
   const unconfirmed = input.facts.filter((f) => !f.confirmed).length;
   const any = (re: RegExp) => input.facts.some((f) => re.test(f.key));
+  // on a married return each W-2 belongs to one of the two people (it decides, for one, whose Social Security wages count toward self-employment tax)
+  const unowned = [...new Set(input.facts.map((f) => /^w2\.(\d+)\.box1$/.exec(f.key)?.[1]).filter((n): n is string => !!n))].filter((n) => !confirmed.has(`w2.${n}.owner`));
   const s: Record<StepId, [StepState, string]> = {
     basics: !input.filingStatus ? ['todo', 'Choose the filing status'] : input.married && !input.hasSpouse ? ['todo', "Add the spouse's name"] : ['done', 'Filing status'],
     documents: input.documents > 0 ? ['done', `${input.documents} document${input.documents === 1 ? '' : 's'} read`] : ['todo', 'Pick your tax forms'],
-    review: unconfirmed > 0 ? ['warn', `${unconfirmed} unconfirmed`] : input.facts.length > 0 ? ['done', 'All confirmed'] : ['todo', 'Nothing to review yet'],
+    review: input.married && unowned.length ? ['warn', `Say whose ${unowned.length === 1 ? 'W-2 it is' : 'each W-2 is'}`] : unconfirmed > 0 ? ['warn', `${unconfirmed} unconfirmed`] : input.documents > 0 ? ['done', 'All confirmed'] : input.facts.length > 0 ? ['done', 'No documents to review'] : ['todo', 'Nothing to review yet'],
     payments: confirmed.has('payments.estimated') ? ['done', 'Estimated payments'] : ['todo', 'Estimated payments'],
     deductions: (() => {
       const need: string[] = [];
