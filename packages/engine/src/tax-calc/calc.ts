@@ -79,9 +79,16 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   const get = (k: string): unknown => (has(facts, k) ? facts[k] : undefined);
 
   for (const k of Object.keys(facts)) if (!SUPPORTED.test(k)) W.push(`UNSUPPORTED fact ignored: ${k}`);
-  const status = get('taxpayer.filing_status');
+  const rawStatus = get('taxpayer.filing_status');
+  // A qualifying surviving spouse uses the joint rate table, standard deduction and capital gain thresholds (IRC 1(j)(2)(A), 63(c)(2), Rev. Proc. tables),
+  // but is not married: the thresholds that the forms give for "married filing jointly" alone (and the senior, tips and overtime rules) do not apply,
+  // and Form 8959, the qualified business income thresholds and the child credit phase-out use the amount for every other status.
+  const qss = rawStatus === 'qss';
+  const status = (qss ? 'mfj' : rawStatus) as string;
+  const other = (qss ? 'single' : rawStatus) as string;
   if (typeof status !== 'string' || !has(P.brackets, status)) throw new RangeError(`taxpayer.filing_status must be one of ${pyList(Object.keys(P.brackets))}`);
 
+  if (qss) W.push('Qualifying surviving spouse: you must confirm that your spouse died in one of the two previous tax years, that you did not remarry, and that you have a dependent child you support and who lived with you for the year (IRC 2(a)); this program does not check it');
   const [wages, k1] = total('^w2\\.\\d+\\.box1$'); line('1a', wages, `sum W-2 box1 ${pyList(k1)}`);
   const [intr, k2] = total('^int\\.\\d+\\.box1$'); line('2b', intr, `sum 1099-INT box1 ${pyList(k2)}`);
   const [qd, k3] = total('^div\\.\\d+\\.box1b$'); line('3a', qd, `sum 1099-DIV box1b ${pyList(k3)}`);
@@ -267,10 +274,10 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
     if (status === 'mfs' && truthy(get('taxpayer.spouse_itemizes'))) return { std: D(0), stdHow: ' (zero: the spouse itemizes on a separate return, IRC 63(c)(6)(A))' };
     const aged = (who: 'taxpayer' | 'spouse') => { const dob = get(`${who}.dob`); return typeof dob === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dob) && dob <= `${year - 64}-01-01`; };
     const blind = (who: 'taxpayer' | 'spouse') => truthy(get(`${who}.blind`));
-    const spouseCounts = status === 'mfj' || (status === 'mfs' && truthy(get('spouse.no_income_no_return_not_dependent')));
+    const spouseCounts = (status === 'mfj' && !qss) || (status === 'mfs' && truthy(get('spouse.no_income_no_return_not_dependent')));
     let boxes = (aged('taxpayer') ? 1 : 0) + (blind('taxpayer') ? 1 : 0);
     if (spouseCounts) boxes += (aged('spouse') ? 1 : 0) + (blind('spouse') ? 1 : 0);
-    const claimed = truthy(get('taxpayer.dependent')) || (status === 'mfj' && truthy(get('spouse.dependent')));
+    const claimed = truthy(get('taxpayer.dependent')) || (status === 'mfj' && !qss && truthy(get('spouse.dependent')));
     if (!boxes && !claimed) return { std: stdBasic, stdHow: '' };
     const AB = P.aged_blind;
     if (!AB) throw new RangeError("this year's tax parameters have no aged_blind section (needed for the additional standard deduction and the dependent's limit)");
@@ -294,7 +301,7 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   function schedule1a(magi: Dec): { total: Dec; how: string; used: boolean } {
     const S = P.sch1a;
     if (!S) throw new RangeError("this year's tax parameters have no sch1a section (needed for Schedule 1-A)");
-    const married = status === 'mfj';
+    const married = status === 'mfj' && !qss;
     const people: ('taxpayer' | 'spouse')[] = married ? ['taxpayer', 'spouse'] : ['taxpayer'];
     const ssn = (w: 'taxpayer' | 'spouse') => truthy(get(`${w}.ssn_valid`));
     const parts: string[] = [];
@@ -423,7 +430,7 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
       for (const [w, v] of qs) adj.set(w, v.gt(D(0)) ? v.mul(pos.add(neg)).div(pos) : D(0));
       qs = adj;
     }
-    const thrQ = D(String(Q.threshold[status])), rng = D(String(Q.phase_in_range[status]));
+    const thrQ = D(String(Q.threshold[other])), rng = D(String(Q.phase_in_range[other]));
     const frac = ti0.gt(thrQ) ? min2(D(1), max2(D(0), ti0.sub(thrQ).div(rng))) : D(0);
     let compTotal = D(0);
     const parts: string[] = [];
@@ -478,7 +485,8 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   } else {
     tax = line('16', taxOn(l15, status, P), 'Tax Table / rate schedule');
   }
-  const thr = D(H.addl_threshold[status]);
+  const thr = D(H.addl_threshold[other]); // Form 8959; the investment income tax below uses 250,000 for a surviving spouse too
+  const thrN = D(H.addl_threshold[status]);
   const [mw] = total('^w2\\.\\d+\\.box5$'); const [mt] = total('^w2\\.\\d+\\.box6$');
   const am1 = max2(D(0), mw.sub(thr)).mul(D(String(H.addl_medicare_rate)));
   const am2 = max2(D(0), seEarnTotal.sub(max2(D(0), thr.sub(mw)))).mul(D(String(H.addl_medicare_rate)));
@@ -487,18 +495,18 @@ export function calc(facts: Facts, year: number, business?: Business, packs?: Re
   const amCredit = max2(D(0), mt.sub(mw.mul(D(String(H.medicare_employee_rate)))));
   line('25c', amCredit, 'Form 8959 Part V: Medicare tax withheld (box 6) above 1.45% of box 5');
   const nii = max2(D(0), intr.add(od).add(l7));
-  const niit = line('8960', r0(min2(nii, max2(D(0), l11.sub(thr))).mul(D(String(H.niit_rate)))),
-    `3.8% x min(NII ${nii}, MAGI ${l11} - ${thr}); NII = interest+dividends+net gains only`);
+  const niit = line('8960', r0(min2(nii, max2(D(0), l11.sub(thrN))).mul(D(String(H.niit_rate)))),
+    `3.8% x min(NII ${nii}, MAGI ${l11} - ${thrN}); NII = interest+dividends+net gains only`);
   if (!retPenalty.isZero()) line('5329', retPenalty, '10% additional tax on early distribution (code 1, no exception)');
   const kids = fact('dependents.children_under_17').toInt(), odeps = fact('dependents.other').toInt();
   let ctc = D(0);
   if (kids || odeps) {
     const C = P.credits;
     const fullC = D(C.ctc_per_child).mul(D(kids)).add(D(C.odc_per_dependent).mul(D(odeps)));
-    const over = max2(D(0), l11.sub(D(C.phaseout_start[status])));
+    const over = max2(D(0), l11.sub(D(C.phaseout_start[other])));
     const steps = over.div(D(C.phaseout_step)).ceil(); // each $1,000 or fraction
     ctc = min2(tax, max2(D(0), fullC.sub(steps.mul(D(C.phaseout_per_step)))));
-    line('19', ctc, `Child tax credit / credit for other dependents: ${kids} x ${C.ctc_per_child} + ${odeps} x ${C.odc_per_dependent} = ${fullC}, less ${C.phaseout_per_step} per $1,000 of AGI over ${C.phaseout_start[status]}; limited to income tax (line 16). Refundable part (ACTC) not modeled`);
+    line('19', ctc, `Child tax credit / credit for other dependents: ${kids} x ${C.ctc_per_child} + ${odeps} x ${C.odc_per_dependent} = ${fullC}, less ${C.phaseout_per_step} per $1,000 of AGI over ${C.phaseout_start[other]}; limited to income tax (line 16). Refundable part (ACTC) not modeled`);
   }
   const l24 = line('24', tax.sub(ctc).add(am).add(niit).add(retPenalty).add(hsaTax).add(seTax),
     '16 - 19 credits + 8959 + NIIT 8960 + 5329 early-distribution tax + HSA excise + SE tax (Sch 2)' + (!ctc.isZero() ? '' : '; no credits'));

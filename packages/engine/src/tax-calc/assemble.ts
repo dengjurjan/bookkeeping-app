@@ -33,7 +33,7 @@ export const NOT_MODELED: string[] = [
   'Whether each dependent qualifies for the child tax credit (age, relationship, residency, valid Social Security number); the number of children and other dependents is taken as entered',
   'Qualified business income from REIT dividends and publicly traded partnerships; a Schedule C business with separate wage limits',
   'Spouses who each have their own self-only HSA coverage (each has a separate limit), and Social Security tips (W-2 box 7) counted against the self-employment tax base',
-  'Qualifying surviving spouse as a filing status (it uses the joint brackets and deduction; choose joint until this is added)',
+  'Whether a person really qualifies as a surviving spouse (spouse died in one of the two previous years, no remarriage, a dependent child); the filing status is taken as chosen',
 ];
 
 export type Calculation = {
