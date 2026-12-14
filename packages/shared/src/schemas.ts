@@ -225,7 +225,9 @@ export const newCompanyInput = z.object({
     if (!c.filerName) ctx.addIssue({ code: 'custom', path: ['filerName'], message: 'Name the taxpayer' });
   }
 });
-export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional() });
+export const openCompanyInput = z.object({ file: companyFileName, password: z.string().max(200).optional(), /** The Administrator password from the start-up login: tried quietly on an encrypted file (a miss asks for the file's own password and is not counted against it). */ adminPassword: z.string().max(200).optional() });
+/** The start-up login: the application's Administrator, checked before any company file is open. */
+export const appLoginInput = z.object({ username: z.string().min(1).max(100), password: z.string().min(1).max(200) });
 export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });
 /** `confirm` is the company's name as typed by the person (its file name when the name cannot be read because the file is encrypted). */
 export const deleteCompanyInput = z.object({ file: companyFileName, confirm: z.string().max(200), keepBackup: z.boolean().default(true) });

@@ -114,7 +114,7 @@ export function hashPassword(pw: string): string {
   const h = scryptSync(pw, salt, 32, { N: SCRYPT_N, r: 8, p: 1, maxmem: SCRYPT_MAXMEM });
   return `scrypt$${SCRYPT_N}$8$1$${salt.toString('hex')}$${h.toString('hex')}`;
 }
-function verifyPassword(pw: string, stored: string): boolean {
+export function verifyPassword(pw: string, stored: string): boolean {
   const [kind, n, r, p, salt, hash] = stored.split('$');
   if (kind !== 'scrypt' || !hash) return false;
   const h = scryptSync(pw, Buffer.from(salt, 'hex'), hash.length / 2, { N: Number(n), r: Number(r), p: Number(p), maxmem: SCRYPT_MAXMEM });

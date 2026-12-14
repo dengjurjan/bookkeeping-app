@@ -68,7 +68,7 @@ test('a viewer can read but cannot change anything through any address', async (
   const token = login.json.token as string;
   assert.ok(token, JSON.stringify(login.json));
   // things a viewer may do although they are not GET: sign out, and ask the engine to check a form (nothing is stored)
-  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/presence\/viewing$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open|recover))|^\/api\/tax\/(report|return-report|entries|document|export)$/; // the tax-year report asks with a body (it carries other companies' sign-ins) but only ever reads: tax-year.test.ts holds it to signed-in users of each company
+  const harmless = /\/(preview|suggest|void-check|unapply-check|logout|login)$|^\/api\/presence\/viewing$|^\/api\/import\/[a-z_]+\/preview$|^\/api\/(session|company\/(new|open|recover|start|app-login))|^\/api\/tax\/(report|return-report|entries|document|export)$/; // the tax-year report asks with a body (it carries other companies' sign-ins) but only ever reads: tax-year.test.ts holds it to signed-in users of each company
   const offenders: string[] = [];
   for (const path of allPaths()) {
     for (const method of ['POST', 'PUT', 'DELETE']) {
@@ -103,7 +103,7 @@ test('with sign-in required, nobody can use any address without signing in', asy
   assert.equal(off.status, 200, JSON.stringify(off.json));
   const open: string[] = [];
   for (const path of allPaths()) {
-    if (/^\/api\/(session|company\/(new|open|recover)$|company$|company\/files$)/.test(path) && !path.startsWith('/api/session/')) continue;
+    if (/^\/api\/(session|company\/(new|open|recover|start|app-login)$|company$|company\/files$)/.test(path) && !path.startsWith('/api/session/')) continue;
     if (path === '/api/session' || path === '/api/session/login') continue;
     if (path === '/api/app/mode') continue; // public on purpose: the screens ask which mode this is before anyone signs in; it says only that (see the next test)
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {

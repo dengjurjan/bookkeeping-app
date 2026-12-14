@@ -12,9 +12,9 @@ import { createAutoBackups } from './auto-backup.ts';
 import { acquireLock, lockHolder, type HeldLock, type LockOptions } from './lock.ts';
 import { createSecretStore, type SecretStore } from './secrets.ts';
 import { createRecovery, newSeed, normalizeSeed, openWith, seal, unseal, type Recovery } from './recovery.ts';
-import { ApiError, createService, hashPassword, type Service } from './service.ts';
+import { ApiError, createService, hashPassword, verifyPassword, type Service } from './service.ts';
 import {
-  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput,
+  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput, appLoginInput,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -186,7 +186,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function open(input: unknown) {
-    const { file, password } = validate(openCompanyInput, input);
+    const parsed = validate(openCompanyInput, input);
+    const { file } = parsed;
+    let password = parsed.password;
+    // The start-up login's password is tried quietly: it is checked as the Administrator's first, and if the file has another password the
+    // answer is simply "ask for it", never a wrong guess counted against the file.
+    const quiet = !password && parsed.adminPassword !== undefined;
+    if (quiet) { checkAdmin(null, parsed.adminPassword!); password = parsed.adminPassword; }
     const already = opened.get(file);
     if (already) {
       // A company that is already open becomes the active one. An encrypted file asks for its password again, so a company left open in the
@@ -194,7 +200,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (already.key) {
         if (!password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
         refuseWhileLocked(file, 'file');
-        if (!sameSecret(password, already.key)) { recordWrongPassword(file); throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.'); }
+        if (!sameSecret(password, already.key)) { if (quiet) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.'); recordWrongPassword(file); throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.'); }
         tries.delete(file);
       }
       cur = already;
@@ -204,7 +210,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!existsSync(path)) throw new ApiError(404, 'not_found', folderOf(file) === dataDir ? 'That company file does not exist' : `That company file is not at ${folderOf(file)} right now. If it is on a drive, connect the drive and try again.`);
     const encrypted = isEncryptedFile(path);
     if (encrypted && !password) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
-    if (encrypted) refuseWhileLocked(file, 'file');
+    if (encrypted && !quiet) refuseWhileLocked(file, 'file');
     // One engine per company file: the lock is taken before the file is opened, and given back if opening fails.
     const lock = takeLock(path);
     try {
@@ -214,6 +220,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     } catch (e) {
       lock.release();
       if (e instanceof WrongPasswordError) {
+        if (quiet) throw new ApiError(401, 'password_required', 'This company file is encrypted. Enter its password.');
         recordWrongPassword(file);
         throw new ApiError(401, 'wrong_password', 'Wrong password for this company file.');
       }
@@ -236,6 +243,28 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const tmp = `${adminPath}.tmp`;
     writeFileSync(tmp, JSON.stringify(a), { mode: 0o600 });
     renameSync(tmp, adminPath);
+  }
+
+  // ---- the start-up login ----
+  const adminTries = { fails: 0, until: 0 };
+  /** Is this the Administrator's own password? Throttled, because it is open before anyone has signed in. */
+  function checkAdmin(username: string | null, password: string): Admin {
+    const a = readAdmin();
+    if (!a) throw new ApiError(404, 'no_administrator', 'No Administrator is set up yet.');
+    if (adminTries.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong passwords. Try again in ${Math.max(1, Math.ceil((adminTries.until - nowMs()) / 1000))} seconds.`);
+    const ok = (username === null || username.trim().toLowerCase() === a.username.toLowerCase()) && verifyPassword(password, a.passwordHash);
+    if (!ok) {
+      adminTries.fails += 1;
+      if (adminTries.fails >= MAX_FILE_PASSWORD_TRIES) { adminTries.until = nowMs() + 30_000; adminTries.fails = 0; }
+      throw new ApiError(401, 'bad_credentials', 'Wrong username or password');
+    }
+    adminTries.fails = 0;
+    return a;
+  }
+  function appLogin(input: unknown) {
+    const c = validate(appLoginInput, input);
+    const a = checkAdmin(c.username, c.password);
+    return { username: a.username, name: [a.firstName, a.lastName].filter(Boolean).join(' ') || a.username };
   }
 
   // ---- recovery seed ----
@@ -553,7 +582,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
     openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, hasAdministrator, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
+    dataDir, secrets, hasAdministrator, appLogin, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

@@ -826,8 +826,14 @@ export function createApp(workspace: Workspace, opts: {
     const isSetup = method === 'GET' && path === '/api/company/setup';
     const isRecoverySeed = method === 'POST' && path === '/api/company/recovery-seed';
     const isRecover = method === 'POST' && path === '/api/company/recover';
+    const isAppStart = method === 'GET' && path === '/api/company/start';
+    const isAppLogin = method === 'POST' && path === '/api/company/app-login';
     const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open' || path === '/api/company/close');
-    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isChange) return undefined;
+    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isAppStart && !isAppLogin && !isChange) return undefined;
+    if (isAppStart || isAppLogin) { // the start-up login: before anything is open or anyone is signed in, on this computer's own screen only
+      if (network) throw new ApiError(403, 'forbidden', 'This is only available on this computer.');
+      return isAppStart ? { administrator: workspace.hasAdministrator() } : workspace.appLogin(body);
+    }
     if (isRecover) { // forgot the password: nobody is signed in, so this cannot ask who; it is this computer's own screen only, and the seed is the proof
       if (network) throw new ApiError(403, 'forbidden', 'Recovery can only be done on this computer.');
       return workspace.recover(body);

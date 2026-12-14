@@ -1,3 +1,5 @@
+import { appAdmin } from './appAdmin.ts';
+import { Modal, ModalActions } from './Modal.tsx';
 import { confirmWithOthers } from './Live.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -38,10 +40,10 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll, ki
     setError(null); setBusy(true);
     try {
       if (!password && !(await confirmWithOthers(`Switching to ${f.name ?? f.file} signs everyone out of this company. It stays open in the background.`, { label: 'Switch' }))) { setBusy(false); return; }
-      await api('POST', '/api/company/open', { file: f.file, password }); prepareSwitchTo(f.file); setOpen(false); onOpened();
+      await api('POST', '/api/company/open', { file: f.file, password, adminPassword: password ? undefined : appAdmin.password() }); appAdmin.markPicked(); prepareSwitchTo(f.file); setOpen(false); onOpened();
     }
     catch (e) {
-      if (e instanceof ApiFailure && e.code === 'password_required') { setAsking(f.file); setPw(''); }
+      if (e instanceof ApiFailure && e.code === 'password_required') { setAsking(f.file); setPw(''); setOpen(false); }
       else if (e instanceof ApiFailure && e.code === 'wrong_password') { setError(e.message); setPw(''); }
       else { const m = e instanceof ApiFailure ? e.message : 'Unexpected error'; setError(m); toast(m, 'err'); }
     } finally { setBusy(false); }
@@ -65,17 +67,28 @@ export function CompanySwitcher({ name, currency, canSwitch, onOpened, onAll, ki
                 <span className="cname">{f.name ?? f.file}{f.encrypted && <span aria-label="encrypted" title="Encrypted with a password"> 🔒</span>}</span>
                 <span className="muted cmeta">{f.current ? 'open now' : f.open ? 'open in the background · watching its mailboxes' : f.missing ? 'not reachable right now' : f.name === null ? 'locked: needs its password' : f.folder}</span>
               </button>
-              {asking === f.file && (
-                <form className="companyask" onSubmit={(e) => { e.preventDefault(); void choose(f, pw); }}>
-                  <PasswordInput autoFocus placeholder={`Password for ${f.name ?? f.file}`} autoComplete="off" style={{ width: '100%' }} value={pw} onChange={(e) => setPw(e.target.value)} />
-                  <button type="submit" className="btn primary" disabled={busy || !pw}>Open</button>
-                </form>
-              )}
             </div>
           ))}
           {error && <div role="alert" style={{ color: 'var(--bad)', fontSize: 12.5, padding: '6px 10px' }}>{error}</div>}
           {canSwitch && <button role="menuitem" className="newmenu-item userout" onClick={() => { setOpen(false); onAll(); }}>{kind === 'return' ? 'All tax returns and new tax return…' : 'All companies and new company…'}</button>}
         </div>, document.body)}
+      {asking && (() => {
+        const f = files?.find((x) => x.file === asking);
+        return (
+          <Modal title={`Unlock ${f?.name ?? asking}`} dismissible={false} sharp onClose={() => { setAsking(null); setPw(''); }}>
+            <form id="switch-unlock-form" onSubmit={(e) => { e.preventDefault(); if (f && pw && !busy) void choose(f, pw); }}>
+              <p className="muted" style={{ marginTop: 0 }}>This {kind === 'return' ? 'tax return' : 'company'} file is encrypted. Enter its password to open it.</p>
+              <label className="f" htmlFor="switch-unlock-pw">Password</label>
+              <PasswordInput id="switch-unlock-pw" autoFocus autoComplete="off" style={{ width: '100%' }} value={pw} onChange={(e) => setPw(e.target.value)} />
+            </form>
+            <ModalActions>
+              <button type="button" className="btn cancel" onClick={() => { setAsking(null); setPw(''); }} disabled={busy}>Cancel</button>
+              <span className="spacer" />
+              <button type="submit" form="switch-unlock-form" className="btn primary" disabled={busy || !pw}>{busy ? 'Unlocking…' : 'Unlock'}</button>
+            </ModalActions>
+          </Modal>
+        );
+      })()}
     </>
   );
 }

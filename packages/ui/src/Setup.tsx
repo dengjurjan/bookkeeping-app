@@ -7,6 +7,7 @@ import { Combobox } from './Combobox.tsx';
 import { Field } from './Field.tsx';
 import { Notify } from './Toast.tsx';
 import { PasswordInput } from './PasswordInput.tsx';
+import { appAdmin } from './appAdmin.ts';
 
 export type Admin = { firstName: string; lastName: string; username: string; password: string; again: string };
 export const NO_ADMIN: Admin = { firstName: '', lastName: '', username: 'owner', password: '', again: '' };
@@ -112,7 +113,7 @@ export function FirstRun({ kind, onDone }: { kind: 'books' | 'return'; onDone: (
       if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); const p = e.issues[0]?.path ?? ''; setStep(p.startsWith('owner') ? 0 : p === 'password' ? 4 : p ? 3 : step); } else setError('Unexpected error');
       setBusy(false); return;
     }
-    try { const r = await api<{ token: string }>('POST', '/api/session/login', { username: admin.username.trim(), password: admin.password }); setToken(r.token); onDone(true); }
+    try { const r = await api<{ token: string }>('POST', '/api/session/login', { username: admin.username.trim(), password: admin.password }); setToken(r.token); appAdmin.set({ username: admin.username.trim(), password: admin.password }, { picked: true }); onDone(true); }
     catch { onDone(false); } // the file exists; the usual sign-in screen takes over
   };
 
@@ -167,6 +168,40 @@ export function FirstRun({ kind, onDone }: { kind: 'books' | 'return'; onDone: (
           {step > 0 ? <button type="button" className="btn cancel" disabled={busy} onClick={() => setStep(step - 1)}>Back</button> : <span />}
           <button type="submit" className="btn primary" disabled={!!here || busy} title={here ?? ''}>{step < 4 ? 'Next' : busy ? 'Creating…' : isReturn ? 'Create tax return' : 'Create company'}</button>
         </div>
+      </form>
+    </main>
+  );
+}
+
+/** The first screen of every start: the Administrator signs in once. Then the company file picker. */
+export function StartLogin({ onDone, onForgot }: { onDone: () => void; onForgot: () => void }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const r = await api<{ username: string }>('POST', '/api/company/app-login', { username, password });
+      appAdmin.set({ username: r.username, password });
+      setPassword('');
+      onDone();
+    } catch (err) { setError(err instanceof ApiFailure ? err.message : 'Unexpected error'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <main style={{ minHeight: '100vh', boxSizing: 'border-box', padding: '0 14px', margin: '0 auto', maxWidth: 380, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+      <Notify kind="err" message={error} />
+      <h1 className="sronly">Sign in</h1>
+      <p className="sub">Sign in to open your company files.</p>
+      <form className="card" onSubmit={submit}>
+        <label className="f" htmlFor="sl-u">Username</label>
+        <input id="sl-u" placeholder="Username" autoFocus autoComplete="username" style={{ width: '100%', marginBottom: 12 }} value={username} onChange={(e) => setUsername(e.target.value)} />
+        <label className="f" htmlFor="sl-p">Password</label>
+        <PasswordInput id="sl-p" placeholder="Password" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
+        <div style={{ textAlign: 'right', marginTop: 10 }}><button type="button" className="linkbtn" onClick={onForgot}>Forgot password?</button></div>
       </form>
     </main>
   );

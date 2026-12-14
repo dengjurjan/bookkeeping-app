@@ -11,6 +11,7 @@ import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { companyFolderName, passwordIssue } from '@shared';
 import { PasswordInput } from './PasswordInput.tsx';
+import { appAdmin } from './appAdmin.ts';
 import { AdminFields, adminBody, adminProblem, FirstRun, NO_ADMIN, RecoverySeed, type Admin } from './Setup.tsx';
 
 const size = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
@@ -98,7 +99,7 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
     if (blocked) return;
     if (needsPassword && !confirming) { setConfirming(true); setAgain(''); setError(null); return; }
     setBusy(true); setError(null); setIssues([]);
-    try { await api('POST', '/api/company/new', { ...form, kind, ...(kind === 'return' ? { taxYear: /^\d{4}$/.test(ret.taxYear) ? Number(ret.taxYear) : undefined, filerName: ret.filerName } : {}), ...(needAdmin ? { owner: adminBody(admin) } : {}), folder: parent, password: protect ? form.password || undefined : undefined }); onCreated(); }
+    try { await api('POST', '/api/company/new', { ...form, kind, ...(kind === 'return' ? { taxYear: /^\d{4}$/.test(ret.taxYear) ? Number(ret.taxYear) : undefined, filerName: ret.filerName } : {}), ...(needAdmin ? { owner: adminBody(admin) } : {}), folder: parent, password: protect ? form.password || undefined : undefined }); if (needAdmin) appAdmin.set({ username: admin.username.trim(), password: admin.password }, { picked: true }); else appAdmin.allowSilent(); onCreated(); }
     catch (e) { fail(e, setError, setIssues); setBusy(false); setConfirming(false); } // back to the form, where the problem is shown
   };
   return (
@@ -183,11 +184,12 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
 }
 
 /** `kind` limits the list to company files or to tax returns (the Books and Tax applications each show their own); left out, both are listed. A file that is locked has no known kind yet and is listed in either. */
-export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }: { onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean; kind?: 'books' | 'return' }) {
+export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, startup }: { /** the picker shown after the start-up login: the file that is already open gets an Open button too, and opening it asks nothing more */ startup?: boolean; onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean; kind?: 'books' | 'return' }) {
   const [files, setFiles] = useState<CompanyFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const [pw, setPw] = useState('');
   const [removing, setRemoving] = useState<CompanyFile | null>(null);
   const [creating, setCreating] = useState<false | 'books' | 'return'>(false);
@@ -205,8 +207,8 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }:
   const open = async (f: CompanyFile, password?: string) => {
     setError(null);
     try {
-      if (!password && !(await confirmWithOthers(f.open ? `Switching to ${f.name ?? f.file} changes the company everyone connected to this computer sees.` : `Opening ${f.name ?? f.file} changes the company everyone connected to this computer sees. The company that is open now stays open in the background.`, { label: 'Open' }))) return;
-      await api('POST', '/api/company/open', { file: f.file, password }); setPw(''); prepareSwitchTo(f.file); onOpened();
+      if (!password && !startup && !(await confirmWithOthers(f.open ? `Switching to ${f.name ?? f.file} changes the company everyone connected to this computer sees.` : `Opening ${f.name ?? f.file} changes the company everyone connected to this computer sees. The company that is open now stays open in the background.`, { label: 'Open' }))) return;
+      await api('POST', '/api/company/open', { file: f.file, password, adminPassword: password ? undefined : appAdmin.password() }); setPw(''); prepareSwitchTo(f.file); appAdmin.markPicked(); onOpened();
     }
     catch (e) {
       if (e instanceof ApiFailure && e.code === 'password_required') { setUnlocking(f.file); }
@@ -227,12 +229,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }:
                   <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
                   <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
                   <td className="num">
-                    {f.current ? <span className="chip posted" title="The company you are working in">active</span> : unlocking === f.file ? (
-                      <span className="row" style={{ justifyContent: 'flex-end' }}>
-                        <PasswordInput autoFocus placeholder="Password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void open(f, pw); }} />
-                        <button className="btn primary" onClick={() => open(f, pw)}>Unlock</button>
-                      </span>
-                    ) : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                    {f.current && !startup ? <span className="chip posted" title="The company you are working in">active</span> : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                       {f.open && <span className="chip draft" title="Open and watching its mailboxes. Switch to it to work in it.">open in background</span>}{' '}
                       <button className="btn" disabled={f.missing} onClick={() => open(f)}>{f.open ? 'Switch to' : 'Open'}</button>
                       {f.open && <button type="button" data-icon="x" className="btn" title="Close this company: it stops watching its mailboxes and its file password is asked again" aria-label={`Close ${f.name ?? f.file}`} onClick={() => void closeFile(f)}>Close</button>}
@@ -245,6 +242,24 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind }:
           </table>
         )}
       </div>
+      {unlocking && (() => {
+        const f = files.find((x) => x.file === unlocking);
+        const label = f?.name ?? unlocking;
+        return (
+          <Modal title={`Unlock ${label}`} dismissible={false} sharp onClose={() => { setUnlocking(null); setPw(''); }}>
+            <form id="unlock-form" onSubmit={(e) => { e.preventDefault(); if (f && pw && !unlockBusy) { setUnlockBusy(true); void open(f, pw).finally(() => setUnlockBusy(false)); } }}>
+              <p className="muted" style={{ marginTop: 0 }}>This {kind === 'return' ? 'tax return' : 'company'} file is encrypted. Enter its password to open it.</p>
+              <label className="f" htmlFor="unlock-pw">Password</label>
+              <PasswordInput id="unlock-pw" autoFocus autoComplete="off" style={{ width: '100%' }} value={pw} onChange={(e) => setPw(e.target.value)} />
+            </form>
+            <ModalActions>
+              <button type="button" className="btn cancel" onClick={() => { setUnlocking(null); setPw(''); }} disabled={unlockBusy}>Cancel</button>
+              <span className="spacer" />
+              <button type="submit" form="unlock-form" className="btn primary" disabled={!pw || unlockBusy}>{unlockBusy ? 'Unlocking…' : 'Unlock'}</button>
+            </ModalActions>
+          </Modal>
+        );
+      })()}
       {removing && <DeleteCompany file={removing} onCancel={() => setRemoving(null)} onDone={() => { setRemoving(null); void load(); }} />}
       {creating && <NewCompanyModal newKind={creating} onClose={() => setCreating(false)} onCreated={onOpened} />}
     </>
@@ -261,7 +276,7 @@ export function ChooseCompany({ onOpened, kind }: { onOpened: (signedIn?: boolea
     <main style={{ maxWidth: 820 }}>
       <h1>{kind === 'return' ? 'Choose a tax return' : 'Choose a company'}</h1>
       <p className="sub">{kind === 'return' ? 'Open a tax return, or start a new one.' : 'Open a company file, or start a new one.'}</p>
-      <CompanyFiles onOpened={onOpened} kind={kind} />
+      <CompanyFiles onOpened={() => onOpened()} kind={kind} startup />
     </main>
   );
 }

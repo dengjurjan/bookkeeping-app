@@ -18,12 +18,14 @@ import {
   type Account, type AuditRow, type BalanceSheet, type BookCheck, type CompanyInfo, type DevLog, type Entry, type GeneralLedger, type IncomeStatement, type Issue,
   type PeriodsResult, type PublicUser, type Preview, type ReversalCheck, type SessionInfo, type Settings, type TrialBalance, type YearClose,
 } from './api.ts';
-import { CanContext, Login, Users, useCan } from './Auth.tsx';
+import { CanContext, Login, Recover, Users, useCan } from './Auth.tsx';
 import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileScreen } from './Profile.tsx';
 import { ChooseCompany, CompanyFiles, CompanyScreen } from './Company.tsx';
+import { appAdmin } from './appAdmin.ts';
+import { StartLogin } from './Setup.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
@@ -51,6 +53,7 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 type Boot =
   | { phase: 'loading' }
   | { phase: 'company' }
+  | { phase: 'startlogin'; forgot?: boolean }
   | { phase: 'mode' }
   | { phase: 'connect'; notice?: string }
   | { phase: 'link'; status: Extract<SpokeStatus, { linked: true }> }
@@ -84,9 +87,20 @@ export function App() {
         if (link.state !== 'ok') { setBoot({ phase: 'link', status: link }); return; }
       }
       setReauth(false);
+      // The first thing every start asks for: the Administrator's login (this computer's own screen; a connected computer signs in to the server instead).
+      if (m.mode !== 'spoke' && !appAdmin.has()) {
+        const a = await api<{ administrator: boolean }>('GET', '/api/company/start').catch(() => ({ administrator: false }));
+        if (a.administrator) { setBoot({ phase: 'startlogin' }); return; }
+      }
       const c = await api<CompanyInfo>('GET', '/api/company');
       if (!c.open) { setBoot({ phase: 'company' }); return; }
-      const s = await api<SessionInfo>('GET', '/api/session');
+      let s = await api<SessionInfo>('GET', '/api/session');
+      // After the start-up login (or choosing a file) the Administrator is signed in to the open file without being asked again.
+      if ((s.loginRequired || forceLogin.current) && appAdmin.takeSilent()) {
+        try { const r = await api<{ token: string }>('POST', '/api/session/login', { username: appAdmin.username(), password: appAdmin.password() }); setToken(r.token); forceLogin.current = false; s = await api<SessionInfo>('GET', '/api/session'); } catch { /* this file has other accounts: the usual sign-in */ }
+      }
+      // Once per start the company file picker is shown, even when the last file is already open.
+      if (appAdmin.has() && !appAdmin.picked() && s.user) { setBoot({ phase: 'company' }); return; }
       if (s.loginRequired || forceLogin.current) setBoot({ phase: 'login', company: s.companyName, autoUserName: s.autoSignInEnabled ? s.user?.name : undefined });
       else { setBoot({ phase: 'ready', session: s }); setEpoch((e) => e + 1); }
     } catch (e) {
@@ -125,7 +139,10 @@ export function App() {
   if (boot.phase === 'link')
     return <LinkProblem status={boot.status} onRetry={() => { void start(); }}
       onForgot={() => setBoot({ phase: 'connect', notice: boot.status.state === 'certificate_changed' ? 'The server looks different from before. Connect with a new code from its owner.' : 'This computer was removed from the server. Connect again with a new code from its owner.' })} />;
-  if (boot.phase === 'company') return <ChooseCompany onOpened={(signedIn) => { forceLogin.current = false; if (!signedIn) setToken(null); void start(); }} />;
+  if (boot.phase === 'startlogin') return boot.forgot
+    ? <main style={{ minHeight: '100vh', boxSizing: 'border-box', padding: '0 14px', margin: '0 auto', maxWidth: 380, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}><Recover onBack={() => setBoot({ phase: 'startlogin' })} onSignedIn={() => { void start(); }} /></main>
+    : <StartLogin onDone={() => { void start(); }} onForgot={() => setBoot({ phase: 'startlogin', forgot: true })} />;
+  if (boot.phase === 'company') return <ChooseCompany onOpened={(signedIn) => { forceLogin.current = false; if (!signedIn) setToken(null); appAdmin.markPicked(); void start(); }} />;
   if (boot.phase === 'login')
     return <Login companyName={boot.company} autoUserName={boot.autoUserName} onDone={() => { forceLogin.current = false; void start(); }}
       onContinueAuto={() => { forceLogin.current = false; setToken(null); void start(); }} />;
@@ -133,9 +150,9 @@ export function App() {
     <>
       <LinkBanner status={away} />
       <LiveProvider meId={boot.session.user!.id}><Main key={epoch} session={boot.session} spoke={spoke}
-        onSwitchUser={() => { setToken(null); forceLogin.current = true; void start(); }}
+        onSwitchUser={() => { appAdmin.clear(); setToken(null); forceLogin.current = true; void start(); }}
         onSignedOut={() => { setToken(null); void start(); }}
-        onReboot={() => { forceLogin.current = false; setToken(takePendingSignIn()); void start(); }} /></LiveProvider>
+        onReboot={() => { forceLogin.current = false; setToken(takePendingSignIn()); appAdmin.allowSilent(); void start(); }} /></LiveProvider>
       {reauth && (
         <div role="dialog" aria-modal="true" aria-label="Sign in again" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(255,255,255,0.97)', overflow: 'auto' }}>
           <Login companyName={boot.session.companyName} onDone={() => { setReauth(false); toast('You were signed out while the server was away. Anything that was not saved was not kept.', 'warn'); }} onContinueAuto={() => {}} />
@@ -274,16 +291,9 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   const apps: AppName[] = ['books', ...(postmarkAllowed ? ['postmark' as const] : []), 'tax'];
   if (appName === 'postmark' && postmarkAllowed) return <PostmarkApp me={me} app={appName} apps={apps} onApp={pickApp} />;
   // The open file belongs to the other application (a tax return while in Books, or a company while in Tax): say so and offer this application's own files.
-  if (inTax !== isReturn) return (
-    <CanContext.Provider value={can}>
-      <main style={{ maxWidth: 820 }}>
-        <div className="navhead"><AppSwitcher app={appName} apps={apps} onPick={pickApp} /></div>
-        <h1>{inTax ? 'Choose a tax return' : 'Choose a company'}</h1>
-        <p className="sub">{inTax ? `The file that is open, ${settings.name}, is a company. Open a tax return to work in Tax, or start a new one.` : `The file that is open, ${settings.name}, is a tax return. Open a company to work in Books, or switch to Tax to carry on with the return.`}</p>
-        <CompanyFiles kind={inTax ? 'return' : 'books'} canDelete={can('files.manage')} onOpened={onReboot} />
-      </main>
-    </CanContext.Provider>
-  );
+  // The open file belongs to the other application (a tax return while in Books, or a company while in Tax): the usual window stays behind, empty,
+  // and a dialog over it offers this application's own files.
+  const mismatch = inTax !== isReturn;
 
   return (
     <CanContext.Provider value={can}>
@@ -345,6 +355,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
             <UserMenu me={me} profileOpen={tab === 'profile'} onProfile={() => go('profile')} onSwitchCompany={can('files.manage') ? () => go('company', { switching: Date.now() }) : undefined}
               onLogOut={async () => { if (getToken()) { try { await api('POST', '/api/session/logout', {}); } catch { /* the token is dropped locally either way */ } } onSwitchUser(); }} />
           </div>
+          {!mismatch && (<>
           {tab === 'dashboard' && !isReturn && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
           {tab === 'customers' && <Customers key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
           {tab === 'invoices' && <Documents key={'i' + JSON.stringify(params)} kind="invoice" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
@@ -377,7 +388,18 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'profile' && <ProfileScreen me={me} onChanged={setMeNow} />}
           {tab === 'company' && <CompanyTab kind={isReturn ? 'return' : 'books'} key={JSON.stringify(params)} switching={!!params?.switching} encryption={!!params?.encryption} onSwitched={onReboot} />}
           {tab === 'settings' && <SettingsScreen settings={settings} accounts={accounts} onSaved={(s) => setSettings(s)} />}
+          </>)}
         </main>
+        {mismatch && (
+          <Modal title={inTax ? 'Choose a tax return' : 'Choose a company'} dismissible={false} wide sharp onClose={() => undefined}>
+            <p className="sub" style={{ marginTop: 0 }}>{inTax ? `The file that is open, ${settings.name}, is a company. Open a tax return to work in Tax, or start a new one.` : `The file that is open, ${settings.name}, is a tax return. Open a company to work in Books, or start a new one.`}</p>
+            <CompanyFiles kind={inTax ? 'return' : 'books'} canDelete={can('files.manage')} onOpened={onReboot} />
+            <ModalActions>
+              <span className="spacer" />
+              <button type="button" className="btn cancel" onClick={() => pickApp(inTax ? 'books' : 'tax')}>{inTax ? 'Go to Books' : 'Go to Tax'}</button>
+            </ModalActions>
+          </Modal>
+        )}
         {SHOW_DEV_PANEL && devOpen && <DevPanel />}
       </div>
      </ExtraCrumbsContext.Provider>

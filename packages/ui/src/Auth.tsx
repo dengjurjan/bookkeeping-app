@@ -10,6 +10,7 @@ import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
 import { api, ApiFailure, getToken, setToken, type Issue, type PublicUser, type SessionInfo } from './api.ts';
 import { passwordIssue } from '@shared';
+import { appAdmin } from './appAdmin.ts';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { VerifyPasswordModal } from './Company.tsx';
@@ -32,7 +33,7 @@ function Problem({ error, issues }: { error: string | null; issues?: Issue[] }) 
 // ---------------------------------------------------------------- Login
 
 /** Forgot the Administrator password: the recovery seed sets a new one everywhere and re-encrypts the encrypted files with it. */
-function Recover({ onBack, onSignedIn }: { onBack: () => void; onSignedIn: () => void }) {
+export function Recover({ onBack, onSignedIn }: { onBack: () => void; onSignedIn: () => void }) {
   const [seed, setSeed] = useState('');
   const [pw, setPw] = useState('');
   const [again, setAgain] = useState('');
@@ -47,6 +48,7 @@ function Recover({ onBack, onSignedIn }: { onBack: () => void; onSignedIn: () =>
     try {
       const r = await api<{ reset: string[]; rekeyed: string[]; skipped: { file: string; why: string }[]; username: string }>('POST', '/api/company/recover', { seed, newPassword: pw });
       setDone(r); setState('done');
+      appAdmin.set({ username: r.username, password: pw });
       try { const l = await api<{ token: string }>('POST', '/api/session/login', { username: r.username, password: pw }); setToken(l.token); setSignedIn(true); } catch { /* the sign-in screen stays available */ }
       setPw(''); setAgain('');
     } catch (err) { setError(err instanceof ApiFailure ? err.message : 'Unexpected error'); setState('ask'); }
@@ -63,7 +65,7 @@ function Recover({ onBack, onSignedIn }: { onBack: () => void; onSignedIn: () =>
           {done.reset.map((f) => <li key={f}><span style={{ color: 'var(--ok)' }}>✓</span> {f}: {done.rekeyed.includes(f) ? 're-encrypted with the new password' : 'password changed (not encrypted)'}</li>)}
           {done.skipped.map((s) => <li key={s.file}><span style={{ color: 'var(--bad)' }}>✗</span> <b>{s.file}</b>: {s.why}</li>)}
         </ul>
-        <button type="button" className="btn primary" style={{ width: '100%' }} onClick={signedIn ? onSignedIn : onBack}>{signedIn ? 'Continue' : 'Back to sign in'}</button>
+        <button type="button" className="btn primary" style={{ width: '100%' }} onClick={onSignedIn}>Continue</button>
       </>) : (<>
         <label className="f" htmlFor="seed">Recovery seed</label>
         <input id="seed" autoFocus autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" style={{ width: '100%', marginBottom: 12, fontFamily: 'ui-monospace, Menlo, monospace' }} value={seed} onChange={(e) => setSeed(e.target.value)} />
@@ -110,7 +112,7 @@ export function Login({ companyName, autoUserName, onDone, onContinueAuto }: { c
         <label className="f" htmlFor="p">Password</label>
         <PasswordInput placeholder="Password" id="p" autoComplete="current-password" style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} />
         <button className="btn primary" disabled={busy || !username || !password} style={{ width: '100%' }}>Sign in</button>
-        <button type="button" className="btn cancel" style={{ width: '100%', marginTop: 8 }} onClick={() => setForgot(true)}>Forgot password?</button>
+        <div style={{ textAlign: 'right', marginTop: 10 }}><button type="button" className="linkbtn" onClick={() => setForgot(true)}>Forgot password?</button></div>
       </form>
       </>)}
       {autoUserName && <button className="btn primary" style={{ width: '100%', marginBottom: 8 }} onClick={onContinueAuto}>Continue as {autoUserName} (automatic sign-in)</button>}

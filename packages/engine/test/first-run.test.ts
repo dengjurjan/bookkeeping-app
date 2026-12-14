@@ -92,3 +92,28 @@ test('forgotten password: the recovery seed resets the Administrator in every co
   w3.recover({ seed, newPassword: 'yet another phrase of words 3' });
   w3.open({ file: 'locked-co.books', password: 'yet another phrase of words 3' });
 });
+
+test('start-up login: the Administrator is checked before anything is open, and their password quietly opens the files that use it', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'books-first-'));
+  const ws = createWorkspace({ dataDir: dir });
+  t.after(() => { ws.close(); removeDir(dir); });
+  assert.equal(code(() => ws.appLogin({ username: 'admin', password: owner.password })), 'no_administrator');
+  ws.create({ name: 'Same Co', owner, password: owner.password });
+  ws.close();
+  ws.create({ name: 'Other Co', password: 'a different file phrase 66' });
+  ws.close();
+  assert.deepEqual(ws.appLogin({ username: 'ADMIN', password: owner.password }), { username: 'admin', name: 'Ada Lovelace' }, 'the name is not case sensitive');
+  assert.equal(code(() => ws.appLogin({ username: 'admin', password: 'not the password at all' })), 'bad_credentials');
+  assert.equal(code(() => ws.appLogin({ username: 'someone', password: owner.password })), 'bad_credentials');
+  // The file that uses the Administrator password opens with it alone.
+  assert.equal((ws.open({ file: 'same-co.books', adminPassword: owner.password }) as any).open, true);
+  ws.close();
+  // The file with another password only asks for its own, and however often the Administrator password is tried the file is never locked out.
+  for (let i = 0; i < 8; i++) assert.equal(code(() => ws.open({ file: 'other-co.books', adminPassword: owner.password })), 'password_required');
+  assert.equal((ws.open({ file: 'other-co.books', password: 'a different file phrase 66' }) as any).open, true, 'its own password still works');
+  // A wrong Administrator password is refused as such, and repeated misses wait.
+  ws.close();
+  assert.equal(code(() => ws.open({ file: 'same-co.books', adminPassword: 'nope nope nope nope' })), 'bad_credentials');
+  for (let i = 0; i < 6; i++) code(() => ws.appLogin({ username: 'admin', password: 'nope nope nope nope' }));
+  assert.equal(code(() => ws.appLogin({ username: 'admin', password: owner.password })), 'locked', 'after a few misses even the right password waits');
+});
