@@ -2,10 +2,9 @@
 # opens the draft and clicks Publish.
 #
 # Branches: `main` is where work is stored. Releases are cut from `prod`, which is made from main when a release is being prepared.
-# Starts only when:
-#   - a version tag is pushed, and the tagged commit is on prod (git switch prod && git tag v0.1.0 && git push origin v0.1.0), or
-#   - someone starts it by hand from the Actions tab, choosing the prod branch. A hand-started run builds the installers and keeps
-#     them as downloadable files on the run, but creates NO release.
+# Starts ONLY when someone starts it by hand from the Actions tab (owner's rule, 2026-12-14: nothing runs unless asked; pushing a tag
+# starts nothing). Choosing the prod branch builds the installers and keeps them as downloadable files on the run, creating NO release.
+# Choosing a version tag on a commit that is on prod (made and pushed by the owner) also makes the DRAFT release.
 # When the draft release has been made, prod is merged into main, so main always contains everything that was shipped.
 #
 # Branding comes from repository VARIABLES (Settings > Secrets and variables > Actions > Variables): BOOKS_PRODUCT_NAME,
@@ -14,8 +13,6 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
