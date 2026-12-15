@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
-import { createSecretStore, type Protect } from '../src/secrets.ts';
+import { createPlainSecretStore, createSecretStore, type Protect } from '../src/secrets.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { secureOwner } from './support.ts';
@@ -72,7 +72,7 @@ const openaiAnswers = (s: Seen): Reply => {
 };
 
 function world() {
-  const secrets = createSecretStore(tmp());
+  const secrets = createPlainSecretStore(tmp());
   const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', secrets, appleSupported: () => true });
   return { svc, secrets };
 }
@@ -91,7 +91,7 @@ const codeAsync = async (fn: () => Promise<unknown>) => { try { await fn(); retu
 
 test('the key store: private file, nothing readable when the system protects it, and a key only this computer can open', () => {
   const dir = tmp();
-  const plain = createSecretStore(dir);
+  const plain = createPlainSecretStore(dir);
   plain.set('ai.anthropic', KEY_A);
   assert.equal(plain.get('ai.anthropic'), KEY_A);
   assert.equal(plain.protection(), 'file');
@@ -338,7 +338,7 @@ test('chosen but not connected on THIS computer: nothing is sent and the screen 
   const api = await fakeApi((s) => anthropicAnswers(s));
   t.after(api.close);
   const dir = tmp();
-  const ws = createWorkspace({ dataDir: dir, secrets: createSecretStore(join(dir, 'k1')) });
+  const ws = createWorkspace({ dataDir: dir, secrets: createPlainSecretStore(join(dir, 'k1')) });
   ws.create({ name: 'Zebra Mango Ledger Co' });
   const svc = ws.service!;
   const asOwner = <T,>(f: () => T): T => svc.as('user-owner', f);
@@ -348,7 +348,7 @@ test('chosen but not connected on THIS computer: nothing is sent and the screen 
   const file = (ws.info() as { file: string }).file;
   ws.close();
   // the same company file, opened where there is no key
-  const elsewhere = createWorkspace({ dataDir: dir, secrets: createSecretStore(join(dir, 'k2')) });
+  const elsewhere = createWorkspace({ dataDir: dir, secrets: createPlainSecretStore(join(dir, 'k2')) });
   elsewhere.open({ file });
   const there = elsewhere.service!;
   assert.equal(there.as('user-owner', () => there.getSettings().aiRemote), 'anthropic', 'the choice travels with the company');
@@ -463,10 +463,10 @@ test('the key is nowhere in the company file, a backup, an export or the develop
   const api = await fakeApi((s) => anthropicAnswers(s));
   t.after(api.close);
   const dir = tmp();
-  const ws = createWorkspace({ dataDir: dir });
+  const ws = createWorkspace({ dataDir: dir, secrets: createPlainSecretStore(join(dir, 'private')) });
   ws.create({ name: 'Zebra Mango Ledger Co' });
   const svc = ws.service!;
-  const app = createApp(ws, { devLog: true });
+  const app = createApp(ws, { withoutSecret: true, devLog: true });
   const server = createSecureTestServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); });

@@ -31,7 +31,7 @@ export type TaxYearReport = {
 };
 
 export function createTax(ctx: {
-  db: Db; requirePerm: (p: 'read') => void;
+  db: Db; requirePerm: (p: 'read' | 'data.export') => void;
   getSettings: () => { name: string; currency: string; fiscalYearStartMonth: number };
   fyRange: (startYear: number) => { start: string; end: string; label: string };
 }) {
@@ -141,7 +141,7 @@ export function createTax(ctx: {
 
   /** The bytes of one document of this company's books, re-checked against its stored hash. */
   function taxDocument(input: unknown) {
-    requirePerm('read');
+    requirePerm('data.export'); // a document is the evidence itself: whoever may only look at screens does not take files out (owner's rule, 2026-12-14)
     const kind = String((input as { kind?: unknown } | null)?.kind ?? '');
     const id = String((input as { id?: unknown } | null)?.id ?? '');
     const sql = kind === 'attachment' ? 'SELECT filename, content_type, size, sha256, data FROM attachments WHERE id = ?'
@@ -149,6 +149,9 @@ export function createTax(ctx: {
     if (!sql) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'kind', message: 'attachment or mail' }]);
     const d = db.prepare(sql).get(id) as Row | undefined;
     if (!d) throw new ApiError(404, 'not_found', 'Document not found');
+    // A mail document is handed over here only once it has been released; a held or rejected one is for the connector and the owner alone, through
+    // the capture screens, which keep the record of who read it (mail.getCaptureFile).
+    if (kind === 'mail' && !db.prepare("SELECT 1 FROM mail_captures WHERE document_id = ? AND state = 'released'").get(id)) throw new ApiError(404, 'not_found', 'Document not found');
     const bytes = Buffer.from(d.data as Buffer);
     if (bytes.length !== Number(d.size) || createHash('sha256').update(bytes).digest('hex') !== d.sha256)
       throw new ApiError(500, 'attachment_corrupt', 'This file no longer matches what was stored. Restore a backup to recover it.');

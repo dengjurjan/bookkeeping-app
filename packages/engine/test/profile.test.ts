@@ -283,7 +283,7 @@ test('over HTTP: sign in, set and fetch a picture, change a name; others are ref
   const dir = mkdtempSync(join(tmpdir(), 'books-prof-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Profile Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

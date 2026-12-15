@@ -16,7 +16,7 @@ async function start(t: { after: (f: () => void) => void }, o: { secret?: string
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
   const ws = createWorkspace({ dataDir: dir, ...o.wsOpts });
   if (o.create !== false) ws.create({ name: 'Fix Co' });
-  const server = createServer(createApp(ws, { devLog: o.devLog ?? true, secret: o.secret }));
+  const server = createServer(createApp(ws, { devLog: o.devLog ?? true, secret: o.secret, withoutSecret: !o.secret }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
@@ -247,7 +247,7 @@ test('S6: passwords must be long and not trivial, for people and for company fil
   assert.equal(code(() => svc.createUser({ username: 'jordan', role: 'viewer', password: 'jordan has a long passphrase' })), 'validation_failed', 'the username inside the password');
   const vic = svc.listUsers().find((u) => u.username === 'vic')!;
   assert.equal(code(() => svc.setPassword(vic.id, { newPassword: 'vic is a fine person ok' })), 'validation_failed');
-  assert.equal(code(() => svc.setPassword(vic.id, { newPassword: 'correct horse battery', currentPassword: PW })), 'ok');
+  assert.equal(code(() => svc.setPassword(vic.id, { newPassword: 'correct horse battery', currentPassword: PW }, OWNER_PW)), 'ok');
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
   const ws = createWorkspace({ dataDir: dir });
   try {
@@ -259,7 +259,7 @@ test('S6: passwords must be long and not trivial, for people and for company fil
 // ---------------------------------------------------------------- S10
 import Database from 'better-sqlite3-multiple-ciphers';
 import { MIGRATIONS } from '../src/db.ts';
-import { secureOwner } from './support.ts';
+import { OWNER_PW, secureOwner } from './support.ts';
 
 const chainCheck = (svc: ReturnType<typeof createService>) => svc.checkBooks().checks.find((c) => c.id === 'audit_chain')!;
 
@@ -358,20 +358,25 @@ test('S13: taking whole tables out needs the right to export; a viewer may read 
   assert.ok(!(await call('GET', '/api/session', { token: viewerToken })).json.permissions.includes('data.export'));
 });
 
-test('S15: a raw database message never reaches the screen, but the books\' own plain-worded safeguards do', async (t) => {
+test('S15: a raw database message never reaches the screen, but the books\' own plain-worded safeguards do (decided by error kind, never by wording)', async (t) => {
   const { call, ws } = await start(t);
   const svc = ws.service as any;
   const real = svc.listAccounts;
-  svc.listAccounts = () => { throw new Error('CHECK constraint failed: accounts.type IN (\'asset\',\'liability\')'); };
+  const sqlite = (code: string, message: string) => Object.assign(new Error(message), { code });
+  svc.listAccounts = () => { throw sqlite('SQLITE_CONSTRAINT_CHECK', 'CHECK constraint failed: accounts.type IN (\'asset\',\'liability\')'); };
   let r = await call('GET', '/api/accounts');
   assert.equal(r.status, 409);
   assert.ok(!/accounts|CHECK|asset/.test(r.json.error.message), r.json.error.message);
-  svc.listAccounts = () => { throw new Error('NOT NULL constraint failed: invoices.total'); };
+  svc.listAccounts = () => { throw sqlite('SQLITE_CONSTRAINT_NOTNULL', 'NOT NULL constraint failed: invoices.total'); };
   r = await call('GET', '/api/accounts');
   assert.ok(!/invoices|total|NOT NULL/.test(r.json.error.message), r.json.error.message);
+  svc.listAccounts = () => { throw sqlite('SQLITE_CONSTRAINT_TRIGGER', 'posted journal entries cannot be changed'); };
+  r = await call('GET', '/api/accounts');
+  assert.equal(r.json.error.message, 'posted journal entries cannot be changed', 'a trigger of the books speaks for itself');
   svc.listAccounts = () => { throw new Error('posted journal entries cannot be changed'); };
   r = await call('GET', '/api/accounts');
-  assert.equal(r.json.error.message, 'posted journal entries cannot be changed');
+  assert.equal(r.status, 500, 'an error that only has the right words is still internal');
+  assert.equal(r.json.error.code, 'internal');
   svc.listAccounts = real;
 });
 
@@ -381,7 +386,7 @@ test('S16: the built screens may not run or load inline style blocks, only style
   writeFileSync(join(ui, 'index.html'), '<!doctype html><title>x</title>');
   const dir = mkdtempSync(join(tmpdir(), 'books-fix-'));
   const ws = createWorkspace({ dataDir: dir });
-  const server = createServer(createApp(ws, { uiDir: ui }));
+  const server = createServer(createApp(ws, { withoutSecret: true, uiDir: ui }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const res = await fetch(`https://127.0.0.1:${(server.address() as AddressInfo).port}/`);

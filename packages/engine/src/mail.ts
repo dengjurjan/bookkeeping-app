@@ -144,8 +144,8 @@ export function createMail(ctx: MailCtx) {
     return u;
   };
   const isOwner = (u: Me) => u.role === 'owner';
-  /** The owner always may connect; anyone else needs the connector right (MI-33). */
-  const mayConnect = (u: Me) => isOwner(u) || u.connector === 1;
+  /** The owner always may connect; a bookkeeper needs the connector right (MI-33); a viewer never may (decision 2026-12-14). */
+  const mayConnect = (u: Me) => isOwner(u) || (u.connector === 1 && u.role === 'bookkeeper'); // a viewer sees screens only, whatever the flag says
   const requireConnecting = (): Me => {
     const u = me();
     if (!mayConnect(u)) throw new ApiError(403, 'forbidden', 'You do not have the right to connect a mailbox. Ask the owner to give it to you.');

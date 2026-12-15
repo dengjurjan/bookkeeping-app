@@ -659,3 +659,16 @@ BEGIN SELECT RAISE(ABORT, 'a cleanup run is kept as it was: only its counts grow
 CREATE TRIGGER mail_cleanup_runs_no_delete BEFORE DELETE ON mail_cleanup_runs
 BEGIN SELECT RAISE(ABORT, 'the record of a cleanup run is kept'); END;
 `;
+
+// A viewer sees screens only (owner's decision, 2026-12-14, docs/PLAN-ADDENDUM.md A10): the connector right belongs to owners and bookkeepers.
+// A viewer who already holds it and has a mailbox keeps the flag until the owner next saves that person, which hands the mailbox over on the record
+// (service.updateUser); here the flag is only cleared where there is nothing to hand over, and no viewer can be given it from now on.
+export const MAIL_VIEWER_MIGRATION = `
+UPDATE users SET connector = 0 WHERE role = 'viewer' AND connector = 1 AND NOT EXISTS (SELECT 1 FROM mailboxes WHERE connector_id = users.id);
+CREATE TRIGGER users_viewer_no_connector_insert BEFORE INSERT ON users
+WHEN NEW.role = 'viewer' AND NEW.connector = 1
+BEGIN SELECT RAISE(ABORT, 'a viewer sees screens only and cannot be given the right to connect a mailbox'); END;
+CREATE TRIGGER users_viewer_no_connector_update BEFORE UPDATE OF role, connector ON users
+WHEN NEW.role = 'viewer' AND NEW.connector = 1 AND NOT (OLD.role = 'viewer' AND OLD.connector = 1)
+BEGIN SELECT RAISE(ABORT, 'a viewer sees screens only and cannot be given the right to connect a mailbox'); END;
+`;

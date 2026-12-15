@@ -45,7 +45,7 @@ function serve(t: { after: (f: () => void) => void }, withUi: boolean) {
   writeFileSync(join(ui, 'assets', 'app-abc123.js'), 'console.log("app")');
   writeFileSync(join(dir, 'secret.txt'), 'TOP SECRET');
   const ws = createWorkspace({ dataDir: join(dir, 'data') });
-  const server = createServer(createApp(ws, withUi ? { uiDir: ui } : {}));
+  const server = createServer(createApp(ws, withUi ? { withoutSecret: true, uiDir: ui } : { withoutSecret: true }));
   return new Promise<{ port: number; dir: string; ws: typeof ws }>((resolve) => server.listen(0, '127.0.0.1', () => {
     t.after(() => { server.close(); ws.close(); });
     resolve({ port: (server.address() as AddressInfo).port, dir, ws });

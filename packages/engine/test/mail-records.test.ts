@@ -29,7 +29,7 @@ function world() {
   const ann = mk('annie', 'bookkeeper', true); // a bookkeeper with the connector right
   const bo = mk('bobby', 'bookkeeper'); // a bookkeeper without it
   const vi = mk('vivian', 'viewer'); // a viewer without it
-  const vc = mk('victor', 'viewer', true); // a viewer with it
+  const vc = mk('victor', 'bookkeeper', true); // a bookkeeper with it (a viewer cannot hold it: decision 2026-12-14, see mail-rights.test.ts)
   const as = <T>(id: string, fn: () => T) => svc.as(id, fn);
   clockNow = () => now;
   const advanceDays = (d: number) => { now += d * 24 * 3600 * 1000; };
@@ -75,7 +75,7 @@ test('P1 the connector right: owners always may, others only with the right, and
   await refusedAsync(() => w.request(w.bo), 403, 'forbidden'); // a bookkeeper without the right
   await refusedAsync(() => w.request(w.vi), 403, 'forbidden');
   assert.equal((await w.request(w.ann, 'a@example.com')).status, 'waiting_approval');
-  assert.equal((await w.request(w.vc, 'v@example.com')).connectorId, w.vc, 'a viewer with the right may connect');
+  assert.equal((await w.request(w.vc, 'v@example.com')).connectorId, w.vc, 'a bookkeeper with the right may connect');
   assert.equal((await w.request(w.OWNER, 'o@example.com')).connectorId, w.OWNER, 'an owner may with or without the flag');
   await refusedAsync(() => w.request(w.ann, 'A@Example.com'), 409, 'mailbox_exists'); // the same address, in another case
   // only someone who manages users can give or take the right
@@ -132,7 +132,6 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   refused(() => w.as(w.vi, () => w.svc.getCaptureFile(cap.id)), 403);
   assert.deepEqual(w.as(w.bo, () => w.svc.listDocuments()), [], 'nothing released yet');
   refused(() => w.as(w.vi, () => w.svc.listDocuments()), 403, 'forbidden');
-  refused(() => w.as(w.vc, () => w.svc.listDocuments()), 403, 'forbidden'); // viewer connectors get no company-wide documents list
   assert.equal(w.as(w.ann, () => w.svc.listMailboxes()).length, 1);
   assert.equal(w.as(w.OWNER, () => w.svc.listMailboxes()).length, 2);
   refused(() => w.as(w.bo, () => w.svc.listMailboxes()), 403);
@@ -157,7 +156,7 @@ test('P1 who sees what: a connector sees their own, the owner everything and lea
   refused(() => w.as(w.vi, () => w.svc.getCaptureFile(cap.id)), 403);
   const vcap = w.capture(v, [{ file: { filename: 'v.pdf', data: PNG } }]).captures[0];
   w.as(w.vc, () => w.svc.confirmCaptures(v, { ids: [vcap.id], kind: 'invoice' }));
-  assert.equal(w.as(w.vc, () => w.svc.listMailboxCaptures(v)).length, 1, 'a viewer who is the connector sees their own mailbox, released or not');
+  assert.equal(w.as(w.vc, () => w.svc.listMailboxCaptures(v)).length, 1, 'a bookkeeper who is the connector sees their own mailbox, released or not');
   assert.equal(w.as(w.vc, () => w.svc.getCaptureFile(vcap.id)).data.equals(PNG), true);
 });
 

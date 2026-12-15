@@ -107,7 +107,7 @@ async function world(control: HubControl) {
   const svc = ws.service!;
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); });
   const hub = createHub({ dir: join(dir, 'private') });
-  const loop = createServer(createApp(ws, { hub, hubControl: control }));
+  const loop = createServer(createApp(ws, { withoutSecret: true, hub, hubControl: control }));
   const lp = await new Promise<number>((r) => loop.listen(0, '127.0.0.1', () => r((loop.address() as AddressInfo).port)));
   const L = (method: string, path: string, body?: unknown, token?: string) => fetch(`https://127.0.0.1:${lp}${path}`, { method, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const login = async (username: string) => (await (await L('POST', '/api/session/login', { username, password: PW })).json() as any).token as string;
@@ -177,7 +177,7 @@ test('without a control the route does not exist, and over the network it is the
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); });
   const hub = createHub({ dir: join(dir, 'private') });
   ws.setHubMode(true); hub.setRunning(true, FP);
-  const loop = createServer(createApp(ws, { hub }));
+  const loop = createServer(createApp(ws, { withoutSecret: true, hub }));
   const net = createServer(createApp(ws, { hub, channel: 'network', allowedHosts: () => ['127.0.0.1'] }));
   const listen = (s: ReturnType<typeof createServer>) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
   const lp = await listen(loop), np = await listen(net);

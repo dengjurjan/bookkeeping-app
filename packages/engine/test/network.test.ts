@@ -9,7 +9,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSecretStore, type Protect } from '../src/secrets.ts';
+import { createPlainSecretStore, createSecretStore, type Protect } from '../src/secrets.ts';
 import { pinnedAgent } from '../src/tls.ts';
 import { DEFAULT_HUB_PORT, HANDSHAKE_MS, HUB_SWITCH_FILE, MAX_CONNECTIONS_PER_ADDRESS, loadOrMakeNetworkCredentials, readHubSwitch, startNetworkListener, type HubSwitch } from '../src/network.ts';
 import { removeDir } from './remove-dir.ts';
@@ -37,7 +37,7 @@ test('the switch is off unless the file says exactly enabled: true', () => {
 
 test('with the switch off nothing is made or opened: no certificate, no socket', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   assert.equal(await startNetworkListener({ settings: { enabled: false, port: 0 }, secrets }), null);
   assert.equal(secrets.has('network.cert'), false);
   assert.equal(secrets.has('network.key'), false);
@@ -47,7 +47,7 @@ test('with the switch off nothing is made or opened: no certificate, no socket',
 
 test('the server certificate is made once, lasts 5 years, and is the same at every later start', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const a = await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS });
   assert.ok(a);
   const years = (a.expires.getTime() - Date.now()) / (365.25 * 24 * 3600_000);
@@ -62,7 +62,7 @@ test('the server certificate is made once, lasts 5 years, and is the same at eve
 
 test('an expired or damaged certificate stops the listener; it is never silently replaced', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const first = await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS });
   const fingerprint = first!.fingerprint;
   await first!.close();
@@ -76,7 +76,7 @@ test('an expired or damaged certificate stops the listener; it is never silently
 
 test('it speaks TLS only: plain HTTP and raw bytes get no reply, an old TLS version is refused', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const n = (await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS }))!;
   const plain = await new Promise<string>((res) => {
     const r = httpRequest({ host: '127.0.0.1', port: n.port, path: '/', headers: { host: `127.0.0.1:${n.port}` } }, () => res('ANSWERED'));
@@ -99,7 +99,7 @@ test('it speaks TLS only: plain HTTP and raw bytes get no reply, an old TLS vers
 
 test('every request is refused: nothing of the books is reachable, and a stranger cannot even pin the server', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const n = (await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS, allowedHosts: () => HOSTS }))!;
   const agent = pinnedAgent(secrets.get('network.cert')!, { keepAlive: false });
   const host = { host: `127.0.0.1:${n.port}` };
@@ -119,7 +119,7 @@ test('every request is refused: nothing of the books is reachable, and a strange
 
 test('the host must name this computer: localhost and made-up names are refused', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   // With the real rule (this computer's own name and addresses, never loopback) the loopback name is not one of them.
   const n = (await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS }))!;
   const agent = pinnedAgent(secrets.get('network.cert')!, { keepAlive: false });
@@ -150,7 +150,7 @@ test('the loopback listener and the app start the network side only through the 
 
 test('idle connections cannot fill the listener: one address is capped, and a handshake that never finishes is dropped', async () => {
   const dir = temp();
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const n = (await startNetworkListener({ settings: ON, secrets, bind: '127.0.0.1', hosts: HOSTS }))!;
   const socks = await Promise.all(Array.from({ length: MAX_CONNECTIONS_PER_ADDRESS + 6 }, () => new Promise<{ closed: boolean; s: ReturnType<typeof connect> }>((res) => {
     const s = connect(n.port, '127.0.0.1'); const o = { closed: false, s }; s.on('close', () => { o.closed = true; }); s.on('error', () => {}); s.on('connect', () => res(o)); s.on('error', () => res(o));

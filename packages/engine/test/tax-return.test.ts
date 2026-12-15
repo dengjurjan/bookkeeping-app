@@ -142,7 +142,7 @@ test('the workspace makes return files: the year and taxpayer are required, the 
 test('over HTTP the return reads its linked companies, each as someone signed in to THAT company', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-ret-http-'));
   const ws = createWorkspace({ dataDir: dir });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
@@ -226,7 +226,7 @@ test('documents: a books file refuses them, and a return accepts a document that
 test('over HTTP a W-2 picked from the computer is read, waits for confirmation, and only then counts', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-ret-doc-'));
   const ws = createWorkspace({ dataDir: dir });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

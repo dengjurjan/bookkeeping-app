@@ -7,7 +7,7 @@ import { ApiError } from './errors.ts';
 import { addDays, attachmentInput, recurringInput, type RecurringInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
-type Perm = 'read' | 'entries.write' | 'sales.write';
+type Perm = 'read' | 'data.export' | 'entries.write' | 'sales.write';
 type Issue = { path: string; message: string };
 
 export type ProductivityCtx = {
@@ -139,7 +139,7 @@ export function createProductivity(ctx: ProductivityCtx) {
   }
   /** Bytes for download, re-checked against the stored hash every time. */
   function readAttachment(id: string) {
-    requirePerm('read');
+    requirePerm('data.export'); // taking a file out is like exporting: bookkeepers and owners, not people who only look at screens
     const r = db.prepare('SELECT filename, content_type, size, sha256, data FROM attachments WHERE id = ?').get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', 'Attachment not found');
     const bytes = Buffer.from(r.data as Buffer);

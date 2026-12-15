@@ -895,7 +895,7 @@ export function createService(
     id: r.id, username: r.username, name: r.name, firstName: r.first_name ?? null, lastName: r.last_name ?? null,
     initials: initialsOf(r.first_name ?? null, r.last_name ?? null, r.username), avatarVersion: r.avatar_sha256 ? String(r.avatar_sha256).slice(0, 16) : null,
     role: r.role, active: r.active === 1,
-    hasPassword: !!r.password_hash, createdAt: r.created_at ?? null, autoSignIn: r.id === (autoId() ?? null), connector: r.connector === 1,
+    hasPassword: !!r.password_hash, createdAt: r.created_at ?? null, autoSignIn: r.id === (autoId() ?? null), connector: r.connector === 1 && r.role !== 'viewer',
   });
   const userById = (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Row | undefined;
   const sha = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -1137,9 +1137,38 @@ export function createService(
       throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'password', message: 'The password must not contain the username.' }]);
   }
 
-  function createUser(input: unknown) {
+  /**
+   * Step-up: an action that could hand the whole company to someone else asks the person for their OWN password again, even though they are
+   * signed in, so a session left open or taken cannot be used for it. The password is counted and locked like a sign-in guess. Someone with
+   * no password of their own (a single user before one is set) has nothing to prove with, and the rule that adds users needs a password first.
+   */
+  function confirmSelf(password: string | null | undefined, action: string) {
+    const me = userById(actor());
+    if (!me || !me.password_hash) return;
+    if (me.locked_until && me.locked_until > now()) throw lockedError((new Date(me.locked_until as string).getTime() - new Date(now()).getTime()) / 1000);
+    if (!password) throw new ApiError(401, 'step_up_required', 'Enter your own password to confirm this.');
+    if (!verifyPassword(password, me.password_hash as string)) {
+      const failed = Number(me.failed_logins) + 1;
+      if (failed >= MAX_FAILED_LOGINS) {
+        const secs = lockLength(me.id as string);
+        lockRounds.set(me.id as string, (lockRounds.get(me.id as string) ?? 0) + 1);
+        db.prepare('UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ?').run(addSeconds(secs), me.id);
+        log('users', me.id as string, 'login_locked', { afterFailures: failed, seconds: secs, at: 'confirmation' }, me.id as string);
+      } else {
+        db.prepare('UPDATE users SET failed_logins = ? WHERE id = ?').run(failed, me.id);
+        log('users', me.id as string, 'step_up_failed', { action, failures: failed }, me.id as string);
+      }
+      throw new ApiError(401, 'step_up_failed', 'That is not your password.');
+    }
+    db.prepare('UPDATE users SET failed_logins = 0 WHERE id = ?').run(me.id);
+    log('users', me.id as string, 'step_up', { action }, me.id as string);
+  }
+
+  function createUser(input: unknown, confirm?: string | null) {
     requirePerm('users.manage');
     const u = validate(createUserInput, input);
+    if (u.role === 'owner') confirmSelf(confirm, 'create_owner');
+    if (u.role === 'viewer' && u.connector) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'connector', message: 'A viewer sees screens only and cannot connect a mailbox' }]);
     refuseUsernameInPassword(u.username, u.password);
     const people = db.prepare('SELECT COUNT(*) AS n, SUM(password_hash IS NULL) AS bare FROM users').get() as Row;
     if (Number(people.n) === 1 && Number(people.bare) === 1)
@@ -1158,14 +1187,16 @@ export function createService(
     });
   }
 
-  function updateUser(id: string, input: unknown) {
+  function updateUser(id: string, input: unknown, confirm?: string | null) {
     requirePerm('users.manage');
     const before = userById(id);
     if (!before) throw new ApiError(404, 'not_found', 'User not found');
     const patch = validate(updateUserInput, input);
+    if (patch.role === 'owner' && before.role !== 'owner') confirmSelf(confirm, 'promote_to_owner');
     const role = patch.role ?? before.role;
     const active = patch.active ?? before.active === 1;
-    const connector = patch.connector ?? before.connector === 1;
+    if (patch.connector === true && role === 'viewer') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'connector', message: 'A viewer sees screens only and cannot connect a mailbox' }]);
+    const connector = role === 'viewer' ? false : (patch.connector ?? before.connector === 1);
     if (before.role === 'owner' && before.active === 1 && (role !== 'owner' || !active)) {
       const others = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1 AND id <> ?").get(id) as Row;
       if (Number(others.n) === 0) throw new ApiError(409, 'last_owner', 'There must always be at least one active owner.');
@@ -1185,7 +1216,7 @@ export function createService(
   }
 
   /** Owners can set anyone's password. Everyone else can change only their own, with the current password. */
-  function setPassword(id: string, input: unknown) {
+  function setPassword(id: string, input: unknown, confirm?: string | null) {
     // Who may do this is settled first, so someone who may not learns nothing about which users exist or what rules a password must meet.
     const self = id === actor();
     const isOwner = (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage');
@@ -1194,6 +1225,7 @@ export function createService(
     if (!target) throw new ApiError(404, 'not_found', 'User not found');
     const { newPassword, currentPassword } = validate(setPasswordInput, input);
     refuseUsernameInPassword(String(target.username), newPassword);
+    if (!self) confirmSelf(confirm, 'reset_password'); // an owner setting someone else's password
     if (self && target.password_hash) {
       if (!currentPassword || !verifyPassword(currentPassword, target.password_hash))
         throw new ApiError(401, 'bad_credentials', 'The current password is not right.');
@@ -1836,12 +1868,12 @@ export function createService(
     getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory,
     taxReturn: taxReturn.read, setFilingStatus: taxReturn.setFilingStatus, setFiler: taxReturn.setFiler, removeSpouse: taxReturn.removeSpouse, linkCompany: taxReturn.linkCompany, unlinkCompany: taxReturn.unlinkCompany,
     listTaxFacts: taxReturn.listFacts, recordTaxDocument: taxReturn.recordDocument, requireTaxDocumentAccess: taxReturn.requireDocumentAccess, confirmTaxFacts: taxReturn.confirmFacts, listTaxDocuments: taxReturn.listDocuments, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
-    taxReportExport: (input: unknown) => { const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
+    taxReportExport: (input: unknown) => { requirePerm('data.export'); const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
     setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
-    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, endDeviceSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
+    as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, endDeviceSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, confirmSelf, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
     checkBooks,
     ...sales.api,

@@ -16,7 +16,7 @@ async function start(t: { after: (f: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'books-sec-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Security Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

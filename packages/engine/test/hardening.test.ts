@@ -41,7 +41,7 @@ test('V14: a request from the same host but another scheme or port is refused', 
   const dir = mkdtempSync(join(tmpdir(), 'books-hard-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Hard Co' });
-  const server = limitRequests(createServer(createApp(ws)));
+  const server = limitRequests(createServer(createApp(ws, { withoutSecret: true })));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

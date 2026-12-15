@@ -55,7 +55,7 @@ test('deleting keeps a safety copy by default, which restores into a working com
 
 test('over HTTP: needs the right to manage files, and the delete is written to the audit trail of the open company', async (t) => {
   const { dir, ws, a, done } = world();
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); done(); });
   const port = (server.address() as AddressInfo).port;

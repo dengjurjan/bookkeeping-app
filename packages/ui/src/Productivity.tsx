@@ -66,6 +66,7 @@ const canPreview = (a: AttachmentInfo) => a.contentType === 'application/pdf' ||
 /** `bare` leaves off the card around the list, for when it already sits in one (a slideout tab). */
 export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: string; id: string; perm?: 'sales.write' | 'entries.write'; bare?: boolean }) {
   const can = useCan()(perm);
+  const mayOpen = useCan()('data.export'); // a viewer sees that a file is attached, not its contents
   const list = useGet<AttachmentInfo[]>(`/api/attachments?parentKind=${kind}&parentId=${id}`);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -92,7 +93,7 @@ export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: st
       <Err msg={error ?? list.error} />
       {rows.length > 0 && (
         <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
-          <tr key={a.id}><td><a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a></td>
+          <tr key={a.id}><td>{mayOpen ? <a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a> : a.filename}</td>
             <td className="muted">{kb(a.size)} · {fd(a.createdAt.slice(0, 10))} · {a.createdBy}</td>
             <td className="num">{a.canDelete ? <button data-icon="trash" title="Remove" aria-label="Remove" className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
               : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}
@@ -384,6 +385,8 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
   const [sub, setSub] = useState<'records' | 'reports'>('records');
   const [exportPw, setExportPw] = useState('');
   const exportWeak = exportPw ? passwordIssue(exportPw) : null;
+  const [fileEncrypted, setFileEncrypted] = useState(false);
+  useEffect(() => { void api<{ open?: boolean; encrypted?: boolean }>('GET', '/api/company').then((i) => setFileEncrypted(!!i.open && !!i.encrypted)).catch(() => undefined); }, []);
   const def = info.data?.[kind];
   const qs = new URLSearchParams(Object.entries({ from: range.from, to: range.to, asOf: range.to, basis: range.basis === 'cash' ? 'cash' : '' }).filter(([, v]) => v)).toString();
   const dl = (path: string, file: string) => downloadFile(path, file).catch((e) => fail(e, setError));
@@ -435,6 +438,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
           <button className="btn primary" disabled={!can('files.manage') || !!exportWeak} title={can('files.manage') ? '' : 'Only an owner can do this'} onClick={() => (exportPw ? downloadFilePost('/api/export/full', { password: exportPw }, 'books-export.zip.obx') : downloadFile('/api/export/full', 'books-export.zip')).then(() => setExportPw('')).catch((e) => fail(e, setError))}>{exportPw ? 'Download protected export' : 'Download the full export'}</button>
         </div>
         <p className="muted" style={{ margin: '8px 0 0' }}>{exportPw ? 'The file is sealed with this password and can only be opened with it. Keep the password safe: it cannot be recovered.' : 'Without a password the ZIP holds all your records in plain text. Keep it somewhere safe.'}</p>
+        {fileEncrypted && !exportPw && <div className="banner warn" role="status" style={{ marginTop: 8 }}><b>This company file is encrypted, but a ZIP without a password is not.</b> Anyone who gets the ZIP can read everything in it. Type a password above to seal it.</div>}
       </div>}
       {tab === 'import' && <div className="card">
         <p className="muted" style={{ margin: '4px 0 10px' }}>The file is checked against the same rules as typing it in. A preview changes nothing. If any row has a problem, nothing is imported.</p>

@@ -20,7 +20,7 @@ async function world() {
   ws.create({ name: 'Busy Co' });
   const svc = ws.service!;
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); svc.createUser({ username: 'vic', role: 'viewer', password: PW }); });
-  const srv = createServer(createApp(ws));
+  const srv = createServer(createApp(ws, { withoutSecret: true }));
   const port = await new Promise<number>((r) => srv.listen(0, '127.0.0.1', () => r((srv.address() as AddressInfo).port)));
   const call = async (token: string | null, method: string, path: string, body?: unknown) => {
     const r = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -145,7 +145,7 @@ test('someone working from another computer counts as here: the server\'s own wi
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); });
   const hub = createHub({ dir: join(dir, 'private') });
   ws.setHubMode(true); hub.setRunning(true, 'ab12cd34');
-  const loop = createServer(createApp(ws, { hub }));
+  const loop = createServer(createApp(ws, { withoutSecret: true, hub }));
   const net = createServer(createApp(ws, { hub, channel: 'network', allowedHosts: () => ['127.0.0.1'] }));
   const listen = (s2: ReturnType<typeof createServer>) => new Promise<number>((r) => s2.listen(0, '127.0.0.1', () => r((s2.address() as AddressInfo).port)));
   const lp = await listen(loop), np = await listen(net);

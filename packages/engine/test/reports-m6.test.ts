@@ -345,7 +345,7 @@ test('HTTP: the new reports and the class change are served, and a viewer cannot
   const dir = mkdtempSync(join(tmpdir(), 'books-httpm6-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Http Reports Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

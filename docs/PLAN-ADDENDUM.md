@@ -206,6 +206,13 @@ Every item follows the project rule: a failing test first (database, engine, scr
 | A8 (SEC-16, SEC-17, SEC-18) | Allow-list the engine's own safeguard messages (an error class instead of a pattern); require approved paths in the standalone server; expire chooser approvals after 60 s. | Tests for each |
 | A9 | A route inventory test: every route is listed with its required right and on-network behaviour, and the test fails when a route exists without an entry. This is the structural "prevent unauthorized actions" control (see 5.3). | Adding a route without an entry fails the suite |
 
+**Phase A status (2026-12-14, PLAN.md MI-76).** A1 to A8 and A10 are built and tested. Notes where the build differs from the wording above:
+- A4: no per-secret opt-in was built; the owner decided to refuse outright (macOS server only). `createPlainSecretStore` exists only for tests and the standalone development engine, and a test pins that the desktop program never uses it.
+- A5: the owner chose "warn only", so there is a warning on the export screen and no forced password.
+- A6: `readAttachment` now needs `data.export`, per decision 6 (viewers: screens only); the attachment list shows a viewer the file names without a link.
+- A9: routes in `server.ts` are partly generated (loops over document kinds), so a text scan cannot list them reliably. The control built is behavioural and sits one level down: `viewer-sweep.test.ts` calls every action the service offers as a viewer, with junk input and with valid input for the main writes, and fails if the database changes (exempt actions are named and justified, and must still exist). Mutation checks (permission removed from `updateSettings`, `createAccount`, `createUser`) each make it fail. A route-by-route table of rights and on-network behaviour is still to do.
+- A10: migration 38. A viewer who already held the right and owns a mailbox keeps the flag until the owner next saves that person, which hands the mailbox over on the record.
+
 ### Phase B. Integrity (KP-1 made real)
 
 | Item | Work | Done when |

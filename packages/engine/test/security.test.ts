@@ -36,7 +36,7 @@ async function start(t: { after: (f: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'books-sec-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Security Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
@@ -316,7 +316,7 @@ test('the page server stays inside its folder whatever the address says', async 
   writeFileSync(join(dir, 'ui', 'index.html'), '<p>home</p>');
   writeFileSync(join(dir, 'secret.txt'), 'outside the folder');
   const ws = createWorkspace({ dataDir: data });
-  const server = createServer(createApp(ws, { uiDir: join(dir, 'ui') }));
+  const server = createServer(createApp(ws, { withoutSecret: true, uiDir: join(dir, 'ui') }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); removeDir(data); });
   const port = (server.address() as AddressInfo).port;

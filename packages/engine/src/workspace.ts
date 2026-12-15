@@ -3,7 +3,7 @@
 // validated so a request can never reach outside the company folder.
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyKind, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
@@ -50,12 +50,42 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   let hub = false;
   const nowMs = () => (opts.clock ? opts.clock() : new Date()).getTime();
   /** Wrong file passwords, per file: after a few the file refuses every try for a while, longer each time. The count lives only as long as the program. */
-  const tries = new Map<string, { fails: number; until: number; rounds: number }>();
+  type Lock = { fails: number; until: number; rounds: number };
+  // The counts and waits are kept in a small private file, so quitting and starting the program does not give a guesser a clean slate.
+  const locksPath = join(dataDir, 'private', 'locks.json');
+  const lockMap = new Map<string, Lock>();
+  try {
+    const raw = JSON.parse(readFileSync(locksPath, 'utf8')) as Record<string, Lock>;
+    for (const [k, v] of Object.entries(raw)) if (v && Number.isFinite(v.fails) && Number.isFinite(v.until) && Number.isFinite(v.rounds)) lockMap.set(k, { fails: v.fails, until: v.until, rounds: v.rounds });
+  } catch { /* none yet, or damaged: start clean */ }
+  const saveLocks = () => {
+    try {
+      mkdirSync(join(dataDir, 'private'), { recursive: true, mode: 0o700 });
+      const tmp = `${locksPath}.tmp`;
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(lockMap)), { mode: 0o600 });
+      renameSync(tmp, locksPath);
+    } catch { /* the wait still holds in memory */ }
+  };
+  const tries = {
+    get: (k: string) => lockMap.get(k),
+    set: (k: string, v: Lock) => { lockMap.set(k, v); saveLocks(); },
+    delete: (k: string) => { if (lockMap.delete(k)) saveLocks(); },
+  };
   /** Paths the person has just chosen in the system's file chooser. Only the desktop shell can add one, and each is good once. */
-  const approvedPaths = new Set<string>();
+  /** A choice made in the file chooser counts for a minute, then lapses: a path approved and left alone cannot be used later by something else. */
+  const APPROVAL_MS = 60_000;
+  const timed = () => {
+    const m = new Map<string, number>();
+    return {
+      add: (p: string) => { m.set(p, nowMs() + APPROVAL_MS); },
+      has: (p: string) => { const t = m.get(p); if (t !== undefined && t < nowMs()) { m.delete(p); return false; } return t !== undefined; },
+      delete: (p: string) => { const t = m.get(p); m.delete(p); return t !== undefined && t >= nowMs(); },
+    };
+  };
+  const approvedPaths = timed();
   /** Folders the person has just chosen in the system's folder chooser, each good for one new company. */
-  const approvedFolders = new Set<string>();
-  const approvedBackupFolders = new Set<string>(); // folders chosen in the chooser as a second place for automatic backups
+  const approvedFolders = timed();
+  const approvedBackupFolders = timed(); // folders chosen in the chooser as a second place for automatic backups
 
   /**
    * Companies kept outside the main folder: file name -> the folder that holds it. A company in the main folder is not listed here.
@@ -179,10 +209,10 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       throw new ApiError(429, 'locked', `Too many wrong passwords for this ${what}. Try again in ${secs} seconds.`);
     }
   }
-  function recordWrongPassword(key: string) {
+  function recordWrongPassword(key: string, table: number[] = FILE_LOCK_SECONDS) {
     const n = tries.get(key) ?? { fails: 0, until: 0, rounds: 0 };
     n.fails += 1;
-    if (n.fails >= MAX_FILE_PASSWORD_TRIES) { n.until = nowMs() + FILE_LOCK_SECONDS[Math.min(n.rounds, FILE_LOCK_SECONDS.length - 1)] * 1000; n.fails = 0; n.rounds += 1; }
+    if (n.fails >= MAX_FILE_PASSWORD_TRIES) { n.until = nowMs() + table[Math.min(n.rounds, table.length - 1)] * 1000; n.fails = 0; n.rounds += 1; }
     tries.set(key, n);
   }
 
@@ -240,32 +270,60 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   };
   const hasAdministrator = () => readAdmin() !== null;
   function writeAdmin(a: Admin) {
+    proofs.clear(); // a changed Administrator ends every proof given for the old one
     mkdirSync(join(dataDir, 'private'), { recursive: true, mode: 0o700 });
     const tmp = `${adminPath}.tmp`;
     writeFileSync(tmp, JSON.stringify(a), { mode: 0o600 });
     renameSync(tmp, adminPath);
   }
 
+  // ---- the Administrator's proof ----
+  // The start-up login is not only a screen: it hands out a proof (random, kept here as a hash, in memory only) that the file routes demand
+  // from the window (header x-books-admin) as long as an Administrator exists. Idle 2 hours, 12 hours in all, like a sign-in. Without an
+  // Administrator (first start) nothing is demanded, because there is nobody to prove.
+  const proofs = new Map<string, { born: number; last: number }>();
+  const PROOF_IDLE_MS = 2 * 3600_000, PROOF_MAX_MS = 12 * 3600_000;
+  const proofHash = (t: string) => createHash('sha256').update(t).digest('hex');
+  function issueProof(): string {
+    const now = nowMs();
+    for (const [h, v] of proofs) if (now - v.last > PROOF_IDLE_MS || now - v.born > PROOF_MAX_MS) proofs.delete(h);
+    const t = randomBytes(32).toString('base64url');
+    proofs.set(proofHash(t), { born: now, last: now });
+    return t;
+  }
+  /** Throws unless this is a live proof (or there is no Administrator yet). Every file action calls it first. */
+  function requireAdminProof(proof: string | null | undefined): void {
+    if (!hasAdministrator()) return;
+    const h = proof ? proofHash(proof) : null;
+    const v = h ? proofs.get(h) : undefined;
+    const now = nowMs();
+    if (!h || !v || now - v.last > PROOF_IDLE_MS || now - v.born > PROOF_MAX_MS) {
+      if (h) proofs.delete(h);
+      throw new ApiError(403, 'admin_required', 'Sign in as the Administrator to work with company files.');
+    }
+    v.last = now;
+  }
+
   // ---- the start-up login ----
-  const adminTries = { fails: 0, until: 0 };
+  const ADMIN_LOCK_SECONDS = [30, 300, 900];
   /** Is this the Administrator's own password? Throttled, because it is open before anyone has signed in. */
   function checkAdmin(username: string | null, password: string): Admin {
     const a = readAdmin();
     if (!a) throw new ApiError(404, 'no_administrator', 'No Administrator is set up yet.');
-    if (adminTries.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong passwords. Try again in ${Math.max(1, Math.ceil((adminTries.until - nowMs()) / 1000))} seconds.`);
+    const wait = tries.get('#administrator');
+    if (wait && wait.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong passwords. Try again in ${Math.max(1, Math.ceil((wait.until - nowMs()) / 1000))} seconds.`);
     const ok = (username === null || username.trim().toLowerCase() === a.username.toLowerCase()) && verifyPassword(password, a.passwordHash);
     if (!ok) {
-      adminTries.fails += 1;
-      if (adminTries.fails >= MAX_FILE_PASSWORD_TRIES) { adminTries.until = nowMs() + 30_000; adminTries.fails = 0; }
+      recordWrongPassword('#administrator', ADMIN_LOCK_SECONDS);
       throw new ApiError(401, 'bad_credentials', 'Wrong username or password');
     }
-    adminTries.fails = 0;
+    tries.delete('#administrator');
     return a;
   }
   function appLogin(input: unknown) {
     const c = validate(appLoginInput, input);
     const a = checkAdmin(c.username, c.password);
-    return { username: a.username, name: [a.firstName, a.lastName].filter(Boolean).join(' ') || a.username };
+    return { username: a.username, name: [a.firstName, a.lastName].filter(Boolean).join(' ') || a.username, proof: issueProof() };
   }
 
   // ---- recovery seed ----
@@ -291,22 +349,22 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (key) r.wraps[file] = seal(r, key); else delete r.wraps[file];
     writeRec(r);
   }
-  const seedTries = { fails: 0, until: 0 };
+  const SEED_LOCK_SECONDS = [60, 600, 3600];
   /** Forgot the Administrator password: with the seed, sets a new one in every company and re-encrypts the encrypted files with it. */
   function recover(input: unknown) {
     const p = validate(recoverInput, input);
     const rec = readRec();
     const admin = readAdmin();
     if (!rec || !admin) throw new ApiError(404, 'no_recovery', 'No recovery seed was set up on this computer.');
-    if (seedTries.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong seeds. Try again in ${Math.max(1, Math.ceil((seedTries.until - nowMs()) / 1000))} seconds.`);
+    const seedWait = tries.get('#seed');
+    if (seedWait && seedWait.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong seeds. Try again in ${Math.max(1, Math.ceil((seedWait.until - nowMs()) / 1000))} seconds.`);
     const typed = normalizeSeed(p.seed);
     let priv;
     try { if (!typed) throw new Error('shape'); priv = openWith(rec, typed); } catch {
-      seedTries.fails += 1;
-      if (seedTries.fails >= MAX_FILE_PASSWORD_TRIES) { seedTries.until = nowMs() + 60_000; seedTries.fails = 0; }
+      recordWrongPassword('#seed', SEED_LOCK_SECONDS);
       throw new ApiError(401, 'wrong_seed', 'That is not the recovery seed for this computer. Check each group of four characters.');
     }
-    seedTries.fails = 0;
+    tries.delete('#seed');
     if (p.newPassword.toLowerCase().includes(admin.username.toLowerCase()) && admin.username.length >= 3) throw new ApiError(422, 'validation', 'The password must not contain the username.');
     const hash = hashPassword(p.newPassword);
     const reset: string[] = [];
@@ -534,13 +592,19 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!hasStoredKey(file)) return;
     if (key && secrets.protection() === 'keychain') secrets.set(keyName(file), key); else secrets.delete(keyName(file));
   }
+  /** A password typed to prove one already known to the open file: counted and limited like a wrong guess at opening it, so these routes are no way to guess. */
+  function guardTyped(file: string, typed: string | undefined, key: string, message = 'The password is not right.') {
+    refuseWhileLocked(file, 'file');
+    if (!typed || !sameSecret(typed, key)) { recordWrongPassword(file); throw new ApiError(401, 'wrong_password', message); }
+    tries.delete(file);
+  }
   function autoUnlock(input: unknown) {
     if (!cur) throw new ApiError(423, 'no_company', 'Open a company file first.');
     const p = validate(autoUnlockInput, input);
     if (!p.enabled) { secrets.delete(keyName(cur.file)); return { autoUnlock: false }; }
     if (!cur.key) throw new ApiError(409, 'not_encrypted', 'This company file is not encrypted, so there is no password to keep.');
     if (secrets.protection() !== 'keychain') throw new ApiError(409, 'no_keychain', 'This computer has no operating-system keychain available, so the password cannot be kept safely. Nothing was stored.');
-    if (!p.password || !sameSecret(p.password, cur.key)) throw new ApiError(401, 'wrong_password', 'The password is not right.');
+    guardTyped(cur.file, p.password, cur.key);
     secrets.set(keyName(cur.file), cur.key);
     return { autoUnlock: true };
   }
@@ -571,8 +635,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const p = validate(filePasswordInput, input);
     const pw = validate(passwordField, p.newPassword);
     const encrypted = !!cur.key;
-    if (encrypted && (!p.currentPassword || !sameSecret(p.currentPassword, cur.key!)))
-      throw new ApiError(401, 'wrong_password', 'The current password is not right.');
+    if (encrypted) guardTyped(cur.file, p.currentPassword, cur.key!, 'The current password is not right.');
     changeKey(cur.db, pw);
     cur.key = pw;
     rememberKey(cur.file, pw);
@@ -584,7 +647,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (!cur) throw new ApiError(423, 'no_company', 'Open a company file first.');
     const p = validate(filePasswordInput, input);
     if (!cur.key) throw new ApiError(409, 'not_encrypted', 'This company file is not encrypted.');
-    if (!p.currentPassword || !sameSecret(p.currentPassword, cur.key)) throw new ApiError(401, 'wrong_password', 'The current password is not right.');
+    guardTyped(cur.file, p.currentPassword, cur.key, 'The current password is not right.');
     changeKey(cur.db, null);
     cur.key = undefined;
     rememberKey(cur.file, undefined);
@@ -630,7 +693,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
     openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, hasAdministrator, appLogin, autoUnlock, unlockStored, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
+    dataDir, secrets, hasAdministrator, appLogin, requireAdminProof, autoUnlock, unlockStored, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

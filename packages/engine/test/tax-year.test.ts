@@ -1,5 +1,6 @@
 // The tax category of an account and the tax-year report (PLAN.md MI-66).
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.ts';
 import { createService, type Service } from '../src/service.ts';
@@ -76,7 +77,7 @@ test('the database itself refuses a category that does not fit, even around the 
 });
 
 function books() {
-  const { svc, acct } = setup('2026-03-01');
+  const { svc, acct, db } = setup('2026-03-01');
   svc.setTaxCategory(byCode(svc, '6800').id, { taxCategory: '24a' });
   svc.setTaxCategory(byCode(svc, '6100').id, { taxCategory: '22' });
   post(svc, acct, '2025-01-02', '1000', '3000', '5000');
@@ -88,7 +89,7 @@ function books() {
   post(svc, acct, '2025-11-01', '6800', '1000', '60');
   post(svc, acct, '2024-12-31', '1000', '4000', '999'); // the year before: never in 2025
   post(svc, acct, '2026-01-02', '1000', '4000', '888'); // the year after
-  return { svc, acct };
+  return { svc, acct, db };
 }
 
 test('the report groups posted figures by tax category and keeps other years and uncategorised accounts out of every line', () => {
@@ -193,7 +194,7 @@ import { createServer, fetch } from './secure.ts';
 test('over HTTP the report reads every open company, but only as someone signed in to THAT company', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'books-tax-'));
   const ws = createWorkspace({ dataDir: dir });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;
@@ -240,4 +241,29 @@ test('over HTTP the report reads every open company, but only as someone signed 
   assert.equal(csv.status, 200);
   assert.match(csv.text, /Business Co[\s\S]*Profit and Loss/);
   assert.equal((await call('POST', '/api/tax/export', { file: biz.file, signIns: {}, year: 2025 }, per.token)).status, 401);
+});
+
+test('SEC-6: documents, attachments and the tax export are for those who may export data; a mail document only once it is released', () => {
+  const { svc, db, acct } = books();
+  const PDF = Buffer.from('%PDF-1.4\n% receipt\n%%EOF\n');
+  const entry = svc.listEntries('posted').find((e) => e.memo === 'client A')!;
+  const att = svc.addAttachment({ parentKind: 'journal_entry', parentId: entry.id, filename: 'contract.pdf', contentBase64: PDF.toString('base64') }) as any;
+  const ownerPw = 'the first passphrase of all';
+  svc.setPassword('user-owner', { newPassword: ownerPw }); svc.setAutoSignIn(null);
+  const vw = svc.createUser({ username: 'vic', role: 'viewer', password: 'a long enough passphrase' });
+  const bk = svc.createUser({ username: 'bea', role: 'bookkeeper', password: 'a long enough passphrase' });
+  const asViewer = (fn: () => unknown) => svc.as(vw.id, () => code(fn));
+  assert.equal(asViewer(() => svc.taxDocument({ kind: 'attachment', id: att.id })), 'forbidden');
+  assert.equal(asViewer(() => svc.taxDocument({ kind: 'mail', id: 'x' })), 'forbidden');
+  assert.equal(asViewer(() => svc.readAttachment(att.id)), 'forbidden');
+  assert.equal(asViewer(() => svc.taxReportExport({ year: 2025 })), 'forbidden');
+  assert.equal(svc.as(bk.id, () => code(() => svc.taxDocument({ kind: 'attachment', id: att.id }))), 'no error', 'a bookkeeper may');
+  // a stored mail document that no released capture points at (held, rejected or loose) is not handed over, even to the owner, from here
+  const bytes = Buffer.from('%PDF-1.4\n% mail\n%%EOF\n');
+  const docId = 'mail-doc-1';
+  db.prepare('INSERT INTO mail_documents(id, filename, content_type, size, sha256, data, created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(docId, 'invoice.pdf', 'application/pdf', bytes.length, createHash('sha256').update(bytes).digest('hex'), bytes, '2026-03-01T00:00:00.000Z');
+  assert.equal(svc.as(bk.id, () => code(() => svc.taxDocument({ kind: 'mail', id: docId }))), 'not_found');
+  assert.equal(code(() => svc.taxDocument({ kind: 'mail', id: docId })), 'not_found');
+  void acct;
 });

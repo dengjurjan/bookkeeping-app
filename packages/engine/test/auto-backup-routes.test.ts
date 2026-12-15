@@ -22,7 +22,7 @@ async function world() {
     svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW });
     svc.createUser({ username: 'vic', role: 'viewer', password: PW });
   });
-  const app = createServer(createApp(ws));
+  const app = createServer(createApp(ws, { withoutSecret: true }));
   const port = await new Promise<number>((r) => app.listen(0, '127.0.0.1', () => r((app.address() as AddressInfo).port)));
   const call = (method: string, path: string, token?: string, body?: unknown) => fetch(`https://127.0.0.1:${port}${path}`, {
     method, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body),

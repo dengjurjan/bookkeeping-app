@@ -118,7 +118,8 @@ test('attachments: viewers read but cannot add or delete', () => {
   const vw = svc.createUser({ username: 'vic', name: 'Vic', role: 'viewer', password: PASS });
   assert.equal(svc.as(vw.id, () => code(() => svc.addAttachment({ parentKind: 'invoice', parentId: inv.id, filename: 'b.txt', contentBase64: b64(Buffer.from('x')) }))), 'forbidden');
   assert.equal(svc.as(vw.id, () => code(() => svc.deleteAttachment(a.id))), 'forbidden');
-  assert.ok(svc.as(vw.id, () => svc.readAttachment(a.id)).bytes.length > 0);
+  assert.equal(svc.as(vw.id, () => code(() => svc.readAttachment(a.id))), 'forbidden', 'a viewer sees that a file is attached but does not take it out (SEC-6)');
+  assert.ok(svc.readAttachment(a.id).bytes.length > 0, 'the owner can');
 });
 
 // ================================================================= recurring
@@ -506,7 +507,7 @@ test('HTTP: a large upload gets through, downloads are safe, CSV and the full ex
   const dir = mkdtempSync(join(tmpdir(), 'books-httpm7-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Http M7 Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

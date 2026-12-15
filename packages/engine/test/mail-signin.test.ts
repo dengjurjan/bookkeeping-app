@@ -21,7 +21,7 @@ function world(opts: { vault?: boolean } = {}) {
   const mk = (username: string, role: 'owner' | 'bookkeeper' | 'viewer', connector = false) => svc.createUser({ username, role, password: PW, connector }).id;
   const ann = mk('annie', 'bookkeeper', true);
   const bo = mk('bobby', 'bookkeeper');
-  const vc = mk('victor', 'viewer', true);
+  const vc = mk('victor', 'bookkeeper', true);
   const OWNER = 'user-owner';
   const as = <T>(id: string, fn: () => T) => svc.as(id, fn);
   const wait = (seconds: number) => { now += seconds * 1000; };

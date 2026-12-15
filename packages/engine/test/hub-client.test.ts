@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { createHub, CERT_WARN_DAYS } from '../src/hub.ts';
-import { createSecretStore } from '../src/secrets.ts';
+import { createPlainSecretStore, createSecretStore } from '../src/secrets.ts';
 import { startNetworkListener, type NetworkListener } from '../src/network.ts';
 import { makeCertificate, fingerprintOf } from '../src/tls.ts';
 import { createHubClient, HubConnectError, judgeServerCertificate, normalizeFingerprint } from '../src/hub-client.ts';
@@ -43,14 +43,14 @@ async function hubWorld() {
   const svc = ws.service!;
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); });
   const hub = createHub({ dir: join(dir, 'private') });
-  const secrets = createSecretStore(join(dir, 'private'));
+  const secrets = createPlainSecretStore(join(dir, 'private'));
   const net: NetworkListener = (await startNetworkListener({
     settings: { enabled: true, port: 0 }, secrets, bind: '127.0.0.1', hosts: ['127.0.0.1'],
     handler: createApp(ws, { hub, channel: 'network', allowedHosts: () => ['127.0.0.1', 'localhost'] }), prepare: () => ws.setHubMode(true),
     onState: (r) => hub.setRunning(!!r, r?.fingerprint, r ?? undefined),
   }))!;
   // the owner's side: the server's own window, on its loopback listener
-  const loop = createHttpsServer({ key: mine.key, cert: mine.cert }, createApp(ws, { hub }));
+  const loop = createHttpsServer({ key: mine.key, cert: mine.cert }, createApp(ws, { withoutSecret: true, hub }));
   await new Promise<void>((r) => loop.listen(0, '127.0.0.1', r));
   return {
     dir, ws, svc, hub, net, port: net.port, loop,
@@ -259,7 +259,7 @@ test('the owner is warned 90 days before the certificate ends, and when it has e
 
 test('a half-finished renewal (certificate and key that do not match) stops the server instead of starting one nobody can pin', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'books-certpair-'));
-  const secrets = createSecretStore(dir);
+  const secrets = createPlainSecretStore(dir);
   const a = makeCertificate({ years: 5, commonName: 'a', hosts: ['127.0.0.1'] });
   const b = makeCertificate({ years: 5, commonName: 'b', hosts: ['127.0.0.1'] });
   secrets.set('network.cert', a.cert); secrets.set('network.key', b.key);

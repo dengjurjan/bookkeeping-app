@@ -520,7 +520,7 @@ test('the routes: preview, import, list, decide, original file, remove; errors c
   const dir = mkdtempSync(join(tmpdir(), 'books-bank-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Http Bank Co' });
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); removeDir(dir); });
   const port = (server.address() as AddressInfo).port;

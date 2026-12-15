@@ -7,6 +7,7 @@
 //    (parseAnswers in ai-suggest.ts: only an offered account, not the bank account itself, fitting the direction of the money);
 //  - the key is used only in a request header and never appears in an error, a log or an answer;
 //  - no redirects, a time limit, a cap on the size of the answer, and a cap on lines per request and per search.
+import { acceptableServiceUrl } from './lockdown.ts';
 import type { AcctRef, WaitingLine } from './bank-suggest.ts';
 
 export type CloudProvider = 'anthropic' | 'openai';
@@ -19,7 +20,11 @@ export const PROVIDER_INFO: Record<CloudProvider, { label: string; keyUrl: strin
 };
 
 /** Where to call. The environment can point it elsewhere (tests stand a local server in the place of the real one); a person cannot. */
-const baseUrl = (p: CloudProvider) => (p === 'anthropic' ? process.env.BOOKS_ANTHROPIC_URL ?? 'https://api.anthropic.com' : process.env.BOOKS_OPENAI_URL ?? 'https://api.openai.com').replace(/\/+$/, '');
+const baseUrl = (p: CloudProvider) => {
+  const real = p === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com';
+  const given = p === 'anthropic' ? process.env.BOOKS_ANTHROPIC_URL : process.env.BOOKS_OPENAI_URL;
+  return (given && acceptableServiceUrl(given) ? given : real).replace(/\/+$/, ''); // a stand-in that is not encrypted (or not this computer) is ignored
+};
 
 export type CloudFailure = 'rejected' | 'rate_limited' | 'unreachable' | 'failed';
 export class CloudError extends Error {

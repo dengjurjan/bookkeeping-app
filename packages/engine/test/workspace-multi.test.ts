@@ -143,7 +143,7 @@ test('over HTTP: a background company can be closed, the active one and an unkno
   const { ws, done } = world();
   const a = ws.create({ name: 'Business Co' }).file as string;
   const b = ws.create({ name: 'Personal Co' }).file as string;
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); done(); });
   const port = (server.address() as AddressInfo).port;

@@ -15,12 +15,15 @@ import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
+import { scrubOverrides } from '../../engine/src/lockdown.ts';
 import { createHubControl, startNetworkListener } from '../../engine/src/network.ts';
 import { announce } from '../../engine/src/discovery.ts';
 import { createHub } from '../../engine/src/hub.ts';
 import { createShellApp, type AppMode, type SpokeLink } from '../../engine/src/spoke.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
+// A packaged program does not obey the environment's development settings (where the OCR tool or the AI service is, where the data lives).
+if (app.isPackaged) scrubOverrides();
 const PRODUCT = process.env.BOOKS_PRODUCT_NAME || 'Bookkeeping';
 const IS_DEV = !app.isPackaged && process.env.BOOKS_DESKTOP_DEV === '1';
 

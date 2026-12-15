@@ -1,5 +1,6 @@
 // The UI only talks to the engine through this file. It never touches the database
 // and never does accounting math: totals, balances and checks all come from the engine.
+import { appAdmin } from './appAdmin';
 export type Issue = { path: string; message: string };
 
 /** Present only inside the desktop app. The screens use it for things a web page cannot do, like choosing a file on the computer. */
@@ -41,13 +42,34 @@ export const takePendingSignIn = (): string | null => { const t = pendingSignIn;
 /** Tells the app that sign-in or the open company changed under it, so it can show the right screen. */
 const notify = (kind: 'auth' | 'company') => window.dispatchEvent(new Event(`books:${kind}`));
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** File actions (list, open, new, backups, restore, delete) need the Administrator's proof, which the engine hands out at the start-up login. */
+const FILE_ACTION = /^\/api\/company\/(files$|new$|open$|backups|restore$|delete$)/;
+/** The proof for file actions: the one held, or a fresh one asked for with the Administrator's name and password kept in this window's memory. */
+export async function adminProof(fresh = false): Promise<string | null> {
+  if (!fresh && appAdmin.proof()) return appAdmin.proof();
+  if (!appAdmin.has()) return null;
+  try {
+    const r = await fetch('/api/company/app-login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: appAdmin.username(), password: appAdmin.password() }) });
+    const j = await r.json().catch(() => null) as { proof?: string } | null;
+    if (r.ok && j?.proof) { appAdmin.setProof(j.proof); return j.proof; }
+  } catch { /* the call below reports it */ }
+  appAdmin.setProof(null);
+  return null;
+}
+
+let stepUpAsk: ((wrong: boolean) => Promise<string | null>) | null = null;
+/** The dialog that asks for the person's own password registers itself here (see StepUp.tsx). */
+export const setStepUpAsk = (f: typeof stepUpAsk) => { stepUpAsk = f; };
+type Retry = { proof?: boolean; confirm?: string };
+
+export async function api<T>(method: string, path: string, body?: unknown, retry: Retry = {}): Promise<T> {
   const token = getToken();
+  const proof = FILE_ACTION.test(path) ? await adminProof(!!retry.proof) : null;
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { authorization: `Bearer ${token}` } : {}), ...(proof ? { 'x-books-admin': proof } : {}), ...(retry.confirm ? { 'x-books-confirm': retry.confirm } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -57,6 +79,12 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   if (!res.ok) {
     const e = data?.error;
     const code = e?.code ?? 'error';
+    if (res.status === 403 && code === 'admin_required' && !retry.proof && appAdmin.has()) return api<T>(method, path, body, { ...retry, proof: true });
+    if (res.status === 401 && (code === 'step_up_required' || code === 'step_up_failed') && stepUpAsk) {
+      const pw = await stepUpAsk(code === 'step_up_failed');
+      if (pw) return api<T>(method, path, body, { ...retry, confirm: pw });
+      throw new ApiFailure('step_up_cancelled', 'Cancelled. Nothing was changed.');
+    } // the proof ended (idle, restart): ask for a new one once
     if (res.status === 401 && (code === 'login_required' || code === 'session_expired')) { setToken(null); notify('auth'); }
     if (res.status === 423) notify('company');
     if (code === 'device_removed') window.dispatchEvent(new Event('books:link')); // spoke mode: the server no longer knows this computer
@@ -66,10 +94,16 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 }
 
 /** Downloads a file the engine serves (a backup). A plain link cannot carry the sign-in token. */
-export async function downloadFile(path: string, filename: string) {
+export async function downloadFile(path: string, filename: string, confirm?: string): Promise<void> {
   const token = getToken();
-  const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
-  if (!res.ok) throw new ApiFailure('download_failed', 'The download failed');
+  const proof = FILE_ACTION.test(path) ? await adminProof() : null;
+  const res = await fetch(path, { headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(proof ? { 'x-books-admin': proof } : {}), ...(confirm ? { 'x-books-confirm': confirm } : {}) } });
+  if (!res.ok) {
+    const j = await res.json().catch(() => null) as { error?: { code?: string } } | null;
+    const c = j?.error?.code;
+    if (res.status === 401 && (c === 'step_up_required' || c === 'step_up_failed') && stepUpAsk) { const pw = await stepUpAsk(c === 'step_up_failed'); if (pw) return downloadFile(path, filename, pw);  throw new ApiFailure('step_up_cancelled', 'Cancelled. Nothing was done.'); }
+    throw new ApiFailure('download_failed', 'The download failed');
+  }
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
@@ -77,11 +111,13 @@ export async function downloadFile(path: string, filename: string) {
 }
 
 /** Like downloadFile, but sends a body, so a password never travels in the address. The file name comes from the engine. */
-export async function downloadFilePost(path: string, body: unknown, fallbackName: string) {
+export async function downloadFilePost(path: string, body: unknown, fallbackName: string, confirm?: string): Promise<void> {
   const token = getToken();
-  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(confirm ? { 'x-books-confirm': confirm } : {}) }, body: JSON.stringify(body) });
   if (!res.ok) {
-    const j = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+    const j = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    const c = j?.error?.code;
+    if (res.status === 401 && (c === 'step_up_required' || c === 'step_up_failed') && stepUpAsk) { const pw = await stepUpAsk(c === 'step_up_failed'); if (pw) return downloadFilePost(path, body, fallbackName, pw);  throw new ApiFailure('step_up_cancelled', 'Cancelled. Nothing was done.'); }
     throw new ApiFailure('download_failed', j?.error?.message ?? 'The download failed');
   }
   const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;

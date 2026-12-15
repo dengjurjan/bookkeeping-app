@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
-import { secureOwner } from './support.ts';
+import { OWNER_PW, secureOwner } from './support.ts';
 
 const PW = 'a long enough passphrase';
 function company() {
@@ -42,7 +42,7 @@ test('signing out, a new password, deactivating and a changed role each end that
   svc.logout(a1);
   assert.equal(who(a1), null);
   assert.equal(who(a2), 'annie', 'only that one sign-in ended');
-  svc.as('user-owner', () => svc.setPassword(ann.id, { newPassword: 'another long passphrase 7' }));
+  svc.as('user-owner', () => svc.setPassword(ann.id, { newPassword: 'another long passphrase 7' }, OWNER_PW));
   assert.equal(who(a2), null, 'a new password ends every sign-in');
   const a3 = svc.login({ username: 'annie', password: 'another long passphrase 7' }).token;
   svc.as('user-owner', () => svc.updateUser(ann.id, { role: 'viewer' }));

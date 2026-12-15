@@ -95,7 +95,7 @@ test('the developer log never holds a password, a token or a file password', asy
   const dir = tmp(t);
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: NAME });
-  const app = createApp(ws, { devLog: true });
+  const app = createApp(ws, { withoutSecret: true, devLog: true });
   const server = createServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); });

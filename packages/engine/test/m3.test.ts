@@ -9,7 +9,7 @@ import { EncryptedFileError, MIGRATIONS, WrongPasswordError, changeKey, isEncryp
 import { createService, type Service } from '../src/service.ts';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
-import { secureOwner } from './support.ts';
+import { OWNER_PW, secureOwner } from './support.ts';
 import { removeDir } from './remove-dir.ts';
 import { createServer, request, fetch } from './secure.ts';
 
@@ -151,7 +151,7 @@ test('there is always one active owner, and users are never deleted', () => {
   assert.throws(() => db.prepare("UPDATE users SET active = 0 WHERE id = 'user-owner'").run(), /at least one active owner/);
   assert.throws(() => db.prepare('DELETE FROM users').run(), /cannot be deleted/);
   secureOwner(svc);
-  const second = svc.createUser({ username: 'sam', name: 'Sam', role: 'owner', password: PW });
+  const second = svc.createUser({ username: 'sam', name: 'Sam', role: 'owner', password: PW }, PW);
   svc.updateUser(second.id, { role: 'viewer' }); // fine: another owner remains
   assert.equal(svc.listUsers().find((u) => u.id === second.id)!.role, 'viewer');
 });
@@ -247,7 +247,7 @@ test('changing a role or a password ends that user\'s sessions', () => {
   const { svc } = service();
   const { bk } = team(svc);
   const a = svc.login({ username: 'bea', password: PW }).token;
-  svc.setPassword(bk.id, { newPassword: PW2 }); // owner resets
+  svc.setPassword(bk.id, { newPassword: PW2 }, OWNER_PW); // owner resets
   assert.equal(svc.userForToken(a), null);
   const b = svc.login({ username: 'bea', password: PW2 }).token;
   svc.updateUser(bk.id, { role: 'viewer' });
@@ -473,7 +473,7 @@ test('a new company can be created already encrypted', (t) => {
 async function startServer(t: { after: (f: () => void) => void }, dir: string, prepare?: (ws: ReturnType<typeof createWorkspace>) => void) {
   const ws = createWorkspace({ dataDir: dir });
   prepare?.(ws);
-  const server = createServer(createApp(ws, { devLog: true }));
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   t.after(() => { server.close(); ws.close(); });
   const port = (server.address() as AddressInfo).port;

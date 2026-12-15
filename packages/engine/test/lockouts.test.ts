@@ -22,7 +22,7 @@ async function world() {
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); });
   const hub = createHub({ dir: join(dir, 'private') });
   ws.setHubMode(true); hub.setRunning(true, FP);
-  const loop = createServer(createApp(ws, { hub }));
+  const loop = createServer(createApp(ws, { withoutSecret: true, hub }));
   const net = createServer(createApp(ws, { hub, channel: 'network', allowedHosts: () => ['127.0.0.1'] }));
   const listen = (s: ReturnType<typeof createServer>) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
   const lp = await listen(loop), np = await listen(net);
@@ -73,7 +73,7 @@ test('wrong passwords at the server\'s own window still lock as before', async (
 
 test('the developer log never keeps a join code or a credential', async () => {
   const w = await world();
-  const dev = createServer(createApp(w.ws, { hub: w.hub, devLog: true }));
+  const dev = createServer(createApp(w.ws, { withoutSecret: true, hub: w.hub, devLog: true }));
   const port = await new Promise<number>((r) => dev.listen(0, '127.0.0.1', () => r((dev.address() as AddressInfo).port)));
   const J = (method: string, path: string, token?: string, body?: unknown) => fetch(`https://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => r.json() as Promise<any>);
   const owner = (await J('POST', '/api/session/login', undefined, { username: 'owner', password: PW })).token;

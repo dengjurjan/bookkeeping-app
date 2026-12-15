@@ -88,7 +88,7 @@ test('the engine refuses a request that did not arrive over TLS, whatever server
   const dir = mkdtempSync(join(tmpdir(), 'books-plain-'));
   const ws = createWorkspace({ dataDir: dir });
   ws.create({ name: 'Plain Co' });
-  const server = createPlain(createApp(ws)); // someone wires the engine to a plain server by mistake
+  const server = createPlain(createApp(ws, { withoutSecret: true })); // someone wires the engine to a plain server by mistake
   const port = await new Promise<number>((r) => server.listen(0, '127.0.0.1', () => r((server.address() as AddressInfo).port)));
   t.after(() => { server.close(); server.closeAllConnections(); ws.close(); removeDir(dir); });
   const status = (path: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {

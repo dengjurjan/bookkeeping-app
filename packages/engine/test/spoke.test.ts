@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { createHub } from '../src/hub.ts';
-import { createSecretStore } from '../src/secrets.ts';
+import { createPlainSecretStore, createSecretStore } from '../src/secrets.ts';
 import { startNetworkListener, type NetworkListener } from '../src/network.ts';
 import type { Discovered } from '../src/discovery.ts';
 import { createShellApp, parseAddress, type SpokeLink, type AppMode } from '../src/spoke.ts';
@@ -28,7 +28,7 @@ async function world() {
   const svc = ws.service!;
   svc.as('user-owner', () => { svc.setPassword('user-owner', { newPassword: PW }); svc.setAutoSignIn(null); svc.createUser({ username: 'bea', role: 'bookkeeper', password: PW }); });
   const hub = createHub({ dir: join(dir, 'private') });
-  const secrets = createSecretStore(join(dir, 'private'));
+  const secrets = createPlainSecretStore(join(dir, 'private'));
   const hubPort = await freePort();
   const startNet = async () => (await startNetworkListener({
     settings: { enabled: true, port: hubPort }, secrets, bind: '127.0.0.1', hosts: ['127.0.0.1'],
@@ -37,7 +37,7 @@ async function world() {
   }))!;
   let net: NetworkListener = await startNet();
   // the server's own window, to make join codes the way its owner would
-  const ownerApp = createServer(createApp(ws, { hub }));
+  const ownerApp = createServer(createApp(ws, { withoutSecret: true, hub }));
   await new Promise<void>((r) => ownerApp.listen(0, '127.0.0.1', r));
   const O = async (method: string, path: string, token?: string, body?: unknown) => {
     const r = await fetch(`https://127.0.0.1:${(ownerApp.address() as AddressInfo).port}${path}`, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });

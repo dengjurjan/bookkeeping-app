@@ -215,7 +215,7 @@ function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (nam
     if (busy || weak) return;
     setBusy(true); setError(null); setIssues([]);
     try {
-      await api('POST', '/api/users', { ...form, password: form.password || undefined });
+      await api('POST', '/api/users', { ...form, connector: form.role === 'bookkeeper' && form.connector, password: form.password || undefined });
       onAdded(form.firstName.trim() && form.lastName.trim() ? `${form.firstName.trim()} ${form.lastName.trim()}` : form.username);
     } catch (e) { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); setBusy(false); }
   };
@@ -231,7 +231,7 @@ function NewUserModal({ onClose, onAdded }: { onClose: () => void; onAdded: (nam
         </div>
         <div style={{ marginTop: 10 }}><label className="f">Password (12 or more characters)</label><Field bare error={iss('password') ?? weak ?? undefined}><PasswordInput placeholder="12 or more characters" autoComplete="new-password" style={{ width: '100%' }} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field></div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[form.role]}</p>
-        {form.role !== 'owner' && <div style={{ marginTop: 10 }}><Toggle checked={form.connector} onChange={(v) => setForm({ ...form, connector: v })} label="May connect a mailbox" /></div>}
+        {form.role === 'bookkeeper' && <div style={{ marginTop: 10 }}><Toggle checked={form.connector} onChange={(v) => setForm({ ...form, connector: v })} label="May connect a mailbox" /></div>}
         <ModalActions>
           <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
           <span className="spacer" />
@@ -264,7 +264,7 @@ function UserView({ user: u, me, tab, whyNot, run, onProfile }: { user: PublicUs
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{roleHelp[u.role]}</p>
         <div style={{ marginTop: 16 }}>
-          {u.role === 'owner' ? <p className="muted" style={{ margin: 0 }}>Owners may always connect a mailbox.</p> : (
+          {u.role === 'owner' ? <p className="muted" style={{ margin: 0 }}>Owners may always connect a mailbox.</p> : u.role === 'viewer' ? <p className="muted" style={{ margin: 0 }}>Viewers see screens only and cannot connect a mailbox.</p> : (
             <>
               <Toggle checked={u.connector} label="May connect a mailbox" onChange={(v) => run(() => api('PUT', `/api/users/${u.id}`, { connector: v }), v ? `${u.name} may now connect a mailbox.` : `${u.name} may no longer connect a mailbox. Any mailbox they looked after went to the owner.`)} />
               <p className="muted" style={{ margin: '4px 0 0' }}>Lets this person connect a Microsoft mailbox and review what it captures. It does not change what else they can see. Turning it off, or deactivating them, hands any mailbox they look after to the owner first, and capture keeps running.</p>

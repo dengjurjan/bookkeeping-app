@@ -13,6 +13,7 @@
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
 import { calculateReturn } from './tax-calc/assemble.ts';
 import { hasSpouse, parseAmount } from '../../shared/src/index.ts';
+import { createPlainSecretStore } from './secrets.ts';
 import { stepStatus, STEPS_NOT_BUILT } from './tax-calc/steps.ts';
 import { readTaxDocument } from './tax-docs/index.ts';
 import { PdfProblem } from './pdf-text.ts';
@@ -184,8 +185,23 @@ function presenceOf(workspace: Workspace) {
   return m;
 }
 
+/**
+ * The message to show for an error that came from the database, or null when it is not one the person should see (then it is an internal error).
+ * Decided by what kind of error it is, never by what its words say: the books' own triggers raise SQLITE_CONSTRAINT_TRIGGER with a sentence written
+ * for people; every other constraint (CHECK, NOT NULL, UNIQUE, FOREIGN KEY) gets the general sentence.
+ */
+export function databaseRule(e: unknown): string | null {
+  if (!(e instanceof Error)) return null;
+  const code = (e as { code?: unknown }).code;
+  if (typeof code !== 'string' || !code.startsWith('SQLITE_CONSTRAINT')) return null;
+  if (code === 'SQLITE_CONSTRAINT_TRIGGER') return e.message.replace(/^.*?:\s*/, '').slice(0, 300);
+  return 'The books\' safeguards refused that change. Check the values and try again.';
+}
+
 export function createApp(workspace: Workspace, opts: {
   devLog?: boolean; uiDir?: string; secret?: string;
+  /** TESTS ONLY: serve the loopback side with no shell secret. Without a secret (or this) createApp refuses to start, so a missing secret can never open every route by accident. */
+  withoutSecret?: boolean;
   /** The devices and join codes of this computer. Needed for the network side; on the loopback side it enables the owner's device screens. */
   hub?: Hub;
   /** Turns the network listener on and off (loopback side only; the owner's screen). Without it the switch is the file hub.json alone. */
@@ -196,6 +212,7 @@ export function createApp(workspace: Workspace, opts: {
   allowedHosts?: () => string[];
 } = {}) {
   const network = opts.channel === 'network';
+  if (!network && !opts.secret && !opts.withoutSecret) throw new Error('The program needs its shell secret to serve the loopback side');
   if (network && !opts.hub) throw new Error('The network side needs the list of devices');
   // Who has the app open right now: the last time each signed-in person's screen asked for anything. Kept in memory only; it is never saved.
   // The loopback listener and the network listener are separate apps over one workspace, so the list belongs to the workspace.
@@ -501,9 +518,9 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/sessions/sign-out-others') return service.signOutOthers(token);
     if (method === 'POST' && (m = path.match(/^\/api\/users\/([\w-]{1,64})\/sign-out$/))) return service.endSessionsOf(m[1]);
     if (method === 'GET' && path === '/api/users') return service.listUsers();
-    if (method === 'POST' && path === '/api/users') return service.createUser(body);
-    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})$/)) && method === 'PUT') return service.updateUser(m[1], body);
-    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/password$/)) && method === 'POST') return service.setPassword(m[1], body);
+    if (method === 'POST' && path === '/api/users') return service.createUser(body, reqConfirm);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})$/)) && method === 'PUT') return service.updateUser(m[1], body, reqConfirm);
+    if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/password$/)) && method === 'POST') return service.setPassword(m[1], body, reqConfirm);
     if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/profile$/)) && method === 'PUT') return service.updateProfile(m[1], body);
     if ((m = path.match(/^\/api\/users\/([\w-]{1,64})\/avatar$/))) {
       if (method === 'PUT') return service.setAvatar(m[1], body);
@@ -646,7 +663,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/recurring/${ID}/run`))) return service.runRecurring(m[1]);
     if (method === 'GET' && (m = at(`/api/recurring/${ID}/runs`))) return service.listRecurringRuns(m[1]);
     if (method === 'GET' && path === '/api/export') return service.exportNames();
-    if ((method === 'GET' || method === 'POST') && path === '/api/export/full') { const z = service.exportFull(method === 'POST' ? body : undefined); return { binary: z.bytes, filename: z.filename, contentType: z.sealed ? 'application/octet-stream' : 'application/zip' } satisfies Binary; }
+    if ((method === 'GET' || method === 'POST') && path === '/api/export/full') { service.requirePerm('files.manage'); service.confirmSelf(reqConfirm, 'full_export'); const z = service.exportFull(method === 'POST' ? body : undefined); return { binary: z.bytes, filename: z.filename, contentType: z.sealed ? 'application/octet-stream' : 'application/zip' } satisfies Binary; }
     if (method === 'GET' && (m = at(`/api/export/csv/([a-z_]{1,40})`))) { const c = service.exportCsv(m[1], Object.fromEntries(query)); return { binary: Buffer.from(c.csv, 'utf8'), filename: c.filename, contentType: 'text/csv; charset=utf-8' } satisfies Binary; }
     if (method === 'GET' && path === '/api/import') return service.importInfo();
     if (method === 'POST' && (m = at(`/api/import/([a-z_]{1,40})/(preview|run)`))) {
@@ -778,6 +795,9 @@ export function createApp(workspace: Workspace, opts: {
     // company file actions that need the files.manage permission
     if (path.startsWith('/api/company/')) {
       service.requirePerm('files.manage');
+      // Backups, restore and delete reach every company on this computer (the backups folder is shared), so the company's own owner is not
+      // enough: the Administrator's proof is demanded as well (the proof of the start-up login, sent by the window).
+      if (/^\/api\/company\/(backups(\/|$)|restore$|delete$)/.test(path)) workspace.requireAdminProof(reqProof);
       if (method === 'GET' && path === '/api/company/backups') return workspace.listBackups();
       if (method === 'GET' && path === '/api/company/backup-settings') return workspace.auto.status();
       if (method === 'PUT' && path === '/api/company/backup-settings') return workspace.auto.configure(body, userId);
@@ -815,6 +835,7 @@ export function createApp(workspace: Workspace, opts: {
         service.logFileEvent('company_deleted', { file: r.file, name: r.name, backup: r.backup });
         return r;
       }
+      if (method === 'POST' && (path === '/api/company/password' || path === '/api/company/password/remove')) service.confirmSelf(reqConfirm, path.endsWith('remove') ? 'encryption_removed' : 'encryption_changed');
       if (method === 'POST' && path === '/api/company/password') {
         const r = workspace.setPassword(body);
         service.logFileEvent(r.changed ? 'password_changed' : 'encryption_enabled', {});
@@ -836,6 +857,12 @@ export function createApp(workspace: Workspace, opts: {
    * log everyone out by creating a company. While a company is open, nobody who has not signed in to it can use these routes at all.
    * Only when no company is open (first start, or a file that still waits for its password) can anyone choose a file.
    */
+  /** The Administrator proof carried by the request now being handled (routes run synchronously, so one slot is enough). */
+  let reqProof: string | null = null;
+  /** The signed-in person's own password, sent again for an action that asks for it (header x-books-confirm). Never logged: the request log keeps the body only, no headers. */
+  let reqConfirm: string | null = null;
+  const confirmOf = (req: IncomingMessage): string | null => { const h = req.headers['x-books-confirm']; return typeof h === 'string' && h.length > 0 && h.length <= 400 ? h : null; };
+  const proofOf = (req: IncomingMessage): string | null => { const h = req.headers['x-books-admin']; return typeof h === 'string' && h.length <= 200 ? h : null; };
   function companyRoute(req: IncomingMessage, method: string, path: string, body: unknown): unknown | undefined {
     const isInfo = method === 'GET' && path === '/api/company';
     const isFiles = method === 'GET' && path === '/api/company/files';
@@ -856,6 +883,9 @@ export function createApp(workspace: Workspace, opts: {
       if (network) throw new ApiError(403, 'forbidden', 'Recovery can only be done on this computer.');
       return workspace.recover(body);
     }
+    // Listing, opening and making company files: the Administrator's proof first (not for the plain info, the close, or the first start,
+    // when there is no Administrator yet).
+    if (isFiles || path === '/api/company/new' || path === '/api/company/open') workspace.requireAdminProof(proofOf(req));
     const service = workspace.service;
     let who: SessionUser | null = null;
     if (service) who = whoIs(service, req).user;
@@ -875,7 +905,11 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (isFiles) return workspace.listFiles();
     if (isFolder) return { folder: workspace.dataDir };
-    if (isAutoUnlock) { if (network) throw new ApiError(403, 'forbidden', 'This can only be changed on the computer that holds the files.'); return workspace.autoUnlock(body); }
+    if (isAutoUnlock) {
+      if (network) throw new ApiError(403, 'forbidden', 'This can only be changed on the computer that holds the files.');
+      if (service && who) service.as(who.id, () => service.confirmSelf(confirmOf(req), 'open_at_start'));
+      return workspace.autoUnlock(body);
+    }
     if (isSetup) return { administrator: workspace.hasAdministrator(), recovery: workspace.hasRecovery() };
     if (isRecoverySeed) return workspace.startRecovery();
     if (path === '/api/company/close') return workspace.closeBackground(body);
@@ -954,6 +988,8 @@ export function createApp(workspace: Workspace, opts: {
           const { user, token } = whoIs(service, req);
           if (!user) throw new ApiError(401, 'login_required', 'Sign in to continue.');
           actingUserId = user.id;
+          reqProof = proofOf(req);
+          reqConfirm = confirmOf(req);
           present.set(user.id, { name: user.name, at: Date.now() });
           const out = method === 'POST' && path.startsWith('/api/tax/') ? taxAcross(req, path, reqBody, service, user)
             : service.as(user.id, () => withRevision(service, method, path, reqBody, (b) => route(service, method, path, url.searchParams, b, token, user.id), user.id));
@@ -970,12 +1006,11 @@ export function createApp(workspace: Workspace, opts: {
         status = e.status;
         payload = { error: { code: e.code, message: e.message, issues: e.issues } };
         if (status === 403 && e.code === 'forbidden' && actingUserId && workspace.service) { try { workspace.service.logDenied(actingUserId, method, url.pathname); } catch { /* the refusal is what matters */ } }
-      } else if (e instanceof Error && /constraint|trigger|ABORT|immutable|cannot be|must always|can only be/i.test(e.message)) {
-        // The database refused something the service layer did not catch first. Its own safeguards are written in plain words and shown as they
-        // are; a raw SQLite message ("CHECK constraint failed: ...") names tables and columns, so it is replaced by a general one.
+      } else if (databaseRule(e)) {
+        // The database refused something the service layer did not catch first. Only a rule the books wrote themselves (a trigger, whose
+        // message is plain words) is shown as it is; any other database error names tables and columns, so a general message replaces it.
         status = 409;
-        const raw = e.message.replace(/^.*?:\s*/, '');
-        payload = { error: { code: 'database_rule', message: /constraint failed|SQLITE|no such|syntax error/i.test(e.message) ? 'The books\' safeguards refused that change. Check the values and try again.' : raw } };
+        payload = { error: { code: 'database_rule', message: databaseRule(e)! } };
       } else {
         console.error(e);
         status = 500;
@@ -1013,7 +1048,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const has = (d: string) => { try { return readdirSync(d).some((f) => f.endsWith('.books')); } catch { return false; } };
   const dataDir = resolve(arg('--dir') ?? process.env.BOOKS_DIR ?? (dbArg ? dirname(resolve(dbArg)) : defaultDataDir({ home: homedir(), documents: resolve(homedir(), 'Documents'), product: 'Bookkeeping', hasCompanyFiles: has })));
   const first = dbArg ? basename(dbArg) : 'company.books';
-  const workspace = createWorkspace({ dataDir, deviceId: 'device-local' });
+  // The standalone engine is a development tool (the supported server is the macOS app, which always has a keychain): its secrets sit in a plain private file.
+  const workspace = createWorkspace({ dataDir, deviceId: 'device-local', requireApprovedPaths: true, secrets: createPlainSecretStore(resolve(dataDir, 'private')) });
   try {
     if (existsSync(resolve(dataDir, first))) workspace.open({ file: first });
     else if (process.argv.includes('--empty')) { /* start with no company, as the desktop app does on its first launch */ }

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
-import { createSecretStore } from '../src/secrets.ts';
+import { createPlainSecretStore, createSecretStore } from '../src/secrets.ts';
 import { removeDir } from './remove-dir.ts';
 
 const owner = { username: 'admin', firstName: 'Ada', lastName: 'Lovelace', password: 'an unrelated phrase of words 7' };
@@ -103,7 +103,11 @@ test('start-up login: the Administrator is checked before anything is open, and 
   ws.close();
   ws.create({ name: 'Other Co', password: 'a different file phrase 66' });
   ws.close();
-  assert.deepEqual(ws.appLogin({ username: 'ADMIN', password: owner.password }), { username: 'admin', name: 'Ada Lovelace' }, 'the name is not case sensitive');
+  const { proof, ...login } = ws.appLogin({ username: 'ADMIN', password: owner.password }) as any;
+  assert.deepEqual(login, { username: 'admin', name: 'Ada Lovelace' }, 'the name is not case sensitive');
+  assert.match(proof, /^[A-Za-z0-9_-]{40,}$/, 'and the login hands out the proof the file routes demand');
+  assert.doesNotThrow(() => ws.requireAdminProof(proof));
+  assert.equal(code(() => ws.requireAdminProof('nope')), 'admin_required');
   assert.equal(code(() => ws.appLogin({ username: 'admin', password: 'not the password at all' })), 'bad_credentials');
   assert.equal(code(() => ws.appLogin({ username: 'someone', password: owner.password })), 'bad_credentials');
   // The file that uses the Administrator password opens with it alone.
@@ -124,7 +128,7 @@ test('open at start: the password is kept only with a keychain, only after provi
   const protect = { available: () => true, encrypt: (s: string) => Buffer.from([...Buffer.from(s)].reverse()), decrypt: (b: Buffer) => Buffer.from([...b].reverse()).toString() };
   const dir = mkdtempSync(join(tmpdir(), 'books-first-'));
   const priv = join(dir, 'private');
-  const mk = (withKeychain: boolean) => createWorkspace({ dataDir: dir, secrets: createSecretStore(priv, withKeychain ? protect : undefined) });
+  const mk = (withKeychain: boolean) => createWorkspace({ dataDir: dir, secrets: createPlainSecretStore(priv, withKeychain ? protect : undefined) });
   let ws = mk(true);
   t.after(() => { ws.close(); removeDir(dir); });
   ws.create({ name: 'Keep Co', owner, password: owner.password });
