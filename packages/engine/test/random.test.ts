@@ -11,7 +11,7 @@ import { removeDir } from './remove-dir.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
-for (const places of [0, 2, 3, 6]) {
+for (const places of [0, 1, 2, 3, 4, 5, 6]) {
   test(`random activity at ${places} decimal places keeps the books healthy and every mistake is refused by the engine`, () => {
     for (let seed = 1; seed <= 3; seed++) {
       const r = fuzz({ seed: seed * 7 + places, ops: 140, places, checkEvery: 20 });
@@ -28,7 +28,7 @@ test('the sample company builds, passes its own health check, comes out the same
   const run = () => spawnSync(process.execPath, [join(root, 'scripts/seed-sample.ts'), '--dir', dir], { encoding: 'utf8' });
   const first = run();
   assert.equal(first.status, 0, first.stderr + first.stdout);
-  assert.match(first.stdout, /41 of 41 OK/);
+  assert.match(first.stdout, /42 of 42 OK/);
   assert.match(first.stdout, /revenue 43965, expenses 31492, net income 12473/);
   assert.ok(existsSync(join(dir, 'northwind-trading-co.books')));
   const second = run();

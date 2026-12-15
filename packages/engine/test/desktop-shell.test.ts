@@ -61,3 +61,28 @@ test('signed Mac builds use the hardened runtime, and file:// gets no extra powe
   assert.match(pack, /if \(signing && \(what === 'mac' \|\| what === 'dir'\)\) args\.push\('-c\.mac\.hardenedRuntime=true'\)/);
   assert.match(builder, /grantFileProtocolExtraPrivileges: false/);
 });
+
+// Security audit S7, S12 and S14 cannot be run here (they need the screens or Electron), so what keeps them true is pinned as source.
+const company = readFileSync(join(here, '../../ui/src/Company.tsx'), 'utf8');
+
+test('S7: new companies are encrypted unless the person unticks it, and an unencrypted file shows a red warning on the Company page', () => {
+  assert.match(company, /const \[protect, setProtect\] = useState\(true\)/);
+  assert.match(company, /This company file is not encrypted\. Anyone who can open this computer's folders can read it/);
+});
+
+test('S12: after an uncaught error the shell makes a backup before it says anything, restarts once, and stops instead of looping', () => {
+  const h = main.slice(main.indexOf("process.on('uncaughtException'"));
+  const backup = h.indexOf('workspace?.backupNow()'); const box = h.indexOf('dialog.showErrorBox'); const relaunch = h.indexOf('app.relaunch');
+  assert.ok(backup > 0 && box > backup && relaunch > box, 'order: backup, tell the person, restart');
+  assert.match(h, /if \(!process\.argv\.includes\(RELAUNCHED\)\) app\.relaunch/);
+  assert.match(h, /if \(crashing\) return/);
+  assert.match(h, /app\.exit\(1\)/);
+});
+
+test('S14: the updater refuses downgrades and pre-releases, and a signing identity is only ever supplied by the person who ships', () => {
+  assert.match(main, /autoUpdater\.allowDowngrade = false/);
+  assert.match(main, /autoUpdater\.allowPrerelease = false/);
+  assert.match(builder, /identity: null/);
+  const pack = readFileSync(join(here, '../../desktop/pack.mjs'), 'utf8');
+  assert.match(pack, /process\.env\.CSC_NAME/);
+});

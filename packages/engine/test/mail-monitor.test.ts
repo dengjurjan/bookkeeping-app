@@ -3,6 +3,7 @@
 // a whole page is recorded, Microsoft's refusals are noted without an address or token, and nothing is captured into a company file that is not encrypted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { inflateRawSync } from 'node:zlib';
 import { openDb } from '../src/db.ts';
 import { createService } from '../src/service.ts';
 import { GraphError, createGraphClient } from '../src/mail-graph.ts';
@@ -352,4 +353,31 @@ test('the Graph client lists attachments by kind and stops downloading past the 
   assert.match(urls[0], /\/me\/messages\/MSG%2F1\/attachments\?/);
   assert.equal((await g.attachmentBytes('T', 'MSG', 'A1', 1000))?.length, 100);
   assert.equal(await g.attachmentBytes('T', 'MSG', 'A1', 50), null, 'a file bigger than the limit is dropped, not kept');
+});
+
+test('a connected mailbox\'s sign-in tokens are in the secret store only: not in the company file, a copy of it, or the full export (MI-6)', async () => {
+  const w = world(); const id = await w.approved();
+  w.gr.add({ id: 'm1', attachments: [w.gr.attachment('inv-1.pdf', PDF(1))] });
+  await w.check(w.ann, id);
+  const stored = Object.values(w.secrets.all()).join('\n');
+  assert.match(stored, /REFRESH-\d+/, 'the tokens exist, in the secret store (so this test can notice a leak)');
+  const tokens = [...stored.matchAll(/(?:REFRESH|ACCESS)-\d+/g)].map((m) => m[0]);
+  assert.ok(tokens.length >= 2);
+  // Every table of the company file, as text; and every file inside the full export, inflated (the export is a deflated zip).
+  const tables = (w.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
+  const fileText = tables.map((n) => JSON.stringify(w.db.prepare(`SELECT * FROM "${n}"`).all())).join('\n');
+  const zip = w.svc.as(w.OWNER, () => w.svc.exportFull()).bytes as Buffer;
+  const inside: string[] = [];
+  for (let at = 0; at + 30 <= zip.length && zip.readUInt32LE(at) === 0x04034b50; ) {
+    const method = zip.readUInt16LE(at + 8), size = zip.readUInt32LE(at + 18), nameLen = zip.readUInt16LE(at + 26), extraLen = zip.readUInt16LE(at + 28);
+    const start = at + 30 + nameLen + extraLen;
+    const data = zip.subarray(start, start + size);
+    inside.push((method === 8 ? inflateRawSync(data) : data).toString('utf8'));
+    at = start + size;
+  }
+  assert.ok(inside.length > 3, 'the export was read');
+  for (const t of tokens) {
+    assert.ok(!fileText.includes(t), `${t} is in the company file`);
+    assert.ok(!inside.some((f) => f.includes(t)), `${t} is in the full export`);
+  }
 });

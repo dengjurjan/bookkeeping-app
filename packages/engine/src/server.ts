@@ -12,7 +12,7 @@
 //    sign-in is on.
 //  - Choosing, opening or creating company files needs the right to manage files once someone is signed in.
 import { calculateReturn } from './tax-calc/assemble.ts';
-import { hasSpouse } from '../../shared/src/index.ts';
+import { hasSpouse, parseAmount } from '../../shared/src/index.ts';
 import { stepStatus, STEPS_NOT_BUILT } from './tax-calc/steps.ts';
 import { readTaxDocument } from './tax-docs/index.ts';
 import { PdfProblem } from './pdf-text.ts';
@@ -314,7 +314,8 @@ export function createApp(workspace: Workspace, opts: {
       const facts = allFacts.filter((f) => f.confirmed); // values read from documents count only once a person has confirmed them
       const unconfirmed = allFacts.length - facts.length;
       const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined })) });
-      const steps = stepStatus({ filingStatus: ret.filingStatus, married: hasSpouse(ret.filingStatus), hasSpouse: ret.filers.some((f) => f.role === 'spouse'), documents: active.as(activeUser.id, () => active.listTaxDocuments()).length, facts: allFacts });
+      const steps = stepStatus({ filingStatus: ret.filingStatus, married: hasSpouse(ret.filingStatus), hasSpouse: ret.filers.some((f) => f.role === 'spouse'), documents: active.as(activeUser.id, () => active.listTaxDocuments()).length, facts: allFacts,
+        books: { owners: [...new Set(links.filter((l) => l.status === 'ok' && 'report' in l && l.report && [l.report.totals.businessIncome, l.report.totals.cogs, l.report.totals.businessExpenses].some((v) => parseAmount(v) !== 0n)).map((l) => l.filerRole as 'taxpayer' | 'spouse'))], unread: links.filter((l) => l.status !== 'ok').length } });
       return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed, steps, stepsNotBuilt: STEPS_NOT_BUILT };
     }
     const hit = all.find((x) => x.file === b.file);
@@ -590,7 +591,7 @@ export function createApp(workspace: Workspace, opts: {
     // ---------------------------------------------------------------- sales
     const ID = '([\\w-]{1,64})';
     const at = (re: string) => path.match(new RegExp(`^${re}$`));
-    // ---- mail intake (PLAN.md section 15): the mailboxes a company has approved, and what was captured from them. Nothing here reads mail yet.
+    // ---- mail intake (PLAN.md section 15): the mailboxes a company has approved, and what was captured from them.
     if (method === 'GET' && path === '/api/mail/mailboxes') return service.listMailboxes();
     if (method === 'POST' && path === '/api/mail/signins') return service.startSignIn(body);
     if (method === 'POST' && (m = at(`/api/mail/signins/${ID}/check`))) return service.checkSignIn(m[1]);

@@ -38,6 +38,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const [linkFile, setLinkFile] = useState('');
   const [linkRole, setLinkRole] = useState<'taxpayer' | 'spouse'>('taxpayer');
   const [fact, setFact] = useState({ key: '', value: '', note: '' });
+  const [nec, setNec] = useState({ owner: 'taxpayer', amount: '' });
   const [docs, setDocs] = useState<Doc[]>([]);
   const [imported, setImported] = useState<Imported[]>([]);
   const [busy, setBusy] = useState(false);
@@ -153,6 +154,48 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {ask('dependents.other', 'Other dependents (age 17+, students, relatives you support)', 'A smaller credit each, same income phase-out.', { none: true })}
     {lineOf('19') && <p>Credit applied on line 19: <b>{fmt(lineOf('19')!.value)}</b> <span className="muted">{lineOf('19')!.how}</span></p>}
     <p className="muted">Child and dependent care, education credits, saver's credit and energy credits are not modeled yet.</p>
+  </>);
+  /** Schedule C inputs (port of taxapp's business step): what the linked books say for each owner, 1099-NEC amounts, other receipts and expenses typed by the person. */
+  const owners: ['taxpayer' | 'spouse', string][] = [['taxpayer', taxpayer.name], ...(married && spouseFiler ? [['spouse', spouseFiler.name] as ['spouse', string]] : [])];
+  const necKeys = facts.filter((f) => /^nec\.\d+\.box1$/.test(f.key));
+  const necOwner = (key: string) => (facts.find((f) => f.key === key.replace('.box1', '.owner') && f.confirmed)?.value === 'spouse' ? 'spouse' : 'taxpayer');
+  const addNec = () => {
+    const n = necKeys.reduce((m, f) => Math.max(m, Number(/^nec\.(\d+)/.exec(f.key)![1]) + 1), 0);
+    void act(async () => {
+      await api('PUT', '/api/tax-return/facts', { key: `nec.${n}.owner`, value: nec.owner, note: 'entered on the Business income step' });
+      await api('PUT', '/api/tax-return/facts', { key: `nec.${n}.box1`, value: nec.amount, note: 'Form 1099-NEC box 1, typed on the Business income step' });
+      setNec({ owner: nec.owner, amount: '' });
+    }, 'Saved.');
+  };
+  const businessPage = card(<>
+    <p className="muted">Self-employment income is reported on Schedule C. Its profit also bears self-employment tax (Schedule SE) and counts toward the qualified business income deduction.</p>
+    {(read?.links ?? []).filter((l) => l.status !== 'ok').length > 0 && <div className="banner warn" role="status"><b>Not every linked company could be read.</b> Their income and expenses are not in these figures until you open them and sign in. See the Basics step.</div>}
+    <h3 className="setsection">Form 1099-NEC</h3>
+    <p className="muted" style={{ marginTop: 0 }}>Nonemployee compensation, box 1. A reader for this form is not built yet, so type each form here.</p>
+    {necKeys.length > 0 && <table><thead><tr><th>Form</th><th>Belongs to</th><th className="num">Box 1</th><th /></tr></thead><tbody>
+      {necKeys.map((f) => { const n = /^nec\.(\d+)/.exec(f.key)![1]; return (<tr key={f.key}><td>1099-NEC #{Number(n) + 1}</td><td>{necOwner(f.key) === 'spouse' ? spouseFiler?.name ?? 'Spouse' : taxpayer.name}</td><td className="num">{fmt(f.value)}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</td>
+        <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove 1099-NEC #${Number(n) + 1}`} onClick={() => act(async () => { for (const k of [`nec.${n}.box1`, `nec.${n}.owner`]) if (facts.some((x) => x.key === k)) await api('POST', '/api/tax-return/facts/remove', { key: k }); })}>Remove</button></td></tr>); })}
+    </tbody></table>}
+    {w && <div className="row" style={{ marginTop: 8 }}>
+      <Combobox value={nec.owner} onChange={(v) => setNec({ ...nec, owner: v })} style={{ width: 220 }} options={owners.map(([v, name]) => ({ value: v, label: name }))} />
+      <input placeholder="Box 1 amount" aria-label="1099-NEC box 1 amount" inputMode="decimal" size={14} value={nec.amount} onChange={(e) => setNec({ ...nec, amount: e.target.value })} />
+      <button type="button" className="btn" disabled={!nec.amount.trim()} onClick={addNec}>Add 1099-NEC</button></div>}
+    {owners.map(([who, name]) => {
+      const mine = okLinks.filter((l) => l.filerRole === who);
+      const booked = mine.length > 0 && mine.some((l) => [l.report!.totals.businessIncome, l.report!.totals.cogs, l.report!.totals.businessExpenses].some((v) => parseAmount(v) !== 0n));
+      const tag = who === 'spouse' ? ' (spouse)' : '';
+      const cLine = lineOf(`C${tag}`); const seLine = lineOf(`SE${tag}`);
+      return (<div key={who}>
+        <h3 className="setsection">{name}{tag}</h3>
+        {booked && <p className="muted" style={{ marginTop: 0 }}>From the linked books: income <b>{fmt(sum(mine.map((l) => l.report!.totals.businessIncome)))}</b>, cost of goods <b>{fmt(sum(mine.map((l) => l.report!.totals.cogs)))}</b>, expenses <b>{fmt(sum(mine.map((l) => l.report!.totals.businessExpenses)))}</b>. If a 1099-NEC is higher than the income in the books, the 1099 amount is used.</p>}
+        {ask(`bus.receipts.${who}`, `Other business receipts${tag}` + (booked ? ' not in your books' : ''), booked ? 'Added on top of the income in your books. Enter 0 if none.' : 'Business income that has no 1099-NEC: 1099-K or 1099-MISC amounts, cash and card sales. Enter 0 if none.', { none: true })}
+        {ask(`bus.expenses.${who}`, `${booked ? 'Additional business' : 'Total business'} expenses${tag}` + (booked ? ' not in your books' : ''), booked ? 'Added on top of the expenses in your books, for example the home-office deduction. Enter 0 if none.' : 'Everything deductible on Schedule C lines 8 to 27 (supplies, software, travel, home office, vehicle, depreciation). Without it all receipts are taxed as profit.', { none: true, required: !booked && (stepOf('business')?.state === 'todo') })}
+        {cLine && <p>Schedule C profit{tag}: <b>{fmt(cLine.value)}</b> <span className="muted">{cLine.how}</span></p>}
+        {seLine && <p>Self-employment tax{tag}: <b>{fmt(seLine.value)}</b> <span className="muted">{seLine.how}</span></p>}
+      </div>);
+    })}
+    {lineOf('SE tax') && <p>Self-employment tax in total (Schedule 2 line 4): <b>{fmt(lineOf('SE tax')!.value)}</b>. Half of it, <b>{fmt(lineOf('Sch1-15')?.value ?? '0')}</b>, is deducted from income (Schedule 1 line 15).</p>}
+    <p className="muted">Not modeled: depreciation, home office and vehicle detail (enter their total in expenses), at-risk and hobby-loss limits, several businesses per person (one Schedule C each).</p>
   </>);
   const hsaW = sumOf(/^w2\.\d+\.box12\.w$/);
   const retPage = card(<>
@@ -272,7 +315,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
             <button type="button" className="btn" disabled={!fact.key.trim() || !fact.value.trim()} onClick={() => act(async () => { await api('PUT', '/api/tax-return/facts', fact); setFact({ key: '', value: '', note: '' }); })}>Save fact</button>
           </div>)}
   </>);
-  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, results: resultsPage, facts: factsPage };
+  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, business: businessPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, results: resultsPage, facts: factsPage };
   const titles: Record<string, string> = { home: 'Home', facts: 'All facts', ...Object.fromEntries(steps.map((s) => [s.id, s.label])) };
 
   return (

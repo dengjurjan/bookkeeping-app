@@ -1704,6 +1704,11 @@ export function createService(
     add('entries_balanced', 'Every posted entry has debits equal to credits', unbalanced.length === 0,
       unbalanced.length ? `Unbalanced entries: ${unbalanced.map((r) => r.number).join(', ')}` : 'All posted entries balance');
 
+    const twice = db.prepare('SELECT reversal_of AS id FROM journal_entries WHERE reversal_of IS NOT NULL GROUP BY reversal_of HAVING COUNT(*) > 1').all() as Row[];
+    const chained = db.prepare('SELECT e.number FROM journal_entries e JOIN journal_entries o ON o.id = e.reversal_of WHERE o.reversal_of IS NOT NULL').all() as Row[];
+    add('reversals_once', 'Every entry is reversed at most once, and no reversing entry is reversed', twice.length === 0 && chained.length === 0,
+      twice.length || chained.length ? `${twice.length} entries reversed more than once, ${chained.length} reversals of a reversal` : 'No entry is reversed twice');
+
     const tb = trialBalance();
     add('trial_balance', 'Trial balance debits equal credits', tb.balanced, `Debits ${tb.totalDebit}, credits ${tb.totalCredit}`);
 

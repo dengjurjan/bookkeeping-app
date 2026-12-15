@@ -2,7 +2,7 @@
 // The screens only show what the engine says and send what the person chooses; every rule (who may approve, the 7-day hold, what a decision can
 // still change) is the engine's and the database's, so a screen that gets one wrong can only be refused, never make it true.
 //
-// There is no Microsoft sign-in yet (Phase 2), so a mailbox is asked for by its address here and the owner approves it; nothing is read from it.
+// Mail screens: connect a mailbox by Microsoft device-code sign-in, the owner approves it, then what is captured from it is held, released and filed (PLAN.md section 15).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiFailure, downloadFile, getToken, type PublicUser } from './api.ts';
 import { handOff } from './handoff.ts';

@@ -1,4 +1,4 @@
-# Handoff: mail intake for Books (planning complete, nothing built)
+# Handoff: mail intake for Books (written when planning was complete; phases 1 to 6 are built since, see PLAN.md MI-51 to MI-72)
 
 Written 2026-12-13 at the end of a planning conversation. Read this first, then `PLAN.md` section 15, which is the source of truth for every decision (MI-1 to MI-44). This file does not repeat them; it says where things stand and how to start.
 

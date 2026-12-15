@@ -78,13 +78,13 @@ import { stepStatus } from '../src/tax-calc/steps.ts';
 test('steps: a step is done only when its values are confirmed; unconfirmed document values hold the review step open', () => {
   const base = { filingStatus: 'mfj', married: true, hasSpouse: true, documents: 0, facts: [] as { key: string; confirmed: boolean }[] };
   const of = (i: typeof base) => Object.fromEntries(stepStatus(i).map((s) => [s.id, s.state]));
-  assert.deepEqual(of({ ...base, filingStatus: null as any, married: false, hasSpouse: false }), { basics: 'todo', documents: 'todo', review: 'todo', payments: 'todo', deductions: 'todo', dependents: 'todo', retirement: 'done', results: 'opt' });
+  assert.deepEqual(of({ ...base, filingStatus: null as any, married: false, hasSpouse: false }), { basics: 'todo', documents: 'todo', review: 'todo', business: 'done', payments: 'todo', deductions: 'todo', dependents: 'todo', retirement: 'done', results: 'opt' });
   assert.equal(stepStatus({ ...base, hasSpouse: false })[0].state, 'todo', 'a married return needs the spouse');
   const facts = [{ key: 'w2.0.box1', confirmed: false }, { key: 'w2.0.box12.w', confirmed: true }, { key: '1098.0.box1', confirmed: true }, { key: 'payments.estimated', confirmed: false }, { key: 'salt.state_estimated', confirmed: true }];
   const s = of({ ...base, documents: 2, facts });
   assert.deepEqual([s.documents, s.review, s.payments, s.deductions, s.retirement], ['done', 'warn', 'todo', 'todo', 'todo']);
   const done = of({ ...base, documents: 2, facts: facts.map((f) => ({ ...f, confirmed: true })).concat([{ key: 'w2.0.owner', confirmed: true }, { key: 'mortgage.0.avg_balance', confirmed: true }, { key: 'hsa.coverage', confirmed: true }, { key: 'dependents.children_under_17', confirmed: true }]) });
-  assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'opt']);
+  assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'opt']);
 });
 
 test('steps: on a married return a W-2 with no owner holds the review step open; once its owner is confirmed it closes', () => {
@@ -94,4 +94,29 @@ test('steps: on a married return a W-2 with no owner holds the review step open;
   assert.deepEqual([r.state, r.note], ['warn', 'Say whose W-2 it is']);
   assert.equal(stepStatus({ ...base, facts: [...w2, { key: 'w2.1.owner', confirmed: true }] }).find((x) => x.id === 'review')!.state, 'done');
   assert.equal(stepStatus({ ...base, married: false, filingStatus: 'single', facts: w2 }).find((x) => x.id === 'review')!.state, 'done');
+});
+
+test('steps: business income needs its expenses said unless the books supply them, and an unread linked company holds the step open (taxapp parity)', () => {
+  const base = { filingStatus: 'mfj', married: true, hasSpouse: true, documents: 0 };
+  const biz = (facts: { key: string; confirmed: boolean; value?: string }[], books?: { owners: ('taxpayer' | 'spouse')[]; unread: number }) => {
+    const b = stepStatus({ ...base, facts, books }).find((x) => x.id === 'business')!; return [b.state, b.note];
+  };
+  assert.deepEqual(biz([]), ['done', 'No business income found']);
+  // receipts without a statement of expenses: the person must answer (even 0)
+  assert.deepEqual(biz([{ key: 'nec.0.box1', confirmed: true, value: '5000' }]), ['todo', 'Business expenses']);
+  assert.deepEqual(biz([{ key: 'bus.receipts.taxpayer', confirmed: true, value: '100' }]), ['todo', 'Business expenses']);
+  assert.deepEqual(biz([{ key: 'bus.receipts.taxpayer', confirmed: true, value: '100' }, { key: 'bus.expenses.taxpayer', confirmed: true, value: '0' }]), ['done', 'Business expenses']);
+  // an unconfirmed value does not count
+  assert.deepEqual(biz([{ key: 'nec.0.box1', confirmed: false, value: '5000' }]), ['done', 'No business income found']);
+  // the spouse's 1099-NEC needs the spouse's expenses, not the taxpayer's
+  const spouseNec = [{ key: 'nec.0.box1', confirmed: true, value: '900' }, { key: 'nec.0.owner', confirmed: true, value: 'spouse' }];
+  assert.deepEqual(biz([...spouseNec, { key: 'bus.expenses.taxpayer', confirmed: true, value: '0' }]), ['todo', 'Business expenses']);
+  assert.deepEqual(biz([...spouseNec, { key: 'bus.expenses.spouse', confirmed: true, value: '50' }]), ['done', 'Business expenses']);
+  // books supply the expenses of their owner only
+  assert.deepEqual(biz([{ key: 'bus.receipts.taxpayer', confirmed: true, value: '100' }], { owners: ['taxpayer'], unread: 0 }), ['done', 'Business expenses']);
+  assert.deepEqual(biz([{ key: 'bus.receipts.spouse', confirmed: true, value: '100' }], { owners: ['taxpayer'], unread: 0 }), ['todo', 'Business expenses']);
+  assert.deepEqual(biz([], { owners: ['taxpayer'], unread: 0 }), ['done', 'Business expenses']);
+  // a linked company that cannot be read leaves its income out: not done
+  assert.deepEqual(biz([], { owners: [], unread: 1 }), ['warn', '1 linked company is not read, so its income is not in the figures']);
+  assert.deepEqual(biz([], { owners: [], unread: 2 }), ['warn', '2 linked companies are not read, so their income is not in the figures']);
 });

@@ -1,5 +1,5 @@
-// Migration 23: the records behind mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md). No mail is read by this migration or by anything
-// that uses it yet: it holds the mailboxes a company has approved, what was captured from them, and the rules that keep that safe.
+// Migration 23: the records behind mail intake (PLAN.md section 15, docs/MAIL-INTAKE-PHASE-1.md). It holds the mailboxes a company has approved,
+// what was captured from them, and the rules that keep that safe; later migrations (26 to 34) add reading, filing and the rest.
 //
 // Every rule is here first, as a database rule, so that it holds even when the engine or a screen has a bug (decision 12). Applied migrations are
 // frozen: never edit this one, add a new one.

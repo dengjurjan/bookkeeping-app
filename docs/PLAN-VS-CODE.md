@@ -46,3 +46,7 @@ Section 15 heading and `docs/MAIL-INTAKE-HANDOFF.md` line 1 ("nothing built"); a
 3. Close the database-layer gaps in section 12 (item 4) and add the missing tests (item 9).
 4. Correct the plan text (stale list above) so it is a true record.
 5. Then continue with tax stage 5 and the mail gaps.
+
+## Update (same day, after the audit)
+Done since: the desktop mail monitor and open-at-start keychain opt-in (PLAN.md MI-72); migration 37 database safeguards for reversals, line updates, period reopen and fiscal start (MI-73); new tests for S7, S12, S14, mail rights over the web interface, mail tokens kept out of the file and export, random runs at every decimal place; the stale plan text is corrected and sections 2.1 to 2.3 record where the code differs from the decisions, what exists outside the plan, and what the owner deferred (`release.yml` manual-only) or dropped (foreign currency).
+Still open from this report: tax stage 5, the mail gaps other than foreign currency, signed installers and update rollback, language files, report PDF and Excel export, per-device number blocks, UI tests, the mail rights that differ from 15.3 (an owner decision on each), and everything in the later phases.
