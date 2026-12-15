@@ -38,6 +38,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const [linkFile, setLinkFile] = useState('');
   const [linkRole, setLinkRole] = useState<'taxpayer' | 'spouse'>('taxpayer');
   const [fact, setFact] = useState({ key: '', value: '', note: '' });
+  const [gift, setGift] = useState({ org: '', date: '', ticker: '', shares: '', value: '' });
   const [nec, setNec] = useState({ owner: 'taxpayer', amount: '' });
   const [docs, setDocs] = useState<Doc[]>([]);
   const [imported, setImported] = useState<Imported[]>([]);
@@ -197,6 +198,48 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {lineOf('SE tax') && <p>Self-employment tax in total (Schedule 2 line 4): <b>{fmt(lineOf('SE tax')!.value)}</b>. Half of it, <b>{fmt(lineOf('Sch1-15')?.value ?? '0')}</b>, is deducted from income (Schedule 1 line 15).</p>}
     <p className="muted">Not modeled: depreciation, home office and vehicle detail (enter their total in expenses), at-risk and hobby-loss limits, several businesses per person (one Schedule C each).</p>
   </>);
+  /** Stock given to charity (port of taxapp's gift list): each gift is a set of donation.N facts; the deduction itself comes from the fair market value answer. */
+  const giftNums = [...new Set(facts.map((f) => /^donation\.(\d+)\./.exec(f.key)?.[1]).filter((n): n is string => !!n))].sort((a, b) => Number(a) - Number(b));
+  const gv = (n: string, k: string) => facts.find((f) => f.key === `donation.${n}.${k}`)?.value ?? '';
+  const addGift = () => {
+    const n = giftNums.reduce((m, x) => Math.max(m, Number(x) + 1), 0);
+    void act(async () => {
+      const put = (k: string, v: string) => api('PUT', '/api/tax-return/facts', { key: `donation.${n}.${k}`, value: v, note: 'entered on the Investments & gifts step' });
+      await put('type', 'stock'); await put('org', gift.org.trim());
+      if (gift.date) await put('date', gift.date);
+      if (gift.ticker.trim()) await put('ticker', gift.ticker.trim());
+      if (gift.shares.trim()) await put('shares', gift.shares.trim());
+      if (gift.value.trim()) await put('stated_value', gift.value.trim());
+      setGift({ org: '', date: '', ticker: '', shares: '', value: '' });
+    }, 'Saved.');
+  };
+  const giftsNow = giftNums.filter((n) => gv(n, 'type') === 'stock');
+  const investPage = card(<>
+    <p className="muted">Gains and losses from selling investments, losses carried over from last year, and stock given to charity. The readers for brokerage statements (Form 1099-B) and gift letters are not built yet, so these are typed from your own forms.</p>
+    <div className="banner warn" role="status"><b>Check the totals against your Form 1099-B or Form 8949.</b> Only the net totals are used here. Sales whose cost basis the broker did not report to the IRS need your own records of the cost.</div>
+    <h3 className="setsection">Sales of investments {y}</h3>
+    {ask('capgain.short', 'Net short-term gain or loss (held one year or less)', 'The total from Form 8949 / Schedule D for assets held one year or less. Enter a loss as a negative number, for example -1200. Capital gain distributions on Form 1099-DIV box 2a are counted separately.', { none: true, required: true })}
+    {ask('capgain.long', 'Net long-term gain or loss (held more than one year)', 'The same, for assets held more than one year. Gains here are taxed at the lower capital gain rates.', { none: true, required: true })}
+    <h3 className="setsection">Capital loss carried over from {y - 1}</h3>
+    {ask('carryover.capital_loss_short', 'Short-term capital loss carryover', `From the Capital Loss Carryover Worksheet in last year's Schedule D instructions (enter it as a positive number). Reduces this year's short-term gains.`, { none: true, required: true })}
+    {ask('carryover.capital_loss_long', 'Long-term capital loss carryover', 'The long-term part of the same worksheet, as a positive number.', { none: true, required: true })}
+    {(lineOf('D-carry-st') || lineOf('D-carry-lt')) && <p>Capital loss carried to next year: short-term <b>{fmt(lineOf('D-carry-st')?.value ?? '0')}</b>, long-term <b>{fmt(lineOf('D-carry-lt')?.value ?? '0')}</b> <span className="muted">(at most 3,000 of net loss is deducted each year, 1,500 if married filing separately; the rest carries forward)</span></p>}
+    <h3 className="setsection">Stock given to charity</h3>
+    <p className="muted" style={{ marginTop: 0 }}>Only shares held <b>more than one year</b> are supported: their full fair market value is deductible, within 30% of AGI. Shares held a year or less are limited to your cost and are not supported here, so do not enter them.</p>
+    {giftsNow.length > 0 && <table><thead><tr><th>Charity</th><th>Date</th><th>Ticker</th><th className="num">Shares</th><th className="num">Value stated by charity</th><th /></tr></thead><tbody>
+      {giftsNow.map((n) => (<tr key={n}><td>{gv(n, 'org') || '?'}</td><td>{gv(n, 'date')}</td><td>{gv(n, 'ticker')}</td><td className="num">{gv(n, 'shares')}</td><td className="num">{gv(n, 'stated_value') ? fmt(gv(n, 'stated_value')) : ''}</td>
+        <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove gift to ${gv(n, 'org') || n}`} onClick={() => act(async () => { for (const f of facts.filter((x) => x.key.startsWith(`donation.${n}.`))) await api('POST', '/api/tax-return/facts/remove', { key: f.key }); })}>Remove</button></td></tr>))}
+    </tbody></table>}
+    {w && <div className="row" style={{ marginTop: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <input placeholder="Charity" aria-label="Charity" value={gift.org} onChange={(e) => setGift({ ...gift, org: e.target.value })} style={{ width: 180 }} />
+      <input type="date" aria-label="Date of the gift" value={gift.date} onChange={(e) => setGift({ ...gift, date: e.target.value })} />
+      <input placeholder="Ticker" aria-label="Ticker" value={gift.ticker} onChange={(e) => setGift({ ...gift, ticker: e.target.value })} size={8} />
+      <input placeholder="Shares" aria-label="Shares" inputMode="decimal" value={gift.shares} onChange={(e) => setGift({ ...gift, shares: e.target.value })} size={8} />
+      <input placeholder="Value stated" aria-label="Value stated by the charity" inputMode="decimal" value={gift.value} onChange={(e) => setGift({ ...gift, value: e.target.value })} size={10} />
+      <button type="button" className="btn" disabled={!gift.org.trim()} onClick={addGift}>Add stock gift</button></div>}
+    {giftsNow.length > 0 && ask('charity.stock_ltcg_fmv', 'Fair market value of all the gifted shares (held more than one year)', 'The average of the day\'s high and low price on the transfer date, times the shares, added up over all gifts. The charity\'s own figure may differ. Noncash gifts over 500 need Form 8283.', { required: true })}
+    <p className="muted">Not modeled: wash sales you must work out yourself, the foreign tax credit (foreign tax shown on a 1099 is not credited), Form 8949 lot detail, gifts of property other than stock, short-term gifts.</p>
+  </>);
   const hsaW = sumOf(/^w2\.\d+\.box12\.w$/);
   const retPage = card(<>
     <h3 className="setsection" style={{ marginTop: 6 }}>Health savings account</h3>
@@ -315,7 +358,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
             <button type="button" className="btn" disabled={!fact.key.trim() || !fact.value.trim()} onClick={() => act(async () => { await api('PUT', '/api/tax-return/facts', fact); setFact({ key: '', value: '', note: '' }); })}>Save fact</button>
           </div>)}
   </>);
-  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, business: businessPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, results: resultsPage, facts: factsPage };
+  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, business: businessPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, investments: investPage, results: resultsPage, facts: factsPage };
   const titles: Record<string, string> = { home: 'Home', facts: 'All facts', ...Object.fromEntries(steps.map((s) => [s.id, s.label])) };
 
   return (

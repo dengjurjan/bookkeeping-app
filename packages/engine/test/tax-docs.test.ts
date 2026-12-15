@@ -78,13 +78,13 @@ import { stepStatus } from '../src/tax-calc/steps.ts';
 test('steps: a step is done only when its values are confirmed; unconfirmed document values hold the review step open', () => {
   const base = { filingStatus: 'mfj', married: true, hasSpouse: true, documents: 0, facts: [] as { key: string; confirmed: boolean }[] };
   const of = (i: typeof base) => Object.fromEntries(stepStatus(i).map((s) => [s.id, s.state]));
-  assert.deepEqual(of({ ...base, filingStatus: null as any, married: false, hasSpouse: false }), { basics: 'todo', documents: 'todo', review: 'todo', business: 'done', payments: 'todo', deductions: 'todo', dependents: 'todo', retirement: 'done', results: 'opt' });
+  assert.deepEqual(of({ ...base, filingStatus: null as any, married: false, hasSpouse: false }), { basics: 'todo', documents: 'todo', review: 'todo', business: 'done', payments: 'todo', deductions: 'todo', dependents: 'todo', retirement: 'done', investments: 'todo', results: 'opt' });
   assert.equal(stepStatus({ ...base, hasSpouse: false })[0].state, 'todo', 'a married return needs the spouse');
   const facts = [{ key: 'w2.0.box1', confirmed: false }, { key: 'w2.0.box12.w', confirmed: true }, { key: '1098.0.box1', confirmed: true }, { key: 'payments.estimated', confirmed: false }, { key: 'salt.state_estimated', confirmed: true }];
   const s = of({ ...base, documents: 2, facts });
   assert.deepEqual([s.documents, s.review, s.payments, s.deductions, s.retirement], ['done', 'warn', 'todo', 'todo', 'todo']);
   const done = of({ ...base, documents: 2, facts: facts.map((f) => ({ ...f, confirmed: true })).concat([{ key: 'w2.0.owner', confirmed: true }, { key: 'mortgage.0.avg_balance', confirmed: true }, { key: 'hsa.coverage', confirmed: true }, { key: 'dependents.children_under_17', confirmed: true }]) });
-  assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'opt']);
+  assert.deepEqual(Object.values(done), ['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'todo', 'opt']);
 });
 
 test('steps: on a married return a W-2 with no owner holds the review step open; once its owner is confirmed it closes', () => {
@@ -119,4 +119,19 @@ test('steps: business income needs its expenses said unless the books supply the
   // a linked company that cannot be read leaves its income out: not done
   assert.deepEqual(biz([], { owners: [], unread: 1 }), ['warn', '1 linked company is not read, so its income is not in the figures']);
   assert.deepEqual(biz([], { owners: [], unread: 2 }), ['warn', '2 linked companies are not read, so their income is not in the figures']);
+});
+
+test('steps: investments need the sales and carryover answered (0 counts) and a stock gift needs its fair market value', () => {
+  const base = { filingStatus: 'single', married: false, hasSpouse: false, documents: 0 };
+  const inv = (facts: { key: string; confirmed: boolean; value?: string }[]) => { const s = stepStatus({ ...base, facts }).find((x) => x.id === 'investments')!; return [s.state, s.note]; };
+  const c = (key: string, value = '0', confirmed = true) => ({ key, value, confirmed });
+  const all = [c('capgain.short'), c('capgain.long'), c('carryover.capital_loss_short'), c('carryover.capital_loss_long')];
+  assert.deepEqual(inv([]), ['todo', 'Sales of investments']);
+  assert.deepEqual(inv([c('capgain.short'), c('capgain.long')]), ['todo', 'Capital loss carryover']);
+  assert.deepEqual(inv([c('capgain.short', '5', false), ...all.slice(1)]), ['todo', 'Sales of investments'], 'unconfirmed does not count');
+  assert.deepEqual(inv(all), ['done', 'Complete']);
+  const gift = [c('donation.0.type', 'stock')];
+  assert.deepEqual(inv([...all, ...gift]), ['warn', 'Fair market value of the gifted stock']);
+  assert.deepEqual(inv([...all, ...gift, c('charity.stock_ltcg_fmv', '900')]), ['done', 'Complete']);
+  assert.deepEqual(inv([...all, c('donation.0.type', 'stock', false)]), ['done', 'Complete']);
 });

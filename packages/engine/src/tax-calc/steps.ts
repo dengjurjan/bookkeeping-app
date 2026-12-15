@@ -1,16 +1,16 @@
 // The guided steps of a return and where each stands (port of taxapp's Ctx._step_status). A step is done only when the values it needs are on the
 // return AND confirmed; a value read from a document that nobody has confirmed does not finish a step. Steps whose pages are not built yet are
 // listed apart, so the progress never claims more than the app can do.
-export type StepId = 'basics' | 'documents' | 'review' | 'business' | 'payments' | 'deductions' | 'dependents' | 'retirement' | 'results';
+export type StepId = 'basics' | 'documents' | 'review' | 'business' | 'payments' | 'deductions' | 'dependents' | 'retirement' | 'investments' | 'results';
 export type StepState = 'done' | 'todo' | 'warn' | 'opt';
 export type Step = { id: StepId; label: string; state: StepState; note: string };
 
 export const STEP_LABELS: [StepId, string][] = [
   ['basics', 'Basics'], ['documents', 'Documents'], ['review', 'Review extracted data'], ['business', 'Business income'], ['payments', 'Payments & withholding'],
-  ['deductions', 'Deductions'], ['dependents', 'Dependents & credits'], ['retirement', 'Retirement & HSA'], ['results', 'Results'],
+  ['deductions', 'Deductions'], ['dependents', 'Dependents & credits'], ['retirement', 'Retirement & HSA'], ['investments', 'Investments & gifts'], ['results', 'Results'],
 ];
 /** Steps of the old taxapp that this app does not have yet. The return is not complete without them. */
-export const STEPS_NOT_BUILT = ['Investments & gifts', 'State return'];
+export const STEPS_NOT_BUILT = ['State return'];
 
 export function stepStatus(input: { filingStatus: string | null; married: boolean; hasSpouse: boolean; documents: number; facts: { key: string; confirmed: boolean; value?: string }[];
   /** What the linked companies say (MI-66): the owners whose books carry business activity, and how many linked companies could not be read right now. */
@@ -51,6 +51,14 @@ export function stepStatus(input: { filingStatus: string | null; married: boolea
       return need.length ? ['todo', need.join(', ')] : ['done', 'Complete'];
     })(),
     dependents: confirmed.has('dependents.children_under_17') ? ['done', 'Children and other dependents'] : ['todo', 'Children and other dependents'],
+    // Sales and carryovers have no reader yet, so each must be answered by the person (0 counts). A stock gift needs its fair market value:
+    // without it the deduction is left out (taxapp: "Resolve unknown basis / gift value").
+    investments: (() => {
+      const need = ['capgain.short', 'capgain.long', 'carryover.capital_loss_short', 'carryover.capital_loss_long'].filter((k) => !confirmed.has(k));
+      const gift = input.facts.some((f) => f.confirmed && /^donation\.\d+\.type$/.test(f.key) && f.value === 'stock');
+      if (gift && !confirmed.has('charity.stock_ltcg_fmv')) return ['warn', 'Fair market value of the gifted stock'] as [StepState, string];
+      return need.length ? ['todo', need.some((k) => k.startsWith('capgain')) ? 'Sales of investments' : 'Capital loss carryover'] : ['done', 'Complete'];
+    })(),
     retirement: any(/^w2\.\d+\.box12\.w$/) && !confirmed.has('hsa.coverage') ? ['todo', 'HSA coverage'] : ['done', 'Complete'],
     results: ['opt', ''],
   };
