@@ -292,6 +292,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
   const [enc, setEnc] = useState({ current: '', next: '', confirm: '' });
   const [live, setLive] = useState(info);
   const [removing, setRemoving] = useState(false); // the dialog that asks for the current password before encryption is taken off
+  const [autoAsking, setAutoAsking] = useState(false); // the dialog that asks for the file password before it is kept in the keychain
   const [verifying, setVerifying] = useState(false); // the dialog that asks for the new password a second time
   const [tab, setTab] = useState<'company' | 'backups' | 'encryption'>(startTab ?? 'company'); // one tab for each card
 
@@ -399,7 +400,23 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
           <button className="btn primary" disabled={!!passwordIssue(enc.next)} onClick={() => setVerifying(true)}>{live.encrypted ? 'Change password' : 'Encrypt this file'}</button>
           {live.encrypted && <button className="btn danger" onClick={() => setRemoving(true)}>Remove encryption</button>}
         </div>
+        {live.encrypted && (
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
+            <b>Open at start</b>
+            <p className="muted" style={{ margin: '4px 0 10px' }}>
+              {live.autoUnlock
+                ? 'This file opens by itself when the program starts, so it is served to other computers and its mailboxes are watched without anyone typing the password. The password is kept in this computer\'s keychain.'
+                : 'After this computer restarts, this file stays closed (nothing is served, no mail is read) until someone signs in and unlocks it. You can keep its password in this computer\'s keychain so it opens by itself instead.'}
+            </p>
+            <div className="banner warn">Anyone who can use this computer's signed-in account could then open this file without the password. Turn it on only for a computer that is kept in a safe place. Opening a screen on the file still asks for the password.</div>
+            {live.keychain === false && <div className="banner err">This computer has no keychain available to this program, so the password cannot be kept safely. Nothing can be stored.</div>}
+            {live.autoUnlock
+              ? <button className="btn" onClick={() => void run(() => api('POST', '/api/company/auto-unlock', { enabled: false }), 'The password is no longer kept. This file stays closed after a restart.')}>Stop opening at start</button>
+              : <button className="btn" disabled={live.keychain === false} onClick={() => setAutoAsking(true)}>Open at start…</button>}
+          </div>
+        )}
       </div>}
+      {autoAsking && <AutoUnlockModal onClose={() => setAutoAsking(false)} onDone={async () => { setAutoAsking(false); toast('This file will open by itself when the program starts.'); await refresh(); }} />}
       {removing && <RemoveEncryptionModal onClose={() => setRemoving(false)} onRemoved={async () => { setRemoving(false); toast('Encryption removed. The file is readable without a password.'); await refresh(); }} />}
       {verifying && <VerifyPasswordModal title={live.encrypted ? 'Change password' : 'Encrypt this file'} action={live.encrypted ? 'Verify and change password' : 'Verify and encrypt'} password={enc.next}
         onClose={() => setVerifying(false)}
@@ -428,6 +445,33 @@ export function VerifyPasswordModal({ title, action, password, onClose, onConfir
           <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button>
           <span className="spacer" />
           <button type="submit" form="verify-password-form" className="btn primary" disabled={mismatch}>{action}</button>
+        </ModalActions>
+      </form>
+    </Modal>
+  );
+}
+
+/** Keeping the password in the keychain asks for it once, so only someone who knows it can switch this on. */
+function AutoUnlockModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [pw, setPw] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (!pw || busy) return;
+    setBusy(true); setError(null);
+    try { await api('POST', '/api/company/auto-unlock', { enabled: true, password: pw }); onDone(); }
+    catch (e) { fail(e, setError); setBusy(false); }
+  };
+  return (
+    <Modal title="Open this file at start" onClose={onClose} dismissible={false} sharp>
+      <form id="auto-unlock-form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>Type the file's password. It will be kept in this computer's keychain, and the file will open by itself each time the program starts.</p>
+        <label className="f">Password</label>
+        <Field bare error={error ?? undefined}><PasswordInput autoFocus autoComplete="off" style={{ width: '100%' }} value={pw} onChange={(e) => { setPw(e.target.value); setError(null); }} /></Field>
+        <ModalActions>
+          <button type="button" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button>
+          <span className="spacer" />
+          <button type="submit" form="auto-unlock-form" className="btn primary" disabled={!pw || busy}>Keep the password</button>
         </ModalActions>
       </form>
     </Modal>

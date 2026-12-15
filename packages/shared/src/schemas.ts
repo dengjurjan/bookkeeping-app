@@ -231,6 +231,8 @@ export const appLoginInput = z.object({ username: z.string().min(1).max(100), pa
 export const restoreInput = z.object({ backup: companyFileName, name: requiredText(120), password: z.string().max(200).optional() });
 /** `confirm` is the company's name as typed by the person (its file name when the name cannot be read because the file is encrypted). */
 export const deleteCompanyInput = z.object({ file: companyFileName, confirm: z.string().max(200), keepBackup: z.boolean().default(true) });
+/** Keep the open company's password in the operating system's keychain so the file opens by itself when the app starts (the Administrator's opt-in). Turning it on proves the password; turning it off needs nothing. */
+export const autoUnlockInput = z.object({ enabled: z.boolean(), password: z.string().max(200).optional() });
 export const filePasswordInput = z.object({ currentPassword: z.string().max(200).optional(), newPassword: passwordField.optional() });
 
 // ---------------------------------------------------------------- sales: customers, tax, documents

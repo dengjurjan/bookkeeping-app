@@ -2,10 +2,11 @@
 // which refuses any file with a user who has no password.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkspace } from '../src/workspace.ts';
+import { createSecretStore } from '../src/secrets.ts';
 import { removeDir } from './remove-dir.ts';
 
 const owner = { username: 'admin', firstName: 'Ada', lastName: 'Lovelace', password: 'an unrelated phrase of words 7' };
@@ -116,4 +117,53 @@ test('start-up login: the Administrator is checked before anything is open, and 
   assert.equal(code(() => ws.open({ file: 'same-co.books', adminPassword: 'nope nope nope nope' })), 'bad_credentials');
   for (let i = 0; i < 6; i++) code(() => ws.appLogin({ username: 'admin', password: 'nope nope nope nope' }));
   assert.equal(code(() => ws.appLogin({ username: 'admin', password: owner.password })), 'locked', 'after a few misses even the right password waits');
+});
+
+test('open at start: the password is kept only with a keychain, only after proving it, stays in step with the file, and a restart reopens the file', (t) => {
+  // A stand-in keychain (reversible, unlike storing plain text) so the store reports "keychain".
+  const protect = { available: () => true, encrypt: (s: string) => Buffer.from([...Buffer.from(s)].reverse()), decrypt: (b: Buffer) => Buffer.from([...b].reverse()).toString() };
+  const dir = mkdtempSync(join(tmpdir(), 'books-first-'));
+  const priv = join(dir, 'private');
+  const mk = (withKeychain: boolean) => createWorkspace({ dataDir: dir, secrets: createSecretStore(priv, withKeychain ? protect : undefined) });
+  let ws = mk(true);
+  t.after(() => { ws.close(); removeDir(dir); });
+  ws.create({ name: 'Keep Co', owner, password: owner.password });
+  ws.create({ name: 'Plain Co' });
+  const file = 'keep-co.books';
+  ws.open({ file, password: owner.password });
+  assert.equal((ws.info() as any).autoUnlock, false);
+  assert.equal(code(() => ws.autoUnlock({ enabled: true, password: 'not the password at all' })), 'wrong_password', 'proving the password is required');
+  assert.equal(code(() => ws.autoUnlock({ enabled: true })), 'wrong_password');
+  assert.deepEqual(ws.autoUnlock({ enabled: true, password: owner.password }), { autoUnlock: true });
+  assert.equal((ws.info() as any).autoUnlock, true);
+  assert.ok(!readFileSync(join(priv, 'secrets.json'), 'utf8').includes(owner.password), 'the password is not in the secrets file in the clear');
+  // A restart: a new workspace, nothing open; the stored password opens the file again and the file that was active stays active.
+  ws.close(); ws = mk(true);
+  assert.equal(ws.info().open, false);
+  const out = ws.unlockStored(null);
+  assert.deepEqual(out.opened, [file]);
+  assert.equal((ws.listFiles().find((f: any) => f.file === file) as any).open, true);
+  // Changing the password keeps the stored one current; removing encryption forgets it.
+  ws.open({ file, password: owner.password });
+  const next = 'a brand new phrase of words 91';
+  ws.setPassword({ currentPassword: owner.password, newPassword: next });
+  ws.close(); ws = mk(true);
+  assert.deepEqual(ws.unlockStored(null).opened, [file], 'the new password is the one that was kept');
+  ws.open({ file, password: next });
+  ws.removePassword({ currentPassword: next });
+  assert.equal((ws.info() as any).autoUnlock, false, 'no password left to keep');
+  // Without a keychain nothing is stored at all.
+  ws.setPassword({ newPassword: next });
+  ws.close(); ws = mk(false);
+  ws.open({ file, password: next });
+  assert.equal(code(() => ws.autoUnlock({ enabled: true, password: next })), 'no_keychain');
+  assert.equal(existsSync(join(priv, 'secrets.json')) && JSON.parse(readFileSync(join(priv, 'secrets.json'), 'utf8')) && Object.keys(JSON.parse(readFileSync(join(priv, 'secrets.json'), 'utf8'))).some((k) => k.startsWith('fk-')), false);
+  assert.deepEqual(ws.unlockStored(null).opened, [], 'nothing is opened by itself without a keychain');
+  // Turning it off forgets the password.
+  ws.close(); ws = mk(true);
+  ws.open({ file, password: next });
+  ws.autoUnlock({ enabled: true, password: next });
+  ws.autoUnlock({ enabled: false });
+  ws.close(); ws = mk(true);
+  assert.deepEqual(ws.unlockStored(null).opened, []);
 });

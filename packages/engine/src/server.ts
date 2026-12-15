@@ -75,6 +75,22 @@ export async function tickEveryCompany(all: { file: string; service: { mailTick:
 
 /** How often the mail monitor looks (MI-13). */
 const MAIL_CHECK_MS = 15 * 60 * 1000;
+
+/**
+ * The mail monitor (MI-13, MI-45): every 15 minutes, on every company that is open, the active one first and the ones watching in the background
+ * after it. One run at a time; a run that is still going when the next is due is simply not repeated. The standalone server and the desktop app
+ * both start it here, so a computer that holds the books watches its mailboxes whichever way it was started. Returns the timer so it can be stopped.
+ */
+export function startMailMonitor(workspace: { openServices: () => { file: string; service: { mailTick: () => Promise<unknown> } }[] }, onError: (file: string, message: string) => void = () => {}, everyMs = MAIL_CHECK_MS) {
+  let busy = false;
+  const timer = setInterval(() => {
+    const all = workspace.openServices(); if (all.length === 0 || busy) return;
+    busy = true;
+    tickEveryCompany(all, onError).finally(() => { busy = false; });
+  }, everyMs);
+  timer.unref();
+  return timer;
+}
 const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
 
 type LogEntry = {
@@ -826,10 +842,11 @@ export function createApp(workspace: Workspace, opts: {
     const isSetup = method === 'GET' && path === '/api/company/setup';
     const isRecoverySeed = method === 'POST' && path === '/api/company/recovery-seed';
     const isRecover = method === 'POST' && path === '/api/company/recover';
+    const isAutoUnlock = method === 'POST' && path === '/api/company/auto-unlock';
     const isAppStart = method === 'GET' && path === '/api/company/start';
     const isAppLogin = method === 'POST' && path === '/api/company/app-login';
     const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open' || path === '/api/company/close');
-    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isAppStart && !isAppLogin && !isChange) return undefined;
+    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isAppStart && !isAppLogin && !isAutoUnlock && !isChange) return undefined;
     if (isAppStart || isAppLogin) { // the start-up login: before anything is open or anyone is signed in, on this computer's own screen only
       if (network) throw new ApiError(403, 'forbidden', 'This is only available on this computer.');
       return isAppStart ? { administrator: workspace.hasAdministrator() } : workspace.appLogin(body);
@@ -857,6 +874,7 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (isFiles) return workspace.listFiles();
     if (isFolder) return { folder: workspace.dataDir };
+    if (isAutoUnlock) { if (network) throw new ApiError(403, 'forbidden', 'This can only be changed on the computer that holds the files.'); return workspace.autoUnlock(body); }
     if (isSetup) return { administrator: workspace.hasAdministrator(), recovery: workspace.hasRecovery() };
     if (isRecoverySeed) return workspace.startRecovery();
     if (path === '/api/company/close') return workspace.closeBackground(body);
@@ -1024,15 +1042,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   limitRequests(createSecureServer(creds, createApp(workspace, { devLog: process.env.BOOKS_DEV_LOG === '1', secret, hub, hubControl }))).listen(port, '127.0.0.1', () => {
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
-  // The mail monitor (MI-13, MI-45): every 15 minutes, on every company that is open, the active one first and the ones watching in the background after it.
-  // One run at a time; a run that is still going when the next is due is simply not repeated.
-  let mailBusy = false;
-  const mailTimer = setInterval(() => {
-    const all = workspace.openServices(); if (all.length === 0 || mailBusy) return;
-    mailBusy = true;
-    tickEveryCompany(all, (file, message) => console.error(`The mail check failed for ${file}: ${message}`)).finally(() => { mailBusy = false; });
-  }, MAIL_CHECK_MS);
-  mailTimer.unref();
+  startMailMonitor(workspace, (file, message) => console.error(`The mail check failed for ${file}: ${message}`));
   // The second listener: off unless the owner turned it on (<company folder>/private/hub.json remembers it; see network.ts).
   hubControl.startFromFile()
     .then(() => { if (hubControl.running()) console.log('Network listener is on'); })

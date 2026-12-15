@@ -168,3 +168,23 @@ test('the mail monitor looks at every open company in turn, and one that fails d
   assert.deepEqual(seen, ['a', 'b', 'c']);
   assert.deepEqual(failed, ['b.books: Microsoft said no']);
 });
+
+test('the mail monitor ticks every open company on its timer, skips a round still running, and one failure does not stop the others', async () => {
+  const { startMailMonitor } = await import('../src/server.ts');
+  const calls: string[] = [];
+  let release: (() => void) | null = null;
+  const errors: string[] = [];
+  const all = [
+    { file: 'a.books', service: { mailTick: async () => { calls.push('a'); throw new Error('boom'); } } },
+    { file: 'b.books', service: { mailTick: () => { calls.push('b'); return new Promise<void>((r) => { release = r; }); } } },
+  ];
+  const timer = startMailMonitor({ openServices: () => all }, (f, m) => errors.push(`${f}:${m}`), 20);
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    assert.deepEqual(errors, ['a.books:boom'], 'a failing company is reported once and the next company still ran');
+    assert.deepEqual(calls, ['a', 'b'], 'while b is still running no second round starts');
+    release!();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(calls.length >= 4, 'after it finishes the monitor goes on');
+  } finally { clearInterval(timer); }
+});

@@ -3,7 +3,7 @@
 // validated so a request can never reach outside the company folder.
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   EncryptedFileError, FileTooNewError, WrongPasswordError, changeKey, copyDatabase, isEncryptedFile, openDb, peekCompanyKind, peekCompanyName, verifyFile, inspectCompanyFile, type Db,
 } from './db.ts';
@@ -14,7 +14,7 @@ import { createSecretStore, type SecretStore } from './secrets.ts';
 import { createRecovery, newSeed, normalizeSeed, openWith, seal, unseal, type Recovery } from './recovery.ts';
 import { ApiError, createService, hashPassword, verifyPassword, type Service } from './service.ts';
 import {
-  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput, appLoginInput,
+  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput, appLoginInput, autoUnlockInput,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -136,6 +136,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     return {
       open: true as const, file: cur.file, name: settings.name, kind: settings.kind, encrypted: !!cur.key || isEncryptedFile(cur.path),
       sizeBytes: statSync(cur.path).size, folder: cur.folder,
+      autoUnlock: hasStoredKey(cur.file), keychain: secrets.protection() === 'keychain',
     };
   }
 
@@ -318,7 +319,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     for (const f of listFiles() as { file: string }[]) {
       const open = opened.get(f.file);
       try {
-        if (open) { touch(open.db); if (open.key) { changeKey(open.db, p.newPassword); open.key = p.newPassword; rec.wraps[f.file] = seal(rec, p.newPassword); rekeyed.push(f.file); } reset.push(f.file); continue; }
+        if (open) { touch(open.db); if (open.key) { changeKey(open.db, p.newPassword); open.key = p.newPassword; rec.wraps[f.file] = seal(rec, p.newPassword); syncStoredKey(f.file, p.newPassword); rekeyed.push(f.file); } reset.push(f.file); continue; }
         const path = filePath(f.file);
         const enc = isEncryptedFile(path);
         const sealed = rec.wraps[f.file];
@@ -328,7 +329,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
         try {
           db = openDb(path, enc ? { key: unseal(priv, sealed!) } : {});
           touch(db);
-          if (enc) { changeKey(db, p.newPassword); rec.wraps[f.file] = seal(rec, p.newPassword); rekeyed.push(f.file); }
+          if (enc) { changeKey(db, p.newPassword); rec.wraps[f.file] = seal(rec, p.newPassword); syncStoredKey(f.file, p.newPassword); rekeyed.push(f.file); }
           reset.push(f.file);
         } finally { try { db?.close(); } catch { /* ignore */ } lock.release(); }
       } catch (e) { skipped.push({ file: f.file, why: e instanceof ApiError ? e.message : 'The file could not be opened (it may be in use by another program).' }); }
@@ -496,6 +497,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (r.confirm !== r.file) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${r.file} exactly to confirm` }]);
       delete placed[r.file]; writeRegistry(placed);
       createCheckpointStore(dataDir, r.file).clear();
+      secrets.delete(keyName(r.file));
       return { file: r.file, name: r.file, backup: null };
     }
     // Never delete a file another engine has open (here or on another computer).
@@ -516,7 +518,51 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     { const placed = readRegistry(); if (r.file in placed) { const folder = placed[r.file]; delete placed[r.file]; writeRegistry(placed); try { if (readdirSync(folder).length === 0) rmdirSync(folder); } catch { /* it holds something else, or is already gone */ } } }
     createCheckpointStore(dataDir, r.file).clear(); // a new file of the same name must not be judged by the old one's checkpoints
     tries.delete(r.file);
+    secrets.delete(keyName(r.file));
     return { file: r.file, name: expected, backup };
+  }
+
+  // ---- unlock at start (opt-in, per file) ----
+  // The password of a company file is normally held in memory only, so after a restart an encrypted file stays closed until someone types it, and
+  // nothing is served and no mail is read for it. The Administrator may choose, per file, to keep the password in the operating system's keychain
+  // (Electron's safeStorage) so the app reopens the file by itself. It is refused where there is no keychain: the password is never written to a
+  // plain file. The screen still asks for the password when someone switches to the file (the rule for a company open in the background).
+  const keyName = (file: string) => `fk-${createHash('sha256').update(file).digest('hex').slice(0, 24)}`;
+  const hasStoredKey = (file: string) => secrets.has(keyName(file));
+  /** Keeps a stored password in step with the file when it is changed or removed, or forgets it when the file goes. */
+  function syncStoredKey(file: string, key: string | undefined) {
+    if (!hasStoredKey(file)) return;
+    if (key && secrets.protection() === 'keychain') secrets.set(keyName(file), key); else secrets.delete(keyName(file));
+  }
+  function autoUnlock(input: unknown) {
+    if (!cur) throw new ApiError(423, 'no_company', 'Open a company file first.');
+    const p = validate(autoUnlockInput, input);
+    if (!p.enabled) { secrets.delete(keyName(cur.file)); return { autoUnlock: false }; }
+    if (!cur.key) throw new ApiError(409, 'not_encrypted', 'This company file is not encrypted, so there is no password to keep.');
+    if (secrets.protection() !== 'keychain') throw new ApiError(409, 'no_keychain', 'This computer has no operating-system keychain available, so the password cannot be kept safely. Nothing was stored.');
+    if (!p.password || !sameSecret(p.password, cur.key)) throw new ApiError(401, 'wrong_password', 'The password is not right.');
+    secrets.set(keyName(cur.file), cur.key);
+    return { autoUnlock: true };
+  }
+  /** At start: opens every company that keeps its password in the keychain (so its mailboxes are watched and others can reach it), then makes `keep` the active one again. A file whose stored password no longer fits is left closed and forgotten; nothing is counted against it. */
+  function unlockStored(keep?: string | null): { opened: string[]; failed: { file: string; why: string }[] } {
+    const out = { opened: [] as string[], failed: [] as { file: string; why: string }[] };
+    if (secrets.protection() !== 'keychain') return out;
+    const before = cur;
+    for (const f of listFiles()) {
+      if (f.missing || !f.encrypted || opened.has(f.file) || !hasStoredKey(f.file)) continue;
+      const key = secrets.get(keyName(f.file));
+      if (!key) { out.failed.push({ file: f.file, why: 'its stored password cannot be read on this computer or account' }); continue; }
+      try { open({ file: f.file, password: key }); out.opened.push(f.file); }
+      catch (e) {
+        const code = e instanceof ApiError ? e.code : '';
+        if (code === 'wrong_password') { secrets.delete(keyName(f.file)); tries.delete(f.file); }
+        out.failed.push({ file: f.file, why: e instanceof Error ? e.message : 'could not be opened' });
+      }
+    }
+    const back = keep ? opened.get(keep) : before ? opened.get(before.file) : undefined;
+    cur = back ?? before ?? null;
+    return out;
   }
 
   // ---- encryption ----
@@ -530,6 +576,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     changeKey(cur.db, pw);
     cur.key = pw;
     rememberKey(cur.file, pw);
+    syncStoredKey(cur.file, pw);
     return { encrypted: true, changed: encrypted };
   }
 
@@ -541,6 +588,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     changeKey(cur.db, null);
     cur.key = undefined;
     rememberKey(cur.file, undefined);
+    syncStoredKey(cur.file, undefined);
     return { encrypted: false };
   }
 
@@ -582,7 +630,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
     openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, hasAdministrator, appLogin, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
+    dataDir, secrets, hasAdministrator, appLogin, autoUnlock, unlockStored, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

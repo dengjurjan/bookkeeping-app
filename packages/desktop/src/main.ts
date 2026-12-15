@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import { createApp, limitRequests } from '../../engine/src/server.ts';
+import { createApp, limitRequests, startMailMonitor } from '../../engine/src/server.ts';
 import { createSecureServer, judgeEngineCertificate, makeLoopbackCertificate } from '../../engine/src/tls.ts';
 import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
@@ -133,6 +133,8 @@ async function startEngine(uiDir: string): Promise<void> {
       if (e?.code !== 'password_required' && e?.code !== 'wrong_password') startupProblem = `${candidate} could not be opened: ${e?.message ?? e}`;
     }
   }
+  // Companies whose password the Administrator chose to keep in the keychain open by themselves, so they are served and their mailboxes watched.
+  try { workspace.unlockStored(candidate); } catch (e: any) { console.error('unlock at start:', e); }
   const hub = createHub({ dir: app.getPath('userData') }); // this computer's connected devices; the network side is below
   // Off unless the owner turned it on (the file hub.json in the program folder remembers it). A failure here (certificate, port taken) must not
   // stop the app from opening.
@@ -147,6 +149,8 @@ async function startEngine(uiDir: string): Promise<void> {
   });
   closeNetwork = () => hubControl.close();
   handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub, hubControl });
+  // The mail monitor: without this the app never looked at mailboxes by itself (only the standalone server did).
+  startMailMonitor(workspace, (file, message) => console.error(`The mail check failed for ${file}: ${message}`));
   try {
     await hubControl.startFromFile();
   } catch (e: any) { startupProblem = `The server side could not start: ${e?.message ?? e}`; }
