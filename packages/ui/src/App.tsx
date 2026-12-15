@@ -313,7 +313,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {groups.map((g) => {
             if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
               const here = g.items.some(isCurrent);
-              return <Fragment key={g.title}><NewMenu can={can} go={go} /><div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
+              return <Fragment key={g.title}>{!isReturn && !inTax && <NewMenu can={can} go={go} />}<div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
             }
             if (g.items.length === 1) { const [t, text, p] = g.items[0]; return <button key={g.title} title={g.title} className={'navtop' + (isCurrent(g.items[0]) ? ' on' : '')} aria-current={isCurrent(g.items[0]) ? 'page' : undefined} onClick={() => go(t, p)}><NavIcon name={g.title} /><span>{text}</span></button>; }
             const hasCurrent = g.items.some(isCurrent);

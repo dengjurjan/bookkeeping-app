@@ -15,7 +15,7 @@ import { createSecretStore, type SecretStore } from './secrets.ts';
 import { createRecovery, newSeed, normalizeSeed, openWith, seal, unseal, type Recovery } from './recovery.ts';
 import { ApiError, createService, hashPassword, verifyPassword, type Service } from './service.ts';
 import {
-  companyFileName, companyFolderName, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput, appLoginInput, autoUnlockInput,
+  companyFileName, companyFolderName, confirmSeedInput, newSeedInput, deleteCompanyInput, filePasswordInput, newCompanyInput, openCompanyInput, restoreInput, passwordField, recoverInput, appLoginInput, autoUnlockInput,
 } from '../../shared/src/index.ts';
 import type { ZodType } from 'zod';
 
@@ -356,6 +356,55 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     writeRec(r);
   }
   const SEED_LOCK_SECONDS = [60, 600, 3600];
+  /**
+   * A new seed for an Administrator who already exists (LP-3, plan addendum E3). Nothing is replaced until the person has typed two groups back from the copy
+   * they kept: the new seed waits here, in memory, for ten minutes, and abandoning the screen changes nothing. The file passwords are sealed under the seed's
+   * public half, so they are carried over in one of two ways: with the OLD seed (typed now) every sealed password is unsealed and sealed again, so nothing is
+   * lost; without it, only files open right now can be sealed again, and the others are named so the person knows they are covered again the next time each is opened.
+   */
+  let pendingSeed: { seed: string; rec: Recovery; oldPriv: ReturnType<typeof openWith> | null; expires: number } | null = null;
+  function encryptedFilesWithoutSeed(wraps: Record<string, string>) {
+    return (listFiles() as { file: string; missing: boolean }[]).filter((f) => !f.missing && isEncryptedFile(filePath(f.file)) && !wraps[f.file]).map((f) => f.file);
+  }
+  function newRecoverySeed(input: unknown) {
+    const p = validate(newSeedInput, input);
+    if (!readAdmin()) throw new ApiError(409, 'no_administrator', 'There is no Administrator yet. The seed is made during first set-up.');
+    const old = readRec();
+    let oldPriv: ReturnType<typeof openWith> | null = null;
+    if (old && p.oldSeed?.trim()) {
+      const seedWait = tries.get('#seed');
+      if (seedWait && seedWait.until > nowMs()) throw new ApiError(429, 'locked', `Too many wrong seeds. Try again in ${Math.max(1, Math.ceil((seedWait.until - nowMs()) / 1000))} seconds.`);
+      const typed = normalizeSeed(p.oldSeed);
+      try { if (!typed) throw new Error('shape'); oldPriv = openWith(old, typed); } catch {
+        recordWrongPassword('#seed', SEED_LOCK_SECONDS);
+        throw new ApiError(401, 'wrong_seed', 'That is not the current recovery seed for this computer. Check each group of four characters, or leave it empty if it is lost.');
+      }
+      tries.delete('#seed');
+    }
+    // what the new seed would cover: carried over with the old seed, plus every encrypted file that is open now
+    const wraps = new Set<string>();
+    if (old && oldPriv) for (const [file, w] of Object.entries(old.wraps)) { try { unseal(oldPriv, w); wraps.add(file); } catch { /* not openable: left out, and named below */ } }
+    for (const [file, o] of opened) if (o.key) wraps.add(file);
+    const notCovered = encryptedFilesWithoutSeed(Object.fromEntries([...wraps].map((f) => [f, '1'])));
+    if (p.dryRun) return { hadSeed: !!old, withOldSeed: !!oldPriv, notCovered };
+    const seed = newSeed();
+    pendingSeed = { seed, rec: createRecovery(seed), oldPriv, expires: nowMs() + 10 * 60_000 };
+    return { seed, hadSeed: !!old, notCovered, expiresAt: new Date(pendingSeed.expires).toISOString() };
+  }
+  function confirmRecoverySeed(input: unknown) {
+    const p = validate(confirmSeedInput, input);
+    if (!pendingSeed || pendingSeed.expires <= nowMs()) { pendingSeed = null; throw new ApiError(409, 'no_pending_seed', 'There is no new seed waiting. Start again.'); }
+    const g = pendingSeed.seed.split('-');
+    if (p.group3.trim().toUpperCase() !== g[2] || p.group6.trim().toUpperCase() !== g[5]) throw new ApiError(422, 'seed_mismatch', 'Those groups do not match the new seed. Look at your copy again. Nothing has been changed.');
+    const { rec: fresh, oldPriv } = pendingSeed;
+    const old = readRec();
+    fresh.wraps = {};
+    if (old && oldPriv) for (const [file, w] of Object.entries(old.wraps)) { try { fresh.wraps[file] = seal(fresh, unseal(oldPriv, w)); } catch { /* left out: named below */ } }
+    for (const [file, o] of opened) if (o.key) fresh.wraps[file] = seal(fresh, o.key);
+    writeRec(fresh);
+    pendingSeed = null;
+    return { replaced: !!old, covered: Object.keys(fresh.wraps), notCovered: encryptedFilesWithoutSeed(fresh.wraps) };
+  }
   /** Forgot the Administrator password: with the seed, sets a new one in every company and re-encrypts the encrypted files with it. */
   function recover(input: unknown) {
     const p = validate(recoverInput, input);
@@ -704,7 +753,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     /** Every open company's engine, the active one first: the mail monitor looks after all of them (MI-45). */
     openServices(): { file: string; service: Service }[] { return [...opened.values()].sort((a, b) => Number(b === cur) - Number(a === cur)).map((c) => ({ file: c.file, service: c.service })); },
     get hubMode() { return hub; },
-    dataDir, secrets, hasAdministrator, appLogin, requireAdminProof, autoUnlock, unlockStored, startRecovery, recover, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
+    dataDir, secrets, hasAdministrator, appLogin, requireAdminProof, autoUnlock, unlockStored, startRecovery, recover, newRecoverySeed, confirmRecoverySeed, hasRecovery: () => readRec() !== null, info, listFiles, open, create, listBackups, auto, backupNow, readBackup, importBackup, restore, remove, setPassword, removePassword, close, closeBackground,
   };
 }
 

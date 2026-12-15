@@ -195,6 +195,10 @@ export const setPasswordInput = z.object({ newPassword: passwordField, currentPa
 export const companyFileName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.books$/, 'Not a valid company file name');
 /** Forgot-password recovery: the seed the Administrator saved, and the new password. */
 export const recoverInput = z.object({ seed: z.string().min(1).max(100), newPassword: passwordField });
+/** A new recovery seed for an Administrator who already exists (LP-3): the old seed if the person still has it, and a dry run that only reports what would not be covered. */
+export const newSeedInput = z.object({ oldSeed: z.string().max(100).optional(), dryRun: z.boolean().optional() });
+/** The seed is only made real once two of its groups are typed back from the copy the person kept. */
+export const confirmSeedInput = z.object({ group3: z.string().max(10), group6: z.string().max(10) });
 /** The Administrator (owner) a new company file starts with: set when the file is made, so the file never exists with an owner who has no password. */
 export const newOwnerInput = z.object({
   username: usernameField,

@@ -8,6 +8,7 @@ import type { Issue } from './api.ts';
 type Kind = 'ok' | 'warn' | 'err';
 type Item = { id: number; kind: Kind; text: string; pinned: boolean };
 const listeners = new Set<(i: Item) => void>();
+const retractors = new Set<(text: string, kind: Kind) => void>();
 let next = 1;
 
 const TITLE: Record<Kind, string> = { ok: 'Success', warn: 'Warning', err: 'Error' };
@@ -17,6 +18,9 @@ export function toast(text: string, kind: Kind = 'ok') {
   const item = { id: next++, kind, text, pinned: false }; // nothing starts pinned; only the person pins
   listeners.forEach((l) => l(item));
 }
+
+/** Takes back a message that is no longer true (an error whose cause the person has just fixed). A message the person pinned stays. */
+export function retract(text: string, kind: Kind) { retractors.forEach((r) => r(text, kind)); }
 
 const SHOW_MS: Record<Kind, number> = { ok: 1000, warn: 9000, err: 7000 }; // problems take longer to read, but they still leave by themselves
 const MAX_VISIBLE = 4;
@@ -64,9 +68,13 @@ export function Toaster() {
       });
       arm(i.id);
     };
-    listeners.add(on);
+    const off = (text: string, kind: Kind) => {
+      const hit = itemsRef.current.find((x) => x.text === text && x.kind === kind && !pinned.current.has(x.id));
+      if (hit) drop(hit.id);
+    };
+    listeners.add(on); retractors.add(off);
     const t = timers.current;
-    return () => { listeners.delete(on); t.forEach((x) => window.clearTimeout(x)); t.clear(); };
+    return () => { listeners.delete(on); retractors.delete(off); t.forEach((x) => window.clearTimeout(x)); t.clear(); };
   }, []);
   // An open dialog sits in the browser's top layer, above everything with a z-index, so a message shown while one is open would be hidden behind it.
   // The message list is therefore a popover too (also top layer), taken out and put back whenever it has something to show, which puts it above whatever opened last.
@@ -104,6 +112,9 @@ export function Toaster() {
  */
 export function Notify({ kind = 'err', message, issues }: { kind?: 'warn' | 'err'; message: string | null | undefined; issues?: Issue[] }) {
   const text = message ? [message, ...(issues ?? []).map((i) => i.message).filter((m) => m !== message)].join('\n') : '';
-  useEffect(() => { if (text) toast(text, kind); }, [text, kind]);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []); // declared first, so on removal it runs first: a screen that goes away leaves its last message to run out
+  // The message is taken back when the screen replaces or clears it (a new attempt, a fix) while still showing: a wrong recovery seed must not stay on screen over the success (LP-1).
+  useEffect(() => { if (!text) return; toast(text, kind); return () => { if (mounted.current) retract(text, kind); }; }, [text, kind]);
   return null;
 }

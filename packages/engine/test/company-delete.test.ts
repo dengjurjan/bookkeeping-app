@@ -70,3 +70,22 @@ test('over HTTP: needs the right to manage files, and the delete is written to t
   const audit = JSON.stringify((await call('GET', '/api/audit')).json);
   assert.match(audit, /company_deleted/);
 });
+
+test('over HTTP with no company open (the first screen after the start-up login): deleting works, and still needs the Administrator proof when one is set', async (t) => {
+  const { dir, ws, a, b, done } = world();
+  ws.close(); // nothing open, as on the first screen
+  const server = createServer(createApp(ws, { withoutSecret: true, devLog: true }));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  t.after(() => { server.close(); done(); });
+  const port = (server.address() as AddressInfo).port;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`https://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, json: (await r.json()) as any };
+  };
+  assert.equal(ws.info().open, false);
+  const ok = await call('POST', '/api/company/delete', { file: a, confirm: 'Keep Me Co' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.ok(!existsSync(join(dir, a)));
+  assert.ok(existsSync(join(dir, b)), 'only the one asked for');
+  assert.equal((await call('POST', '/api/company/delete', { file: b, confirm: 'wrong' })).status, 422);
+});

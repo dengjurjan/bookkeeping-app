@@ -59,6 +59,39 @@ function DeleteCompany({ file, onCancel, onDone }: { file: CompanyFile; onCancel
   );
 }
 
+/** Several companies at once. Each goes through the same single-delete route, which checks the name and the Administrator's proof for every one. */
+function DeleteMany({ files, onCancel, onDone }: { files: CompanyFile[]; onCancel: () => void; onDone: () => void }) {
+  const [typed, setTyped] = useState('');
+  const [keep, setKeep] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const word = 'DELETE';
+  const go = async () => {
+    setBusy(true);
+    let done = 0; const failed: string[] = [];
+    for (const f of files) {
+      try { await api('POST', '/api/company/delete', { file: f.file, confirm: f.name ?? f.file, keepBackup: keep }); done++; }
+      catch (e) { failed.push(`${f.name ?? f.file}: ${e instanceof ApiFailure ? e.message : 'Unexpected error'}`); }
+    }
+    toast(failed.length ? `Deleted ${done} of ${files.length}. Not deleted: ${failed.join('; ')}` : `Deleted ${done} ${done === 1 ? 'company' : 'companies'}.${keep ? ' Safety copies are in Backups.' : ''}`, failed.length ? 'warn' : 'ok');
+    setBusy(false); onDone();
+  };
+  return (
+    <Modal title={`Delete ${files.length} ${files.length === 1 ? 'company' : 'companies'}?`} onClose={onCancel} dismissible={false}>
+      <p style={{ marginTop: 0 }}>This deletes every account, entry, invoice, bank statement and attached file in these:</p>
+      <ul style={{ maxHeight: 160, overflow: 'auto', margin: '0 0 10px', paddingLeft: 18 }}>{files.map((f) => <li key={f.file}>{f.name ?? f.file} <span className="muted">({f.file}, {size(f.sizeBytes)})</span></li>)}</ul>
+      <label className="row" style={{ gap: 8, alignItems: 'center', margin: '10px 0' }}><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+        <span>Keep a safety copy of each in Backups, so it can be undone with Restore</span></label>
+      {!keep && <div className="banner warn">With no safety copies, this cannot be undone.</div>}
+      <label className="f" style={{ marginTop: 10 }}>Type <b>{word}</b> to confirm</label>
+      <input placeholder={`Type ${word}`} style={{ width: '100%' }} autoFocus autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
+      <ModalActions>
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel} disabled={busy}>Cancel</button><span className="spacer" />
+        <button className="btn danger" disabled={busy || typed !== word} onClick={() => void go()}>{busy ? 'Deleting…' : `Delete ${files.length}`}</button>
+      </ModalActions>
+    </Modal>
+  );
+}
+
 // ---------------------------------------------------------------- Choosing and creating company files
 
 /** Open an existing company file or start a new one. Used on first run and from the Company screen. */
@@ -192,9 +225,13 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [pw, setPw] = useState('');
   const [removing, setRemoving] = useState<CompanyFile | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set()); // companies ticked for deleting together
+  const [removingMany, setRemovingMany] = useState(false);
   const [creating, setCreating] = useState<false | 'books' | 'return'>(false);
 
   const shown = kind ? files.filter((f) => f.kind === null || f.kind === kind) : files;
+  const deletable = shown.filter((f) => !f.current && !f.open);
+  const chosen = deletable.filter((f) => picked.has(f.file));
   const load = useCallback(async () => {
     try { const list = await api<CompanyFile[]>('GET', '/api/company/files'); const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); } catch (e) { fail(e, setError); }
   }, []);
@@ -219,13 +256,14 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
     <>
       <Problem error={error} />
       <div className="card">
-        <div className="row"><b>{kind === 'return' ? 'Tax returns' : 'Company files'}</b><span className="spacer" />{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}{kind !== 'books' && <AddBtn noun="Tax return" onClick={() => setCreating('return')} />}{kind !== 'return' && <AddBtn noun="Company" onClick={() => setCreating('books')} />}</div>
+        <div className="row"><b>{kind === 'return' ? 'Tax returns' : 'Company files'}</b><span className="spacer" />{canDelete && chosen.length > 0 && <button className="btn danger" onClick={() => setRemovingMany(true)}>Delete selected ({chosen.length})</button>}{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}{kind !== 'books' && <AddBtn noun="Tax return" onClick={() => setCreating('return')} />}{kind !== 'return' && <AddBtn noun="Company" onClick={() => setCreating('books')} />}</div>
         {shown.length === 0 ? <p className="muted">{kind === 'return' ? 'No tax returns yet. Create the first one with New tax return.' : 'No company files yet. Create the first one with New company.'}</p> : (
           <table style={{ marginTop: 8 }}>
-            <thead><tr><th>{kind === 'return' ? 'Tax return' : 'Company'}</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
+            <thead><tr>{canDelete && <th style={{ width: 28 }}><input type="checkbox" aria-label="Select all that can be deleted" disabled={deletable.length === 0} checked={deletable.length > 0 && chosen.length === deletable.length} onChange={(e) => setPicked(e.target.checked ? new Set(deletable.map((f) => f.file)) : new Set())} /></th>}<th>{kind === 'return' ? 'Tax return' : 'Company'}</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
             <tbody>
               {shown.map((f) => (
                 <tr key={f.file}>
+                  {canDelete && <td><input type="checkbox" aria-label={`Select ${f.name ?? f.file}`} disabled={f.current || f.open} checked={picked.has(f.file)} onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(f.file); else n.delete(f.file); return n; })} /></td>}
                   <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
                   <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
                   <td className="num">
@@ -261,6 +299,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
         );
       })()}
       {removing && <DeleteCompany file={removing} onCancel={() => setRemoving(null)} onDone={() => { setRemoving(null); void load(); }} />}
+      {removingMany && <DeleteMany files={chosen} onCancel={() => setRemovingMany(false)} onDone={() => { setRemovingMany(false); setPicked(new Set()); void load(); }} />}
       {creating && <NewCompanyModal newKind={creating} onClose={() => setCreating(false)} onCreated={onOpened} />}
     </>
   );
@@ -276,7 +315,7 @@ export function ChooseCompany({ onOpened, kind }: { onOpened: (signedIn?: boolea
     <main style={{ maxWidth: 820 }}>
       <h1>{kind === 'return' ? 'Choose a tax return' : 'Choose a company'}</h1>
       <p className="sub">{kind === 'return' ? 'Open a tax return, or start a new one.' : 'Open a company file, or start a new one.'}</p>
-      <CompanyFiles onOpened={() => onOpened()} kind={kind} startup />
+      <CompanyFiles onOpened={() => onOpened()} kind={kind} startup canDelete />
     </main>
   );
 }
@@ -292,6 +331,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
   const [enc, setEnc] = useState({ current: '', next: '', confirm: '' });
   const [live, setLive] = useState(info);
   const [removing, setRemoving] = useState(false); // the dialog that asks for the current password before encryption is taken off
+  const [seeding, setSeeding] = useState(false); // LP-3: the dialog that makes a new recovery seed
   const [autoAsking, setAutoAsking] = useState(false); // the dialog that asks for the file password before it is kept in the keychain
   const [verifying, setVerifying] = useState(false); // the dialog that asks for the new password a second time
   const [tab, setTab] = useState<'company' | 'backups' | 'encryption'>(startTab ?? 'company'); // one tab for each card
@@ -417,7 +457,15 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
               : <button className="btn" disabled={live.keychain === false} onClick={() => setAutoAsking(true)}>Open at start…</button>}
           </div>
         )}
+        {(
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
+            <b>Recovery seed</b>
+            <p className="muted" style={{ margin: '4px 0 10px' }}>The seed is the only way back in if the Administrator password is forgotten, and it also opens the encrypted files. Make a new one if you have none, or if the printed copy was lost or seen by someone else. Making a new one cancels the old one.</p>
+            <button className="btn" onClick={() => setSeeding(true)}>New recovery seed…</button>
+          </div>
+        )}
       </div>}
+      {seeding && <NewSeedModal onClose={() => setSeeding(false)} />}
       {autoAsking && <AutoUnlockModal onClose={() => setAutoAsking(false)} onDone={async () => { setAutoAsking(false); toast('This file will open by itself when the program starts.'); await refresh(); }} />}
       {removing && <RemoveEncryptionModal onClose={() => setRemoving(false)} onRemoved={async () => { setRemoving(false); toast('Encryption removed. The file is readable without a password.'); await refresh(); }} />}
       {verifying && <VerifyPasswordModal title={live.encrypted ? 'Change password' : 'Encrypt this file'} action={live.encrypted ? 'Verify and change password' : 'Verify and encrypt'} password={enc.next}
@@ -449,6 +497,68 @@ export function VerifyPasswordModal({ title, action, password, onClose, onConfir
           <button type="submit" form="verify-password-form" className="btn primary" disabled={mismatch}>{action}</button>
         </ModalActions>
       </form>
+    </Modal>
+  );
+}
+
+/** LP-3: a new recovery seed after the Administrator exists. Nothing is replaced until two groups are typed back from the copy that was kept. */
+function NewSeedModal({ onClose }: { onClose: () => void }) {
+  type Plan = { hadSeed: boolean; withOldSeed: boolean; notCovered: string[] };
+  const [step, setStep] = useState<'old' | 'show' | 'check' | 'done'>('old');
+  const [oldSeed, setOldSeed] = useState('');
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [seed, setSeed] = useState('');
+  const [typed, setTyped] = useState({ a: '', b: '' });
+  const [result, setResult] = useState<{ covered: string[]; notCovered: string[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<void>) => { setBusy(true); setError(null); try { await fn(); } catch (e) { fail(e, setError); } finally { setBusy(false); } };
+  const groups = seed ? seed.split('-') : [];
+  const ok = typed.a.trim().toUpperCase() === groups[2] && typed.b.trim().toUpperCase() === groups[5];
+  return (
+    <Modal title="New recovery seed" onClose={onClose} dismissible={false} sharp>
+      <Notify kind="err" message={error} />
+      {step === 'old' && <>
+        <p className="muted" style={{ marginTop: 0 }}>If you still have the current seed, type it: every encrypted file it covers is then covered by the new seed too. If it is lost, leave this empty; only files that are open right now can then be carried over.</p>
+        <label className="f" htmlFor="old-seed">Current recovery seed (optional)</label>
+        <input id="old-seed" autoFocus autoComplete="off" spellCheck={false} style={{ width: '100%', fontFamily: 'ui-monospace, Menlo, monospace' }} value={oldSeed} onChange={(e) => setOldSeed(e.target.value)} />
+      </>}
+      {step === 'show' && <>
+        {plan && plan.notCovered.length > 0 && <div className="banner warn">These encrypted files are not covered by the new seed yet: {plan.notCovered.join(', ')}. Each is covered the next time you open it with its own password. Until then the seed cannot open it.</div>}
+        <p className="muted" style={{ marginTop: 0 }}>Print this or write it down and keep it apart from this computer. It is shown once. Nothing changes until you type two groups from your copy on the next step.</p>
+        <div role="group" aria-label="New recovery seed" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, padding: 14, border: '1px solid var(--line)', fontFamily: 'ui-monospace, Menlo, monospace' }}>
+          {groups.map((g, i) => <span key={i}><span className="muted" style={{ fontSize: 10, display: 'block' }}>{i + 1}</span>{g}</span>)}
+        </div>
+        <div className="row" style={{ gap: 8, marginTop: 10 }}><button type="button" className="btn" onClick={() => window.print()}>Print</button></div>
+      </>}
+      {step === 'check' && <>
+        <p className="muted" style={{ marginTop: 0 }}>The seed is hidden. Look at your copy and type groups 3 and 6.</p>
+        <div style={{ display: 'flex', gap: 12, maxWidth: 360 }}>
+          <input aria-label="Group 3" placeholder="Group 3" autoFocus autoComplete="off" spellCheck={false} maxLength={4} style={{ width: '100%', fontFamily: 'ui-monospace, Menlo, monospace', textTransform: 'uppercase' }} value={typed.a} onChange={(e) => setTyped({ ...typed, a: e.target.value })} />
+          <input aria-label="Group 6" placeholder="Group 6" autoComplete="off" spellCheck={false} maxLength={4} style={{ width: '100%', fontFamily: 'ui-monospace, Menlo, monospace', textTransform: 'uppercase' }} value={typed.b} onChange={(e) => setTyped({ ...typed, b: e.target.value })} />
+        </div>
+      </>}
+      {step === 'done' && result && <>
+        <p style={{ marginTop: 0 }}>The new seed is now the only one that works. The old one is cancelled; destroy its printout.</p>
+        {result.notCovered.length > 0 && <div className="banner warn">Not covered yet: {result.notCovered.join(', ')}. Open each with its own password once to cover it.</div>}
+      </>}
+      <ModalActions>
+        {step === 'done' ? <><span className="spacer" /><button type="button" className="btn primary" onClick={onClose}>Done</button></> : <>
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button>
+          <span className="spacer" />
+          {step === 'old' && <button type="button" className="btn primary" disabled={busy} onClick={() => void run(async () => {
+            const body = { oldSeed: oldSeed.trim() || undefined };
+            setPlan(await api<Plan>('POST', '/api/company/recovery-seed/new', { ...body, dryRun: true }));
+            const r = await api<{ seed: string; notCovered: string[] }>('POST', '/api/company/recovery-seed/new', body);
+            setSeed(r.seed); setPlan((p) => ({ ...(p as Plan), notCovered: r.notCovered })); setStep('show');
+          })}>Make a new seed</button>}
+          {step === 'show' && <button type="button" className="btn primary" onClick={() => setStep('check')}>I have saved it</button>}
+          {step === 'check' && <button type="button" className="btn primary" disabled={busy || !ok} onClick={() => void run(async () => {
+            const r = await api<{ covered: string[]; notCovered: string[] }>('POST', '/api/company/recovery-seed/confirm', { group3: typed.a, group6: typed.b });
+            setResult(r); setSeed(''); setStep('done');
+          })}>Replace the seed</button>}
+        </>}
+      </ModalActions>
     </Modal>
   );
 }

@@ -847,11 +847,6 @@ export function createApp(workspace: Workspace, opts: {
         opened?.as(userId, () => opened.logFileEvent('restore', { from: r.restoredFrom, into: r.file }));
         return r;
       }
-      if (method === 'POST' && path === '/api/company/delete') {
-        const r = workspace.remove(body);
-        service.logFileEvent('company_deleted', { file: r.file, name: r.name, backup: r.backup });
-        return r;
-      }
       if (method === 'POST' && (path === '/api/company/password' || path === '/api/company/password/remove')) service.confirmSelf(reqConfirm, path.endsWith('remove') ? 'encryption_removed' : 'encryption_changed');
       if (method === 'POST' && path === '/api/company/password') {
         const r = workspace.setPassword(body);
@@ -886,12 +881,15 @@ export function createApp(workspace: Workspace, opts: {
     const isFolder = method === 'GET' && path === '/api/company/default-folder';
     const isSetup = method === 'GET' && path === '/api/company/setup';
     const isRecoverySeed = method === 'POST' && path === '/api/company/recovery-seed';
+    const isNewSeed = method === 'POST' && path === '/api/company/recovery-seed/new';
+    const isConfirmSeed = method === 'POST' && path === '/api/company/recovery-seed/confirm';
     const isRecover = method === 'POST' && path === '/api/company/recover';
+    const isDelete = method === 'POST' && path === '/api/company/delete'; // also from the first screen, when no company is open yet
     const isAutoUnlock = method === 'POST' && path === '/api/company/auto-unlock';
     const isAppStart = method === 'GET' && path === '/api/company/start';
     const isAppLogin = method === 'POST' && path === '/api/company/app-login';
     const isChange = method === 'POST' && (path === '/api/company/new' || path === '/api/company/open' || path === '/api/company/close');
-    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isRecover && !isAppStart && !isAppLogin && !isAutoUnlock && !isChange) return undefined;
+    if (!isInfo && !isFiles && !isFolder && !isSetup && !isRecoverySeed && !isNewSeed && !isConfirmSeed && !isDelete && !isRecover && !isAppStart && !isAppLogin && !isAutoUnlock && !isChange) return undefined;
     if (isAppStart || isAppLogin) { // the start-up login: before anything is open or anyone is signed in, on this computer's own screen only
       if (network) throw new ApiError(403, 'forbidden', 'This is only available on this computer.');
       return isAppStart ? { administrator: workspace.hasAdministrator() } : workspace.appLogin(body);
@@ -902,7 +900,7 @@ export function createApp(workspace: Workspace, opts: {
     }
     // Listing, opening and making company files: the Administrator's proof first (not for the plain info, the close, or the first start,
     // when there is no Administrator yet).
-    if (isFiles || path === '/api/company/new' || path === '/api/company/open') workspace.requireAdminProof(proofOf(req));
+    if (isFiles || isNewSeed || isConfirmSeed || isDelete || path === '/api/company/new' || path === '/api/company/open') workspace.requireAdminProof(proofOf(req));
     const service = workspace.service;
     let who: SessionUser | null = null;
     if (service) who = whoIs(service, req).user;
@@ -920,12 +918,22 @@ export function createApp(workspace: Workspace, opts: {
       // A company is open and nobody is signed in to it: listing, opening or creating files would let anyone who can reach the engine swap or close it.
       throw new ApiError(401, 'login_required', 'Sign in before changing company files.');
     }
+    if (isDelete) { // with a company open, the person needs files.manage (checked above) and it is written to that company's log; with none open the Administrator's proof is what lets it through
+      const r = workspace.remove(body);
+      if (service && who) service.as(who.id, () => service.logFileEvent('company_deleted', { file: r.file, name: r.name, backup: r.backup }));
+      return r;
+    }
     if (isFiles) return workspace.listFiles();
     if (isFolder) return { folder: workspace.dataDir };
     if (isAutoUnlock) {
       if (network) throw new ApiError(403, 'forbidden', 'This can only be changed on the computer that holds the files.');
       if (service && who) service.as(who.id, () => service.confirmSelf(confirmOf(req), 'open_at_start'));
       return workspace.autoUnlock(body);
+    }
+    if (isNewSeed || isConfirmSeed) {
+      if (network) throw new ApiError(403, 'forbidden', 'This can only be done on the computer that holds the files.');
+      if (isNewSeed && service && who && !(body && typeof body === 'object' && (body as { dryRun?: unknown }).dryRun === true)) service.as(who.id, () => service.confirmSelf(confirmOf(req), 'new_recovery_seed'));
+      return isNewSeed ? workspace.newRecoverySeed(body) : workspace.confirmRecoverySeed(body);
     }
     if (isSetup) return { administrator: workspace.hasAdministrator(), recovery: workspace.hasRecovery() };
     if (isRecoverySeed) return workspace.startRecovery();
