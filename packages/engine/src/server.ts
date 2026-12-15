@@ -821,7 +821,7 @@ export function createApp(workspace: Workspace, opts: {
       }
       if (method === 'POST' && path === '/api/company/backups/import') {
         const r = workspace.importBackup(body);
-        service.logFileEvent('backup_import', { file: r.file });
+        service.logFileEvent('backup_import', { file: r.file, sha256: r.sha256, sizeBytes: r.sizeBytes, encrypted: r.encrypted });
         return r;
       }
       if (method === 'POST' && path === '/api/company/restore') {

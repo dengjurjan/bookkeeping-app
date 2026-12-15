@@ -222,6 +222,11 @@ Every item follows the project rule: a failing test first (database, engine, scr
 | B3 (KP-1b) | Database refusal of a draft whose document source has no document; period seals (signed fingerprint of a closed month or year, re-verified by "Check my books"). | Direct-SQL tests of both |
 | B4 (SEC-25) | Record the hash of every imported backup in the audit log. | Test |
 
+**Phase B status (2026-12-14, PLAN.md MI-77).** B1, B3 and B4 are built and tested. Where the build differs from the wording above:
+- B1: the comparison covers tables and indexes as well as triggers and views, and runs against a pristine copy built from the migrations at the file's own version. The result shows in "Check my books" and as the refusal message on open; there is no separate line on the Company screen. SQLite's defensive mode is not exposed by the driver (it already refuses writes to `sqlite_master`), so only `trusted_schema=OFF` was set.
+- B2: the key and the newest-checkpoint marker live in the keychain; the in-file chain hash was left unkeyed, because someone who rewrites the chain still cannot make it match the keychain-held checkpoint. A second checkpoint place (another disk) was not built. With no keychain (tests, the development engine) the key stays in the folder as before.
+- B3: period seals are kept outside the file with the checkpoints. The KP-1b database rule is a ticket the program writes when it makes a document's entry; it stops the ordinary post route, not a person who writes both the draft and a ticket in SQL, who is still caught by the one-document-per-entry health check, the schema comparison and the seals.
+
 ### Phase C. Release and supply chain (needs your decision on `release.yml`)
 
 C1 Make `release.yml` manual-only (already agreed in principle; deferred by you). C2 pin every action to a commit; put signing in a protected environment; `npm ci --ignore-scripts` plus an explicit rebuild of the one native module; make the release guard its own required step. C3 branch and tag protection on `prod` (needs your GitHub settings; I cannot prove them from the repository). C4 signing and notarisation (needs your certificates). C5 `npm audit --omit=dev` before each release. C6 update rollback.

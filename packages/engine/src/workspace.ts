@@ -192,7 +192,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   }
 
   function makeCurrent(file: string, db: Db, key: string | undefined, lock: HeldLock, init?: Parameters<typeof createService>[1] extends infer O ? O : never) {
-    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file), secrets, isEncrypted: () => !!opened.get(file) && opened.get(file)!.service === service && !!opened.get(file)!.key, ...(init as object) });
+    const service = createService(db, { hubMode: () => hub, deviceId: opts.deviceId, clock: opts.clock, strictActor: true, checkpoints: createCheckpointStore(dataDir, file, secrets), secrets, isEncrypted: () => !!opened.get(file) && opened.get(file)!.service === service && !!opened.get(file)!.key, ...(init as object) });
     if (hub) service.prepareForHub();
     try { service.anchorAudit(true); } catch { /* checkpoints are an extra safeguard; opening still works without them */ }
     // The company that was active stays open and keeps watching (MI-45); it is only closed by the person, or if its lock is lost.
@@ -412,7 +412,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const dropFolder = () => { if (ownFolder) { try { rmdirSync(folder); } catch { /* not empty or already gone */ } } };
     const file = uniqueFile(slug(c.name), folder);
     const path = join(folder, file);
-    createCheckpointStore(dataDir, file).clear(); // a brand-new file starts with no history
+    createCheckpointStore(dataDir, file, secrets).clear(); // a brand-new file starts with no history
     // The pointer to a company kept outside the main folder is written first, so the file is never made where nothing knows about it.
     if (folder !== dataDir) writeRegistry({ ...readRegistry(), [file]: folder });
     const unregister = () => { if (folder === dataDir) return; const r = readRegistry(); delete r[file]; writeRegistry(r); };
@@ -507,7 +507,9 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       try { unlinkSync(dest); } catch { /* ignore */ }
       throw new ApiError(422, 'bad_backup', `That file is not a healthy company file, so it was not added: ${problem}`);
     }
-    return { file: name, sizeBytes: st.size, encrypted, verified: !encrypted };
+    // The fingerprint of exactly what was brought in, for the audit trail: a later question about where a company's books came from has an answer.
+    const sha256 = createHash('sha256').update(readFileSync(dest)).digest('hex');
+    return { file: name, sizeBytes: st.size, encrypted, verified: !encrypted, sha256 };
   }
 
   /** Restores a backup as a NEW company file and opens it. The file that was open is never overwritten. */
@@ -521,7 +523,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     if (encrypted) refuseWhileLocked(lockKey, 'backup');
     const file = uniqueFile(slug(r.name), dataDir);
     const dest = filePath(file);
-    createCheckpointStore(dataDir, file).clear(); // the restored copy is a new file with its own history
+    createCheckpointStore(dataDir, file, secrets).clear(); // the restored copy is a new file with its own history
     copyFileSync(src, dest);
     // Checked as a copy, before anything is opened: it must be a healthy database, one of ours, with a ledger that balances.
     const problem = verifyFile(dest, encrypted ? r.password : undefined) ?? inspectCompanyFile(dest, encrypted ? r.password : undefined);
@@ -554,7 +556,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       if (!(r.file in placed)) throw new ApiError(404, 'not_found', 'That company file does not exist');
       if (r.confirm !== r.file) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'confirm', message: `Type ${r.file} exactly to confirm` }]);
       delete placed[r.file]; writeRegistry(placed);
-      createCheckpointStore(dataDir, r.file).clear();
+      createCheckpointStore(dataDir, r.file, secrets).clear();
       secrets.delete(keyName(r.file));
       return { file: r.file, name: r.file, backup: null };
     }
@@ -574,7 +576,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     }
     for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }
     { const placed = readRegistry(); if (r.file in placed) { const folder = placed[r.file]; delete placed[r.file]; writeRegistry(placed); try { if (readdirSync(folder).length === 0) rmdirSync(folder); } catch { /* it holds something else, or is already gone */ } } }
-    createCheckpointStore(dataDir, r.file).clear(); // a new file of the same name must not be judged by the old one's checkpoints
+    createCheckpointStore(dataDir, r.file, secrets).clear(); // a new file of the same name must not be judged by the old one's checkpoints
     tries.delete(r.file);
     secrets.delete(keyName(r.file));
     return { file: r.file, name: expected, backup };

@@ -672,3 +672,23 @@ CREATE TRIGGER users_viewer_no_connector_update BEFORE UPDATE OF role, connector
 WHEN NEW.role = 'viewer' AND NEW.connector = 1 AND NOT (OLD.role = 'viewer' AND OLD.connector = 1)
 BEGIN SELECT RAISE(ABORT, 'a viewer sees screens only and cannot be given the right to connect a mailbox'); END;
 `;
+
+// KP-1b (docs/PLAN-ADDENDUM.md B3): a draft entry whose source is a document (invoice, bill, payment...) is posted only along with its document. The program
+// writes a ticket for the entry in the same step that makes it; the database refuses to post a document-sourced entry that has no ticket, so swapping in
+// such a draft and posting it through the ordinary entry route no longer works. (Someone writing SQL who also writes a ticket is caught by the health
+// check that every such entry has exactly one document, and by the period seals.)
+export const DOCUMENT_ENTRY_MIGRATION = `
+CREATE TABLE document_entry_tickets(
+  entry_id TEXT PRIMARY KEY REFERENCES journal_entries(id),
+  created_at TEXT NOT NULL
+);
+CREATE TRIGGER entries_document_source_needs_ticket BEFORE UPDATE OF status ON journal_entries
+WHEN NEW.status = 'posted' AND OLD.status = 'draft'
+  AND NEW.source IN ('invoice','payment','credit_memo','deposit_application','refund','write_off','bill','bill_payment','vendor_credit','prepayment_application','vendor_refund')
+  AND NOT EXISTS (SELECT 1 FROM document_entry_tickets WHERE entry_id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'an entry made for a document is posted with that document, not on its own'); END;
+CREATE TRIGGER document_entry_tickets_no_update BEFORE UPDATE ON document_entry_tickets
+BEGIN SELECT RAISE(ABORT, 'a ticket is kept as it was'); END;
+CREATE TRIGGER document_entry_tickets_no_delete BEFORE DELETE ON document_entry_tickets
+BEGIN SELECT RAISE(ABORT, 'a ticket is kept as it was'); END;
+`;

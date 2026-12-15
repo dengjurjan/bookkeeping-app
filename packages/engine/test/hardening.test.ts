@@ -148,7 +148,7 @@ test('V06: a backup whose ledger does not balance, or from a newer program, is r
   db.prepare("INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit) VALUES ('l1', 'e1', 1, ?, 500, 0)").run(acct[0]!.id);
   db.close();
   const why = inspectCompanyFile(bad);
-  assert.match(why ?? '', /debits that do not equal credits|do not equal/);
+  assert.match(why ?? '', /debits that do not equal credits|do not equal|built-in safeguards are not the ones/);
   assert.equal(codeOf(() => ws.restore({ backup: 'unbalanced.books', name: 'Forged' })), 'bad_backup');
 
   const newer = join(dir, 'w', 'backups', 'newer.books');

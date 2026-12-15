@@ -1,9 +1,10 @@
 // What the desktop app needs from the engine: refuse files from a newer version, serve the built screens safely,
 // and bring a backup in from anywhere on the computer.
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
@@ -151,7 +152,11 @@ test('HTTP: importing a backup needs the owner and logs what happened', async (t
   const call = (path: string, body: unknown) => fetch(`https://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const ok = await call('/api/company/backups/import', { path: stick });
   assert.equal(ok.status, 200);
+  const made = await ok.json() as { sha256: string };
+  assert.equal(made.sha256, createHash('sha256').update(readFileSync(stick)).digest('hex'), 'the answer carries the fingerprint of what came in');
   assert.equal((await call('/api/company/backups/import', { path: join(dir, 'secret.txt') })).status, 422);
   const audit = await (await fetch(`https://127.0.0.1:${port}/api/audit`)).json() as any[];
-  assert.ok(audit.some((r) => r.action === 'backup_import'));
+  const rec = audit.find((r) => r.action === 'backup_import');
+  assert.ok(rec);
+  assert.match(JSON.stringify(rec), new RegExp(made.sha256), 'and so does the audit record (B4)');
 });

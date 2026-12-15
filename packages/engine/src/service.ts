@@ -2,7 +2,7 @@
 import { appleReady, appleSupported } from './ai-suggest.ts';
 import { ocrStatus } from './ocr.ts';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { EXPECTED_TRIGGERS, type Db } from './db.ts';
+import { EXPECTED_TRIGGERS, schemaProblems, type Db } from './db.ts';
 import { createSales } from './sales.ts';
 import { createReports, defaultCashFlow } from './reports.ts';
 import { createTax, taxReportCsv } from './tax.ts';
@@ -154,6 +154,8 @@ export function createService(
 
   /** A transaction. Inside another one it becomes a savepoint, so a step can fail and be undone without losing the whole job. */
   let txDepth = 0;
+  /** Seal changes wait for the outermost commit, so a rolled-back close never leaves a seal behind. */
+  let afterCommit: (() => void)[] = [];
   function tx<T>(fn: () => T): T {
     const name = `sp${txDepth}`;
     db.exec(txDepth === 0 ? 'BEGIN' : `SAVEPOINT ${name}`);
@@ -162,10 +164,12 @@ export function createService(
       const r = fn();
       txDepth--;
       db.exec(txDepth === 0 ? 'COMMIT' : `RELEASE ${name}`);
+      if (txDepth === 0 && afterCommit.length) { const todo = afterCommit; afterCommit = []; for (const f of todo) { try { f(); } catch { /* the books are saved; the next check says what is missing */ } } }
       if (txDepth === 0 && opts.checkpoints && writesSinceAnchor >= ANCHOR_EVERY) { try { anchorAudit(); } catch { /* the books are saved; the next time will do */ } }
       return r;
     } catch (e) {
       txDepth--;
+      if (txDepth === 0) afterCommit = [];
       db.exec(txDepth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${name}; RELEASE ${name}`);
       throw e;
     }
@@ -205,6 +209,9 @@ export function createService(
     const store = opts.checkpoints;
     if (!store) return { problem: null, count: 0 };
     const list = store.load();
+    const kept = store.newestKept();
+    if (kept && !list.some((c) => c.genuine && c.rows >= kept.rows && (c.rows > kept.rows || c.head === kept.head)))
+      return { problem: `the checkpoints kept outside the company file were cut back or removed (the keychain remembers ${kept.rows} records)`, count: list.length };
     const forged = list.find((c) => !c.genuine);
     if (forged) return { problem: `a checkpoint kept outside the company file (after ${forged.rows} records) was changed`, count: list.length };
     for (const c of list) {
@@ -214,12 +221,42 @@ export function createService(
     }
     return { problem: null, count: list.length };
   }
+  // ---------- period seals (docs/PLAN-ADDENDUM.md B3) ----------
+  /** A fingerprint of everything posted in a month: entry number, date, memo and every line. Any later change to posted data in a closed month alters it. */
+  function periodFingerprint(key: string): string {
+    const h = createHash('sha256');
+    const rows = db.prepare(`SELECT e.number, e.date, e.memo, e.source, l.line_no, l.account_id, CAST(l.debit AS TEXT) AS debit, CAST(l.credit AS TEXT) AS credit, l.memo AS lmemo
+      FROM journal_entries e LEFT JOIN journal_lines l ON l.entry_id = e.id WHERE e.status = 'posted' AND substr(e.date, 1, 7) = ? ORDER BY e.number, l.line_no`).all(key) as Row[];
+    for (const r of rows) h.update(JSON.stringify([r.number, r.date, r.memo, r.source, r.line_no, r.account_id, r.debit, r.credit, r.lmemo])).update('\n');
+    return h.digest('hex');
+  }
+  const sealPeriod = (key: string) => { const store = opts.checkpoints; if (store) afterCommit.push(() => store.saveSeal(key, periodFingerprint(key), now())); };
+  const unsealPeriod = (key: string) => { const store = opts.checkpoints; if (store) afterCommit.push(() => store.dropSeal(key)); };
+  /** Every closed month must still hold exactly what it held when it was closed. */
+  function checkSeals(): { problem: string | null; count: number } {
+    const store = opts.checkpoints;
+    if (!store) return { problem: null, count: 0 };
+    const seals = store.loadSeals();
+    const problems: string[] = [];
+    for (const sl of seals) {
+      if (!sl.genuine) { problems.push(`the seal of ${sl.period} kept outside the file was changed`); continue; }
+      const st = db.prepare('SELECT status FROM periods WHERE key = ?').get(sl.period) as Row | undefined;
+      if (st?.status !== 'closed') { problems.push(`${sl.period} was reopened without the program's record`); continue; }
+      if (periodFingerprint(sl.period) !== sl.fingerprint) problems.push(`posted entries of ${sl.period} changed after it was closed`);
+    }
+    return { problem: problems.length ? problems.slice(0, 3).join('; ') : null, count: seals.length };
+  }
+
   /** Writes down where the chain stands now, but only when the newest checkpoint still holds (a damaged trail is never blessed). */
   let writesSinceAnchor = 0;
   function anchorAudit(whole = false): void {
     const store = opts.checkpoints;
     if (!store) return;
     if (whole && auditChain().problem) return; // opening a file: the whole trail must be sound before it is written down
+    if (whole) { // months closed before there were seals (or in a file just restored) are sealed now, while the trail is sound
+      const have = new Set(store.loadSeals().map((x) => x.period));
+      for (const r of db.prepare("SELECT key FROM periods WHERE status = 'closed'").all() as Row[]) if (!have.has(r.key as string)) store.saveSeal(r.key as string, periodFingerprint(r.key as string), now());
+    }
     const list = store.load();
     const last = list[list.length - 1];
     if (last && (!last.genuine || chainHashAt(last.rows) !== last.head)) return;
@@ -681,6 +718,7 @@ export function createService(
          ON CONFLICT(key) DO UPDATE SET status = 'closed', closed_at = excluded.closed_at, closed_by = excluded.closed_by`,
       ).run(key, now(), actor());
       log('periods', key, 'close', {});
+      sealPeriod(key);
     });
     return listPeriods().periods.find((p) => p.key === key) ?? { key, status: 'closed' };
   }
@@ -696,6 +734,7 @@ export function createService(
     tx(() => {
       db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), reason, key);
       log('periods', key, 'reopen', { reason });
+      unsealPeriod(key);
     });
     return { key, status: 'open' };
   }
@@ -1268,6 +1307,7 @@ export function createService(
       `INSERT INTO journal_entries(id, date, memo, status, reversal_of, source, created_by, device_id, created_at)
        VALUES (?,?,?, 'draft', ?, ?, ?, ?, ?)`,
     ).run(id, p.date, p.memo.slice(0, 500), p.reversalOf ?? null, p.source, actor(), deviceId, now());
+    db.prepare('INSERT INTO document_entry_tickets(entry_id, created_at) VALUES (?, ?)').run(id, now());
     const ins = db.prepare('INSERT INTO journal_lines(id, entry_id, line_no, account_id, debit, credit, memo) VALUES (?,?,?,?,?,?,?)');
     p.lines.filter((l) => l.debit > 0n || l.credit > 0n).forEach((l, i) => ins.run(randomUUID(), id, i + 1, l.accountId, l.debit, l.credit, (l.memo ?? '').slice(0, 200)));
     postCore(id);
@@ -1674,6 +1714,7 @@ export function createService(
       if (isPeriodClosed(`${lastKey}-01`)) {
         db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), 'Year-end close', lastKey);
         log('periods', lastKey, 'reopen', { reason: 'Year-end close' });
+        unsealPeriod(lastKey);
       }
       let closingId: string | null = null;
       if (plan.raw.length > 0) {
@@ -1691,6 +1732,7 @@ export function createService(
          ON CONFLICT(key) DO UPDATE SET status = 'closed', closed_at = excluded.closed_at, closed_by = excluded.closed_by`,
       ).run(lastKey, now(), actor());
       log('periods', lastKey, 'close', { reason: 'Year-end close' });
+      sealPeriod(lastKey);
       db.prepare('INSERT INTO fiscal_years(start_year, start_date, end_date, closed_at, closed_by, closing_entry_id, net_income) VALUES (?,?,?,?,?,?,?)')
         .run(plan.startYear, plan.start, plan.end, now(), actor(), closingId, plan.netRaw);
       log('fiscal_years', String(plan.startYear), 'close', { netIncome: toCanonical(plan.netRaw), closingEntry: closingId });
@@ -1714,6 +1756,7 @@ export function createService(
       db.prepare('DELETE FROM fiscal_years WHERE start_year = ?').run(y);
       db.prepare("UPDATE periods SET status = 'open', reopened_at = ?, reopened_by = ?, reopen_reason = ? WHERE key = ?").run(now(), actor(), reason, lastKey);
       log('periods', lastKey, 'reopen', { reason });
+      unsealPeriod(lastKey);
       if (fy.closing_entry_id) reverseCore(fy.closing_entry_id as string, fy.end_date as string, { allowClosing: true });
       db.prepare('DELETE FROM fiscal_year_unlocks WHERE start_year = ?').run(y);
       log('fiscal_years', String(y), 'reopen', { reason });
@@ -1786,6 +1829,10 @@ export function createService(
     add('audit_chain', 'The audit trail is unbroken: no record was removed, changed or slipped in', chain.problem === null,
       chain.problem ?? `${chain.rows} chained record${chain.rows === 1 ? '' : 's'}${chain.rows ? `, ending ${chain.head.slice(0, 12)}` : ''}`);
 
+    const seals = checkSeals();
+    add('period_seals', 'Every closed month still holds exactly what it held when it was closed', seals.problem === null,
+      seals.problem ?? (seals.count ? `${seals.count} closed month${seals.count === 1 ? '' : 's'} sealed and unchanged` : 'No months are sealed here'));
+
     const anchors = checkAnchors();
     add('audit_anchor', 'The audit trail still matches the checkpoints kept outside the company file', anchors.problem === null,
       anchors.problem ?? (anchors.count ? `${anchors.count} checkpoint${anchors.count === 1 ? '' : 's'} agree` : 'No outside checkpoints are kept here'));
@@ -1826,8 +1873,9 @@ export function createService(
     const missing = EXPECTED_TRIGGERS.filter((t) => !present.has(t));
     const recursive = Number((db.prepare('PRAGMA recursive_triggers').get() as Row).recursive_triggers) === 1;
     const fkeys = Number((db.prepare('PRAGMA foreign_keys').get() as Row).foreign_keys) === 1;
-    add('safeguards', 'All database safeguards are installed and switched on', missing.length === 0 && recursive && fkeys,
-      missing.length ? `Missing safeguards: ${missing.join(', ')}`
+    const altered = schemaProblems(db, (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+    add('safeguards', 'All database safeguards are installed and switched on', missing.length === 0 && altered.length === 0 && recursive && fkeys,
+      altered.length ? `The file's rules differ from this program's: ${altered.slice(0, 3).join('; ')}` : missing.length ? `Missing safeguards: ${missing.join(', ')}`
         : !recursive ? 'The setting that makes delete safeguards fire for replace statements is off'
         : !fkeys ? 'Foreign key checking is off' : `${EXPECTED_TRIGGERS.length} safeguards present`);
 

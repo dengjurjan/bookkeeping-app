@@ -106,7 +106,7 @@ test('company files from before keep what they did, whichever version of the AI 
     db.close();
     return v;
   };
-  const N = MIGRATIONS.length - 18; // counted back from the last AI migration: the migrations after it (viewer connector right, product name, session device, mail, mail sign-in, mail filing, mail drafts, mail receipts, mail outside AI, mail bank details, mail body documents, mail actions, mail cleanup, bank links) do not touch the AI setting The tax category (migration 34) and tax return files (migration 35) and tax documents (migration 36) and the integrity safeguards (migration 37) came after that too.
+  const N = MIGRATIONS.length - 19; // counted back from the last AI migration: the migrations after it (document entry tickets, viewer connector right, product name, session device, mail, mail sign-in, mail filing, mail drafts, mail receipts, mail outside AI, mail bank details, mail body documents, mail actions, mail cleanup, bank links) do not touch the AI setting The tax category (migration 34) and tax return files (migration 35) and tax documents (migration 36) and the integrity safeguards (migration 37) came after that too.
   assert.deepEqual(build('v14.books', N - 6), { apple: 1, remote: 'none', model: '' }, 'before any switch: the model was in use');
   assert.deepEqual(build('v15-on.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 1')), { apple: 1, remote: 'none', model: '' });
   assert.deepEqual(build('v15-off.books', N - 5, (d) => d.exec('UPDATE company_settings SET apple_intelligence = 0')), { apple: 0, remote: 'none', model: '' });

@@ -10,7 +10,7 @@ import { REPORTS_MIGRATION } from './reports-schema.ts';
 import { PRODUCTIVITY_MIGRATION } from './productivity-schema.ts';
 import { PROFILE_MIGRATION } from './profile-schema.ts';
 import { SECURITY_MIGRATION, SESSION_DEVICE_MIGRATION } from './security-schema.ts';
-import { MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, MAIL_VIEWER_MIGRATION } from './mail-schema.ts';
+import { MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION } from './mail-schema.ts';
 import { BANK_MIGRATION, BANK_LINK_MIGRATION } from './bank-schema.ts';
 import { TAX_MIGRATION } from './tax-schema.ts';
 import { TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION } from './tax-return-schema.ts';
@@ -34,6 +34,14 @@ export class FileTooNewError extends Error {
     super(`This company file was made by a newer version of the program (file format ${fileVersion}, this program understands up to ${knownVersion}). Update the program to open it. Nothing was changed.`);
     this.fileVersion = fileVersion;
     this.knownVersion = knownVersion;
+  }
+}
+/** The file's own rules (triggers, views, table definitions) are not the ones this program's migrations make: someone changed or added to them. */
+export class TamperedFileError extends Error {
+  problems: string[];
+  constructor(problems: string[]) {
+    super(`This company file was refused: its built-in safeguards are not the ones this program installs (${problems.slice(0, 3).join('; ')}${problems.length > 3 ? `; and ${problems.length - 3} more` : ''}). Nothing was changed. Restore a backup, or ask whoever supplied the file.`);
+    this.problems = problems;
   }
 }
 export class WrongPasswordError extends Error {
@@ -435,7 +443,7 @@ const PRODUCT_NAME_MIGRATION = `
 UPDATE company_settings SET product_name = 'Bookkeeping' WHERE product_name = 'Books';
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION, TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION, INTEGRITY_MIGRATION, MAIL_VIEWER_MIGRATION];
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION, TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION, INTEGRITY_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.
@@ -449,6 +457,44 @@ export const EXPECTED_TRIGGERS: string[] = (() => {
     }
   return [...live];
 })();
+
+// ---------------------------------------------------------------- the file's own rules must be this program's rules
+const pristineCache = new Map<number, Map<string, string>>();
+/** What a file at this version holds, made fresh from the migrations: every table, index, trigger and view, by name, with its text. */
+function pristine(version: number): Map<string, string> {
+  const hit = pristineCache.get(version);
+  if (hit) return hit;
+  const raw = new Database(':memory:');
+  try {
+    for (let i = 0; i < version; i++) raw.exec(MIGRATIONS[i]);
+    const m = schemaOf(raw);
+    pristineCache.set(version, m);
+    return m;
+  } finally { raw.close(); }
+}
+const squash = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+function schemaOf(db: Pick<Db, 'prepare'>): Map<string, string> {
+  const rows = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL").all() as { type: string; name: string; sql: string }[];
+  return new Map(rows.map((r) => [`${r.type} ${r.name}`, squash(r.sql)]));
+}
+/**
+ * Compares the file's tables, indexes, triggers and views with what this program's migrations make at the file's version. A trigger whose body was
+ * weakened under the same name, an extra trigger or view (which could run code of someone else's choosing), a changed table rule: each is listed in
+ * plain words. Empty when the file is exactly as made. (docs/PLAN-ADDENDUM.md B1, SEC-7.)
+ */
+export function schemaProblems(db: Pick<Db, 'prepare'>, version: number): string[] {
+  if (version < 1 || version > MIGRATIONS.length) return [];
+  const want = pristine(version), have = schemaOf(db);
+  const word: Record<string, string> = { trigger: 'safeguard', view: 'view', table: 'table', index: 'index' };
+  const out: string[] = [];
+  for (const [k, sql] of have) {
+    const [type, name] = [k.slice(0, k.indexOf(' ')), k.slice(k.indexOf(' ') + 1)];
+    if (!want.has(k)) out.push(`an extra ${word[type] ?? type} named ${name}`);
+    else if (want.get(k) !== sql) out.push(`the ${word[type] ?? type} ${name} was changed`);
+  }
+  for (const k of want.keys()) if (!have.has(k)) out.push(`the ${word[k.slice(0, k.indexOf(' '))] ?? 'item'} ${k.slice(k.indexOf(' ') + 1)} is missing`);
+  return out;
+}
 
 const sqlQuote = (v: string) => v.replace(/'/g, "''");
 
@@ -472,6 +518,7 @@ export function openDb(path: string, opts: { key?: string } = {}): Db {
       db.pragma('legacy = 4');
       db.pragma(`key = '${sqlQuote(opts.key)}'`);
     }
+    db.pragma('trusted_schema = OFF'); // a view or trigger of the file may not call anything but plain built-in functions
     db.prepare('SELECT count(*) AS n FROM sqlite_master').get(); // fails if the file is encrypted and the key is missing or wrong
   } catch {
     db.close();
@@ -481,6 +528,10 @@ export function openDb(path: string, opts: { key?: string } = {}): Db {
   // Without this, INSERT OR REPLACE deletes rows without firing the delete safeguards. Never remove.
   db.exec('PRAGMA recursive_triggers = ON');
   if (path !== ':memory:') db.pragma('journal_mode = WAL');
+  if (path !== ':memory:') {
+    const problems = schemaProblems(db, (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+    if (problems.length) { db.close(); throw new TamperedFileError(problems); }
+  }
   try { migrate(db, path); } catch (e) { try { db.close(); } catch { /* ignore */ } throw e; }
   return db;
 }
@@ -584,6 +635,8 @@ export function inspectCompanyFile(path: string, key?: string): string | null {
     const version = (raw.pragma('user_version') as { user_version: number }[])[0]!.user_version;
     if (version < 1) return 'it is not a company file made by this program';
     if (version > MIGRATIONS.length) return `it was made by a newer version of this program (file version ${version}, this program knows ${MIGRATIONS.length})`;
+    const tampered = schemaProblems(raw, version);
+    if (tampered.length) return new TamperedFileError(tampered).message.replace(/^This company file was refused: /, '');
     const have = new Set((raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
     const missing = ['company_settings', 'users', 'accounts', 'journal_entries', 'journal_lines', 'change_log'].filter((t) => !have.has(t));
     if (missing.length) return `it is not a company file made by this program (missing ${missing.join(', ')})`;
