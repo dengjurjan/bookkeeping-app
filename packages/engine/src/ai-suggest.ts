@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AcctRef, WaitingLine } from './bank-suggest.ts';
+import { runHelper } from './helpers.ts';
 import { askCloud, type CloudFailure, type CloudProvider, type CloudRoute, failureText } from './ai-cloud.ts';
 
 const MAX_LINES = 60;           // per request: the model answers about one line a second, and the engine waits for it
@@ -49,10 +50,28 @@ const env = () => ({ PATH: process.env.PATH ?? '' });
 /** Apple's on-device model exists only on a Mac (the environment can name a stand-in helper, which is how tests run anywhere). */
 export const appleSupported = () => process.platform === 'darwin' || !!process.env.BOOKS_SUGGEST_BIN || !!process.env.BOOKS_BILL_BIN;
 
-let appleChecked: { at: number; value: { available: boolean; reason: string | null } } | null = null;
+let appleChecked: { at: number; bin: string | null; value: { available: boolean; reason: string | null } } | null = null;
+/** The kept answer, if it is under a minute old and was found for the helper in use now (another helper is asked again). */
+const keptReady = () => (appleChecked && Date.now() - appleChecked.at < 60_000 && appleChecked.bin === (appleSupported() ? helperPath() : null) ? appleChecked.value : null);
+function readyVerdict(status: number | null, stdout: string): { available: boolean; reason: string | null } {
+  const said = stdout.replace(/[\u0000-\u001f]/g, ' ').replace(/^unavailable:\s*/i, '').trim().slice(0, 200);
+  return status === 0 ? { available: true, reason: null } : { available: false, reason: said ? `Apple Intelligence is not ready on this Mac: ${said}` : 'Apple Intelligence is not ready on this Mac.' };
+}
+
+/** The same check without holding the engine still: the helper is awaited, and the answer is kept for a minute, so a call made right after finds it ready. */
+export async function appleReadyAsync(): Promise<{ available: boolean; reason: string | null }> {
+  const kept = keptReady(); if (kept) return kept;
+  if (!appleSupported()) return appleReady();
+  const bin = helperPath();
+  if (!bin) return appleReady();
+  const r = await runHelper(bin, ['--check'], { timeoutMs: 20_000, maxBuffer: 10_000, env: env() });
+  const value = readyVerdict(r.timedOut || r.failed ? null : r.status, r.stdout.toString('utf8'));
+  appleChecked = { at: Date.now(), bin: appleSupported() ? helperPath() : null, value };
+  return value;
+}
 /** Whether Apple's on-device model can be used on this computer right now and, if not, why in words for the person. Cached for a minute. */
 export function appleReady(): { available: boolean; reason: string | null } {
-  if (appleChecked && Date.now() - appleChecked.at < 60_000) return appleChecked.value;
+  const kept = keptReady(); if (kept) return kept;
   let value: { available: boolean; reason: string | null };
   if (!appleSupported()) value = { available: false, reason: 'Apple Intelligence is only available on a Mac.' };
   else {
@@ -60,11 +79,10 @@ export function appleReady(): { available: boolean; reason: string | null } {
     if (!bin) value = { available: false, reason: 'The Apple Intelligence helper is not part of this build.' };
     else {
       const r = spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), encoding: 'utf8' });
-      const said = (r.stdout ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/^unavailable:\s*/i, '').trim().slice(0, 200);
-      value = r.status === 0 ? { available: true, reason: null } : { available: false, reason: said ? `Apple Intelligence is not ready on this Mac: ${said}` : 'Apple Intelligence is not ready on this Mac.' };
+      value = readyVerdict(r.status, r.stdout ?? '');
     }
   }
-  appleChecked = { at: Date.now(), value };
+  appleChecked = { at: Date.now(), bin: appleSupported() ? helperPath() : null, value };
   return value;
 }
 
@@ -99,8 +117,7 @@ function prepare(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute): Pre
   if (process.platform !== 'darwin' && !process.env.BOOKS_SUGGEST_BIN) return 'unavailable';
   const bin = helperPath();
   if (!bin) return 'unavailable';
-  const ready = spawnSync(bin, ['--check'], { shell: false, timeout: 20_000, env: env(), stdio: ['ignore', 'ignore', 'ignore'] });
-  if (ready.status !== 0) return 'unavailable';
+  if (!appleReady().available) return 'unavailable'; // the answer is kept for a minute; askModelLive has already asked for it without holding the engine still
   const asked = lines.slice(0, MAX_LINES);
   const offered = offeredAccounts(accounts);
   const body = JSON.stringify({
@@ -124,6 +141,12 @@ export function askModel(lines: WaitingLine[], accounts: AcctRef[], route: AiRou
 export function askModelLive(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute, onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<AiOutcome> {
   if (route.kind === 'unavailable') return Promise.resolve({ picks: new Map(), status: 'unavailable', provider: route.provider, reason: route.reason });
   if (route.kind === 'cloud') return askOutside(lines, accounts, route, onProgress);
+  // the readiness of the on-device model is found out first without holding the engine still; prepare below then finds it already known
+  const warm = route.kind === 'apple' && lines.length > 0 && process.env.BOOKS_NO_AI !== '1' ? appleReadyAsync() : Promise.resolve(null);
+  return warm.then(() => runLive(lines, accounts, route, onProgress));
+}
+
+function runLive(lines: WaitingLine[], accounts: AcctRef[], route: AiRoute, onProgress: (done: number, total: number, next: WaitingLine | null) => void): Promise<AiOutcome> {
   const p = prepare(lines, accounts, route);
   if (typeof p === 'string') return Promise.resolve({ picks: new Map(), status: p, ...(route.kind === 'apple' ? { provider: 'apple' as const } : {}) });
   const byId = new Map(p.asked.map((l) => [l.id, l]));

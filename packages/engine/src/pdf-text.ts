@@ -9,13 +9,16 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import type { BankMapping } from '../../shared/src/index.ts';
 import { extractOcrItems } from './ocr.ts';
-import { inSlot } from './helpers.ts';
+import { inSlot, watchMemory } from './helpers.ts';
+import { extractOcrItemsAsync } from './ocr.ts';
 
 /** A piece of text and where it sits (PDF points, origin bottom-left). `word` marks recognition output, where every item is one whole word. */
 export type PdfItem = { s: string; x: number; y: number; w: number; h: number; word?: boolean };
 export class PdfProblem extends Error { code: string; constructor(code: string, message: string) { super(message); this.code = code; } }
 
 const TIME_LIMIT_MS = 30_000;
+/** How much the program's memory may grow while one PDF is being read before the reading is stopped (a decompression bomb is outside the worker's heap limit). */
+export const READ_MEMORY_LIMIT = 1_500_000_000;
 // installed, the worker (and its library) sit outside the app archive, where a worker thread can load them
 const WORKER = fileURLToPath(new URL('./pdf-worker.mjs', import.meta.url)).replace('app.asar', 'app.asar.unpacked');
 
@@ -59,7 +62,7 @@ function pagesFrom(o: { pages?: PdfItem[][]; error?: string }): PdfItem[][] {
  * The same reading, without holding the engine still: the worker is awaited instead of waited for, so other requests keep being answered
  * meanwhile. Same time limit, same memory limit, and it takes one of the few reading slots (see helpers.ts).
  */
-export function extractPdfItemsAsync(bytes: Buffer): Promise<PdfItem[][]> {
+export function extractPdfItemsAsync(bytes: Buffer, owner?: string | null, memory: { limit?: number; read?: () => number; every?: number } = {}): Promise<PdfItem[][]> {
   if (bytes.subarray(0, 1024).indexOf('%PDF-') < 0) return Promise.reject(new PdfProblem('not_pdf', 'This is not a PDF file.'));
   return inSlot(() => new Promise<PdfItem[][]>((resolve, reject) => {
     const signal = new Int32Array(new SharedArrayBuffer(4));
@@ -70,13 +73,26 @@ export function extractPdfItemsAsync(bytes: Buffer): Promise<PdfItem[][]> {
       resourceLimits: { maxOldGenerationSizeMb: 768, maxYoungGenerationSizeMb: 64 }, env: {}, stdout: false, stderr: false,
     });
     let settled = false;
-    const done = (f: () => void) => { if (settled) return; settled = true; clearTimeout(timer); void worker.terminate(); port1.close(); f(); };
+    const done = (f: () => void) => { if (settled) return; settled = true; clearTimeout(timer); stopWatch(); void worker.terminate(); port1.close(); f(); };
+    const stopWatch = watchMemory(memory.limit ?? READ_MEMORY_LIMIT, () => done(() => reject(new PdfProblem('too_big', 'Reading this PDF used far more memory than a statement should need and was stopped. It may be damaged or hostile.'))), { read: memory.read, every: memory.every });
     const damaged = () => new PdfProblem('unreadable', 'This PDF could not be read. It may be damaged.');
     const timer = setTimeout(() => done(() => reject(new PdfProblem('unreadable', 'Reading this PDF took too long and was stopped. It may be damaged or unusually complex.'))), TIME_LIMIT_MS);
     port1.on('message', (m: { pages?: PdfItem[][]; error?: string }) => done(() => { try { resolve(pagesFrom(m)); } catch (e) { reject(e); } }));
     worker.on('error', () => done(() => reject(damaged())));
     worker.on('exit', () => setTimeout(() => done(() => reject(damaged())), 50)); // a message already on its way is delivered first
-  }));
+  }), owner);
+}
+
+/** The table a PDF makes, read without holding the engine still, with the scan fallback also awaited. The same result as extractPdfTable. */
+export async function extractPdfTableAsync(bytes: Buffer, owner?: string | null): Promise<PdfTable> {
+  let ocr = false;
+  let pages: PdfItem[][];
+  try { pages = await extractPdfItemsAsync(bytes, owner); } catch (e) {
+    if (!(e instanceof PdfProblem) || e.code !== 'no_text') throw e;
+    pages = await extractOcrItemsAsync(bytes, owner); // a scan: no text layer, so the pages are read by on-device text recognition
+    ocr = true;
+  }
+  return tableFromPages(pages, ocr);
 }
 
 // ---------------------------------------------------------------- layout (pure)
@@ -175,6 +191,10 @@ export function extractPdfTable(bytes: Buffer): PdfTable {
     pages = extractOcrItems(bytes); // a scan: no text layer, so the pages are read by on-device text recognition
     ocr = true;
   }
+  return tableFromPages(pages, ocr);
+}
+
+function tableFromPages(pages: PdfItem[][], ocr: boolean): PdfTable {
   const table = layoutTable(pages);
   const scanNote = ocr ? ['This PDF is a scan, read with on-device text recognition (nothing leaves this computer). Recognition can misread a digit, so check the figures; the statement still has to add up before anything is saved.'] : [];
   const dateLed = table.filter((r) => r.length >= 3 && FULL_DATE.test((r.find((c) => c !== '') ?? '').trim())).length;

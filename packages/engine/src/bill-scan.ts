@@ -90,14 +90,14 @@ export function readFileText(bytes: Buffer, kind: FileKind): Read {
 }
 
 /** The same, without holding the engine still while the file is read (the worker and the helper are awaited, in the few reading slots). */
-export async function readFileTextAsync(bytes: Buffer, kind: FileKind): Promise<Read> {
+export async function readFileTextAsync(bytes: Buffer, kind: FileKind, owner?: string | null): Promise<Read> {
   if (kind === 'pdf') {
     let pages: PdfItem[][] = [];
-    try { pages = await extractPdfItemsAsync(bytes); } catch (e) { if (!(e instanceof PdfProblem) || e.code === 'encrypted') throw e; }
+    try { pages = await extractPdfItemsAsync(bytes, owner); } catch (e) { if (!(e instanceof PdfProblem) || e.code === 'encrypted') throw e; }
     const text = layoutText(pages);
     if (text.replace(/\s/g, '').length >= 40) return { text, how: 'text' };
   }
-  const pages = await extractOcrItemsAsync(bytes);
+  const pages = await extractOcrItemsAsync(bytes, owner);
   return { text: layoutText(pages), how: 'recognition' };
 }
 
@@ -339,7 +339,7 @@ export function createBillScan(ctx: BillScanCtx) {
 
     set('Reading the file');
     let read: Read;
-    try { read = await readFileTextAsync(bytes, kind); } catch (e) {
+    try { read = await readFileTextAsync(bytes, kind, starter); } catch (e) {
       if (e instanceof PdfProblem || e instanceof ApiError) return fail(filename, e.message);
       return fail(filename, 'The file could not be read.');
     }

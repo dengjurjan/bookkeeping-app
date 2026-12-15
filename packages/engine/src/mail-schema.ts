@@ -692,3 +692,9 @@ BEGIN SELECT RAISE(ABORT, 'a ticket is kept as it was'); END;
 CREATE TRIGGER document_entry_tickets_no_delete BEFORE DELETE ON document_entry_tickets
 BEGIN SELECT RAISE(ABORT, 'a ticket is kept as it was'); END;
 `;
+
+// SEC-8 / plan addendum D3: a sender marked trusted skips the 7-day hold only when the email passed sender authentication (see mail-auth.ts). When a
+// trusted sender's email did not, it is held like any other and this mark says why, so the screen can say "unverified sender".
+export const MAIL_SENDER_CHECK_MIGRATION = `
+ALTER TABLE mail_messages ADD COLUMN trusted_unverified INTEGER NOT NULL DEFAULT 0 CHECK(trusted_unverified IN (0,1));
+`;

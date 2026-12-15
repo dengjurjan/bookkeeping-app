@@ -6,11 +6,26 @@ import { ApiError } from './errors.ts';
 
 const MAX_RUNNING = 2;
 const MAX_WAITING = 6;
+/** What one person may have reading or waiting at once, so one signed-in user cannot take every slot (SEC-9). */
+export const MAX_PER_PERSON = 4; // half of what the engine can hold (2 running and 6 waiting): one person can never fill it
 let running = 0;
+const perPerson = new Map<string, number>();
 const waiting: (() => void)[] = [];
 
-/** Runs `fn` when a slot is free. At most MAX_RUNNING at once, at most MAX_WAITING queued; beyond that, a 429. */
-export async function inSlot<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * Runs `fn` when a slot is free. At most MAX_RUNNING at once, at most MAX_WAITING queued; beyond that, a 429. With an `owner` (the person who asked),
+ * at most MAX_PER_PERSON of that person's files are reading or waiting; the next is refused at once, so the others still get their turn.
+ */
+export async function inSlot<T>(fn: () => Promise<T>, owner?: string | null): Promise<T> {
+  if (owner) {
+    const mine = perPerson.get(owner) ?? 0;
+    if (mine >= MAX_PER_PERSON) throw new ApiError(429, 'busy', 'You already have files being read. Wait for them to finish, then try again.');
+    perPerson.set(owner, mine + 1);
+  }
+  try { return await slotted(fn); }
+  finally { if (owner) { const n = (perPerson.get(owner) ?? 1) - 1; if (n <= 0) perPerson.delete(owner); else perPerson.set(owner, n); } }
+}
+async function slotted<T>(fn: () => Promise<T>): Promise<T> {
   if (running >= MAX_RUNNING) {
     if (waiting.length >= MAX_WAITING) throw new ApiError(429, 'busy', 'The engine is busy reading other files. Try again in a moment.');
     await new Promise<void>((resolve) => waiting.push(resolve)); // the slot is handed over, so `running` stays as it is
@@ -20,6 +35,22 @@ export async function inSlot<T>(fn: () => Promise<T>): Promise<T> {
 }
 /** For tests: how many runs are going and waiting. */
 export const slotsInUse = () => ({ running, waiting: waiting.length });
+/** For tests: how many people have a file reading or waiting. */
+export const peopleInUse = () => perPerson.size;
+
+/**
+ * Watches the program's memory while something hostile-able runs, and calls `onExceed` once if it grows by more than `limitBytes` from where it
+ * started. A worker thread's heap limit does not count the memory a decompression bomb needs outside the heap, and a thread shares the program's
+ * memory, so the program's own resident size is what is watched. Returns a function that stops the watch.
+ */
+export function watchMemory(limitBytes: number, onExceed: () => void, o: { every?: number; read?: () => number } = {}): () => void {
+  const read = o.read ?? (() => process.memoryUsage.rss());
+  const start = read();
+  let fired = false;
+  const timer = setInterval(() => { if (!fired && read() - start > limitBytes) { fired = true; onExceed(); } }, o.every ?? 200);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
 
 export type HelperRun = { status: number | null; stdout: Buffer; timedOut: boolean; overflow: boolean; failed: boolean };
 

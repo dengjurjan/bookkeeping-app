@@ -363,6 +363,7 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   '6f1f7b2a78e2f290ceadda1f6342181cd0037604d24795ace085459cceb3df3d',
   'ed0f5f3274a8d0149fadc4ab30dd6abf84afe7a3db0fe312ef554fc48aef8272', // 38: a viewer cannot hold the mailbox connector right
   '1ab24b570fd311e6b27473de2b374fe3d3b41aa9134da12094c205c11e422bb9', // 39: a document-sourced entry is posted only with its document
+  'c92a9bf6cb2f96fdbc7c63773bc037d6c29c738202e690f1d9fe2adbf808a14a', // 40: a trusted sender's email that failed sender authentication is marked
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

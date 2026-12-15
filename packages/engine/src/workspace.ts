@@ -1,6 +1,7 @@
 // The folder of company files, and the one that is currently open. One company is one file.
 // Everything that touches the file system for company files lives here, and file names are
 // validated so a request can never reach outside the company folder.
+import { ownerOnlyDatabase, ownerOnlyDir, syncedFolderName, tightenFolder } from './private-files.ts';
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -41,7 +42,12 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   const registryPath = opts.registryPath ?? join(dataDir, 'companies.json');
   const secrets = opts.secrets ?? createSecretStore(join(dataDir, 'private'));
   const backupDir = join(dataDir, 'backups');
-  mkdirSync(backupDir, { recursive: true });
+  // D2: what the program keeps for itself is for its owner only. The program's own folders are closed at once (a folder the person chose is only closed if the
+  // program makes it), and company files and backups already lying there are tightened once, so files made by older versions are covered too.
+  if (!existsSync(dataDir)) { mkdirSync(dataDir, { recursive: true, mode: 0o700 }); ownerOnlyDir(dataDir); }
+  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  tightenFolder(backupDir);
+  try { for (const n of readdirSync(dataDir)) if (n.endsWith('.books')) ownerOnlyDatabase(join(dataDir, n)); } catch { /* unreadable folder: nothing to tighten */ }
   /** Every company that is open (MI-45): the active one and the ones watching in the background. Each holds its file, its lock and, when encrypted, its key. */
   const opened = new Map<string, Current>();
   /** The active company: what the window and the connected computers see. Always one of `opened`, or null. */
@@ -103,7 +109,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
   };
   const writeRegistry = (r: Record<string, string>) => {
     mkdirSync(join(registryPath, '..'), { recursive: true });
-    writeFileSync(`${registryPath}.tmp`, JSON.stringify({ companies: r }, null, 1));
+    writeFileSync(`${registryPath}.tmp`, JSON.stringify({ companies: r }, null, 1), { mode: 0o600 });
     renameSync(`${registryPath}.tmp`, registryPath);
   };
   const folderOf = (file: string) => readRegistry()[file] ?? dataDir;
@@ -165,7 +171,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const settings = cur.service.getSettings();
     return {
       open: true as const, file: cur.file, name: settings.name, kind: settings.kind, encrypted: !!cur.key || isEncryptedFile(cur.path),
-      sizeBytes: statSync(cur.path).size, folder: cur.folder,
+      sizeBytes: statSync(cur.path).size, folder: cur.folder, syncedFolder: syncedFolderName(cur.folder),
       autoUnlock: hasStoredKey(cur.file), keychain: secrets.protection() === 'keychain',
     };
   }
@@ -178,13 +184,13 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       const folder = home.includes(file) ? dataDir : placed[file];
       const path = join(folder, file);
       // A company kept on a drive that is not connected right now is still listed, so it is not mistaken for lost.
-      if (!existsSync(path)) return { file, folder, missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, open: false, name: null as string | null, kind: null as 'books' | 'return' | null };
+      if (!existsSync(path)) return { file, folder, syncedFolder: syncedFolderName(folder), missing: true, sizeBytes: 0, modified: '', encrypted: false, current: false, open: false, name: null as string | null, kind: null as 'books' | 'return' | null };
       const st = statSync(path);
       const encrypted = isEncryptedFile(path);
       const isCurrent = cur?.file === file;
       const isOpen = opened.has(file);
       return {
-        file, folder, missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent, open: isOpen,
+        file, folder, syncedFolder: syncedFolderName(folder), missing: false, sizeBytes: st.size, modified: st.mtime.toISOString(), encrypted, current: isCurrent, open: isOpen,
         name: isOpen ? opened.get(file)!.service.getSettings().name : encrypted ? null : peekCompanyName(path),
         kind: isOpen ? opened.get(file)!.service.getSettings().kind : encrypted ? null : peekCompanyKind(path),
       };
@@ -408,7 +414,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     // Without one (the older, flat way) the file goes straight in the main folder.
     const ownFolder = c.folder !== undefined && c.folder !== '';
     const folder = ownFolder ? join(parent, uniqueFolder(parent, companyFolderName(c.name, parent === dataDir))) : parent;
-    if (ownFolder) mkdirSync(folder);
+    if (ownFolder) { mkdirSync(folder, { mode: 0o700 }); ownerOnlyDir(folder); }
     const dropFolder = () => { if (ownFolder) { try { rmdirSync(folder); } catch { /* not empty or already gone */ } } };
     const file = uniqueFile(slug(c.name), folder);
     const path = join(folder, file);
@@ -499,6 +505,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     for (let i = 2; existsSync(join(backupDir, name)); i++) name = `imported-${stamp()}-${i}.books`;
     const dest = join(backupDir, name);
     copyFileSync(path, dest);
+    ownerOnlyDatabase(dest);
     const encrypted = isEncryptedFile(dest);
     // An encrypted file cannot be checked without its password; that check happens when it is restored.
     // An encrypted file looks like random bytes, but is always whole 4096-byte pages, which random junk or a text file is not.
@@ -525,6 +532,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
     const dest = filePath(file);
     createCheckpointStore(dataDir, file, secrets).clear(); // the restored copy is a new file with its own history
     copyFileSync(src, dest);
+    ownerOnlyDatabase(dest);
     // Checked as a copy, before anything is opened: it must be a healthy database, one of ours, with a ledger that balances.
     const problem = verifyFile(dest, encrypted ? r.password : undefined) ?? inspectCompanyFile(dest, encrypted ? r.password : undefined);
     if (problem) {
@@ -572,6 +580,7 @@ export function createWorkspace(opts: { dataDir: string; deviceId?: string; cloc
       for (let i = 2; existsSync(join(backupDir, backup)); i++) backup = `${r.file.replace(/\.books$/, '')}-deleted-${stamp()}-${i}.books`;
       const dest = join(backupDir, backup);
       copyFileSync(path, dest);
+      ownerOnlyDatabase(dest);
       if (statSync(dest).size !== statSync(path).size) { try { unlinkSync(dest); } catch { /* ignore */ } throw new ApiError(500, 'backup_failed', 'The safety copy could not be made, so nothing was deleted.'); }
     }
     for (const extra of [path, `${path}-wal`, `${path}-shm`]) { try { unlinkSync(extra); } catch { /* not there */ } }

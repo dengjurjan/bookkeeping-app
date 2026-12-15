@@ -64,6 +64,11 @@ async function importTaxDocument(service: Service, body: unknown, userId: string
   return { read: true as const, kind: r.kind, stored: out.stored, warnings: out.warnings };
 }
 
+/** The most a body may be from the network before anyone has signed in (a sign-in or a join request is a few hundred bytes). */
+export const PRE_SESSION_BODY = 64_000;
+/** Refused requests a paired computer may cause in a minute before it is told to slow down. */
+export const DEVICE_REFUSALS_PER_MINUTE = 60;
+const REFUSAL_STATUSES = new Set([400, 401, 403, 413, 415]);
 export const BIG_BODY_ROUTES = /^\/api\/(attachments|tax-return\/documents|import\/|bank\/(statements|pdf|detect)|bills\/scan\/start)/;
 const SECRET_KEYS = /password|passphrase|token|secret|api.?key|contentbase64|csv|credential|proof|device.?code|user.?code/i;
 /** Answers that are secret as a whole, whatever their fields are called: the join code. */
@@ -221,6 +226,15 @@ export function createApp(workspace: Workspace, opts: {
   const PRESENT_SECONDS = 90;
   let refusedAt = 0;
   let refusedSince = 0;
+  /** Refused requests per paired computer in the last minute (protocol and sign-in failures, not ordinary "that is not allowed" answers to a signed-in person). */
+  const deviceRefusals = new Map<string, number[]>();
+  const recentRefusals = (id: string) => {
+    const t = Date.now();
+    const list = (deviceRefusals.get(id) ?? []).filter((x) => t - x < 60_000);
+    deviceRefusals.set(id, list);
+    if (deviceRefusals.size > 1000) deviceRefusals.delete(deviceRefusals.keys().next().value as string);
+    return list;
+  };
   const uiRoot = opts.uiDir ? resolve(opts.uiDir) : null;
   const log: LogEntry[] = [];
   let seq = 0;
@@ -674,10 +688,13 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/bills/scan/start') return service.startBillDrop(body);
     if (method === 'GET' && (m = at(`/api/bills/scan/${ID}`))) return service.billDropProgress(m[1]);
     if (method === 'GET' && path === '/api/bank/statements') return service.listStatements({ accountId: query.get('accountId') ?? undefined });
-    if (method === 'POST' && path === '/api/bank/pdf') return service.readPdfTable(body);
+    // A PDF is read without holding the engine still: the reading is awaited here, then the call that uses the result is made as the same person (SEC-9).
+    if (method === 'POST' && (path === '/api/bank/pdf' || path === '/api/bank/statements/preview' || path === '/api/bank/statements')) {
+      const job = service.as(userId, () => service.pdfToRead(body));
+      const call = () => service.as(userId, () => (path === '/api/bank/pdf' ? service.readPdfTable(body) : path === '/api/bank/statements' ? service.importStatement(body) : service.previewStatement(body)));
+      return job ? service.readPdfAhead(job).then(call) : call();
+    }
     if (method === 'POST' && path === '/api/bank/detect') return service.detectStatement(body);
-    if (method === 'POST' && path === '/api/bank/statements/preview') return service.previewStatement(body);
-    if (method === 'POST' && path === '/api/bank/statements') return service.importStatement(body);
     if (method === 'GET' && (m = at(`/api/bank/statements/${ID}/file`))) { const f = service.statementFile(m[1]); return { binary: f.bytes, filename: f.filename, contentType: f.source === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8', download: true } satisfies Binary; }
     if ((m = at(`/api/bank/statements/${ID}`))) {
       if (method === 'GET') return service.getStatement(m[1]);
@@ -933,10 +950,31 @@ export function createApp(workspace: Workspace, opts: {
     let reqBody: unknown;
     let binary: Binary | null = null;
     let actingUserId: string | null = null;
+    let refusalOf: string | null = null;
     try {
       checkOrigin(req);
       const gate = network ? gateNetwork(req, method, url.pathname) : null;
-      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, BIG_BODY_ROUTES.test(url.pathname) ? BIG_BODY : DEFAULT_BODY);
+      // A computer on the network that keeps sending requests the engine has to refuse (no sign-in, wrong kind of body, too large, not allowed) is
+      // told to slow down before anything more of it is read (SEC-20).
+      const deviceId = network && gate !== 'join' ? (opts.hub!.verify(req.headers['x-books-device'])?.id ?? null) : null;
+      if (deviceId) {
+        const fails = recentRefusals(deviceId);
+        if (fails.length >= DEVICE_REFUSALS_PER_MINUTE) { req.resume(); throw new ApiError(429, 'slow_down', 'This computer is sending too many refused requests. Wait a minute and try again.'); }
+        refusalOf = deviceId;
+      }
+      let bodyLimit = BIG_BODY_ROUTES.test(url.pathname) ? BIG_BODY : DEFAULT_BODY;
+      if (network && method !== 'GET' && method !== 'DELETE') {
+        // From the network, a body is read in full only for someone who is signed in. A big upload from an unknown session is refused unread,
+        // and anything else gets the small limit that a sign-in or a join request needs.
+        const svc = workspace.service;
+        const token = bearer(req);
+        const signedIn = !!svc && !!token && !!svc.userForToken(token, placeOf(req));
+        if (!signedIn) {
+          if (bodyLimit === BIG_BODY) { req.resume(); res.setHeader('connection', 'close'); throw new ApiError(401, 'login_required', 'Sign in to continue.'); }
+          bodyLimit = Math.min(bodyLimit, PRE_SESSION_BODY);
+        }
+      }
+      reqBody = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req, bodyLimit);
       const path = url.pathname;
       if (method === 'GET' && path === '/api/events') {
         // The live channel (see live.ts): the response is kept open and the live module writes to it. Same sign-in and device checks as any request.
@@ -1005,6 +1043,7 @@ export function createApp(workspace: Workspace, opts: {
       if (e instanceof ApiError) {
         status = e.status;
         payload = { error: { code: e.code, message: e.message, issues: e.issues } };
+        if (refusalOf && REFUSAL_STATUSES.has(status)) recentRefusals(refusalOf).push(Date.now());
         if (status === 403 && e.code === 'forbidden' && actingUserId && workspace.service) { try { workspace.service.logDenied(actingUserId, method, url.pathname); } catch { /* the refusal is what matters */ } }
       } else if (databaseRule(e)) {
         // The database refused something the service layer did not catch first. Only a rule the books wrote themselves (a trigger, whose

@@ -14,6 +14,7 @@
 //   - a viewer sees none of it, unless they are the connector of that mailbox.
 // A person who may not see mail at all is refused with 403 before anything else is looked at. A connector who asks for someone else's mailbox is
 // told it does not exist, so they learn nothing about it.
+import { senderAuthentication } from './mail-auth.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
@@ -84,6 +85,8 @@ export type CaptureInput = {
   originalFolderName: string;
   /** The email's own text, only when the text is itself the document. */
   bodyText?: string;
+  /** The email passed sender authentication (mail-auth.ts). Only then does a trusted sender skip the hold. */
+  senderVerified?: boolean;
   items: CaptureItem[];
 };
 export type CaptureResult =
@@ -473,10 +476,10 @@ export function createMail(ctx: MailCtx) {
       const body = input.bodyText && input.bodyText.length > 0 ? input.bodyText : null;
       if (!message) {
         const id = randomUUID();
-        db.prepare(`INSERT INTO mail_messages(id, mailbox_id, provider_message_id, sender_address, sender_name, received_at, subject, original_folder_id, original_folder_name, body_text, captured_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        db.prepare(`INSERT INTO mail_messages(id, mailbox_id, provider_message_id, sender_address, sender_name, received_at, subject, original_folder_id, original_folder_name, body_text, captured_at, trusted_unverified)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(id, m.id, input.providerMessageId, sender, cleanText(input.senderName ?? '').slice(0, 200), receivedAt, cleanText(input.subject ?? '').slice(0, 300),
-            input.originalFolderId, cleanText(input.originalFolderName).slice(0, 255) || 'Inbox', body, at);
+            input.originalFolderId, cleanText(input.originalFolderName).slice(0, 255) || 'Inbox', body, at, rule === 'trusted' && input.senderVerified !== true ? 1 : 0);
         message = { id };
       }
       const out: Extract<CaptureResult, { messageId: string }> = { messageId: message.id, captures: [] };
@@ -515,7 +518,7 @@ export function createMail(ctx: MailCtx) {
           : [];
         if (copies.includes('released')) { state = 'released'; releasedBy = 'linked'; }
         else if (copies.length > 0 && copies.every((s) => s === 'rejected')) { state = 'rejected'; reviewedBy = m.connector_id; }
-        else if (rule === 'trusted') { state = 'released'; releasedBy = 'trusted'; }
+        else if (rule === 'trusted' && input.senderVerified === true) { state = 'released'; releasedBy = 'trusted'; } // a trusted sender whose email did not pass authentication is held like any other
         const id = randomUUID();
         db.prepare(`INSERT INTO mail_captures(id, message_id, kind, flag, state, held_at, release_at, released_at, released_by, reviewed_by, rejected_at, document_id, file_name, file_type)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -562,8 +565,14 @@ export function createMail(ctx: MailCtx) {
       if (!text || !looksLikeReceipt(msg.subject, text)) return { skipped: true };
       bodyText = text; items.push({ kind: 'unknown', flag: 'body_document' });
     }
+    // Only a sender the connector trusts needs its email checked: that is the one case where "who it is from" lets it skip the hold.
+    let senderVerified = false;
+    const trusted = (db.prepare('SELECT rule FROM mail_senders WHERE mailbox_id = ? AND address = ?').get(m.id, msg.senderAddress) as Row | undefined)?.rule === 'trusted';
+    if (trusted && graph.messageHeaders) {
+      try { senderVerified = senderAuthentication(await graph.messageHeaders(token, msg.id), msg.senderAddress) === 'verified'; } catch { senderVerified = false; }
+    }
     try {
-      const r = recordCapture({ mailboxId: m.id, bodyText, providerMessageId: msg.id, senderAddress: msg.senderAddress, senderName: msg.senderName, receivedAt: msg.receivedAt, subject: msg.subject,
+      const r = recordCapture({ mailboxId: m.id, bodyText, senderVerified, providerMessageId: msg.id, senderAddress: msg.senderAddress, senderName: msg.senderName, receivedAt: msg.receivedAt, subject: msg.subject,
         originalFolderId: msg.parentFolderId || 'inbox', originalFolderName: 'Inbox', items });
       return 'captures' in r ? { captured: r.captures.filter((c) => c.isNew).length } : { skipped: true };
     } catch (e) {
@@ -1281,9 +1290,9 @@ export function createMail(ctx: MailCtx) {
     bankFlag: c.bank_reason ? { reason: c.bank_reason as 'new_bank_details' | 'changed_bank_details', found: (JSON.parse(c.bank_found as string) as { shown: string }[]).map((f) => f.shown), confirmedAt: c.bank_confirmed_at ?? null } : null,
     statementId: (c.statement_id as string | null) ?? null,
     entryDraft: c.draft_entry_id ? { entryId: c.draft_entry_id as string, statementLine: c.draft_line_id ? { id: c.draft_line_id as string, date: c.draft_line_date as string } : null } : null,
-    message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject },
+    message: { id: c.message_id, senderAddress: c.sender_address, senderName: c.sender_name, receivedAt: c.received_at, subject: c.subject, /** the sender is trusted but this email did not pass sender authentication, so it was held */ unverifiedSender: c.trusted_unverified === 1 },
   });
-  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, b.address AS mailbox_address, b.access AS mailbox_access,
+  const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, g.trusted_unverified, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
       md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, mb.reason AS bank_reason, mb.found AS bank_found, mb.confirmed_at AS bank_confirmed_at, ed.entry_id AS draft_entry_id, (SELECT bl.id FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_id, (SELECT bl.date FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_date,
       (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id

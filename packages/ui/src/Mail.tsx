@@ -32,7 +32,7 @@ type Capture = {
   statementId: string | null;
   entryDraft: { entryId: string; statementLine: { id: string; date: string } | null } | null;
   draft: { billId: string; review: 'clear' | 'needs_confirmation'; reasons: string[]; confirmedAt: string | null } | null;
-  message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string };
+  message: { id: string; senderAddress: string; senderName: string; receivedAt: string; subject: string; unverifiedSender?: boolean };
 };
 type Held = { mailboxId: string; bySender: { sender: string; senderName: string; trusted: boolean; items: Capture[] }[] };
 type Sender = { address: string; domain: string; rule: 'trusted' | 'never'; setBy: string; setByName: string | null; setAt: string; turnedAway: number; lastTurnedAwayAt: string | null };
@@ -445,7 +445,7 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
               return (
                 <div key={g.sender} className="card mailgroup">
                   <div className="row mailgrouphead">
-                    <div><b>{g.senderName || g.sender}</b> {g.senderName && <span className="muted">{g.sender}</span>} {g.trusted && <Chip tone="ok">Trusted</Chip>}<div className="muted small">{g.items.length} held</div></div>
+                    <div><b>{g.senderName || g.sender}</b> {g.senderName && <span className="muted">{g.sender}</span>} {g.trusted && <Chip tone="ok">Trusted</Chip>} {g.items.some((i) => i.message.unverifiedSender) && <Chip tone="warn">Unverified sender</Chip>}<div className="muted small">{g.items.length} held</div></div>
                     <span className="spacer" />
                     <IconBtn icon="chev" label={isOpen ? 'Hide items' : 'Show items'} turned={isOpen} onClick={() => setOpen({ ...open, [g.sender]: !isOpen })} />
                     <IconBtn icon="ban" label="Not financial" onClick={() => reject(g.items.map((i) => i.id))} />

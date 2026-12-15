@@ -65,11 +65,11 @@ export function ocrStatus(): { available: boolean; reason: string | null } {
 const NO_TEXT = 'This PDF has no text in it, which usually means it is a scan or a photo.';
 
 /** The same recognition without holding the engine still: the helper runs asynchronously, in one of the few reading slots, under its time limit. */
-export async function extractOcrItemsAsync(bytes: Buffer): Promise<PdfItem[][]> {
+export async function extractOcrItemsAsync(bytes: Buffer, owner?: string | null): Promise<PdfItem[][]> {
   if (!SUPPORTED) throw new PdfProblem('no_text', `${NO_TEXT} Reading scans needs macOS or Windows. Download the statement as a PDF or CSV from your bank’s website instead.`);
   const bin = helperPath();
   if (!bin) throw new PdfProblem('no_text', `${NO_TEXT} The text recognition helper is not available on this computer. Download the statement as a PDF or CSV from your bank’s website instead.`);
-  const r = await inSlot(() => runHelper(bin, [], { input: bytes, timeoutMs: TIME_LIMIT_MS, maxBuffer: MAX_OUTPUT, env: helperEnv() }));
+  const r = await inSlot(() => runHelper(bin, [], { input: bytes, timeoutMs: TIME_LIMIT_MS, maxBuffer: MAX_OUTPUT, env: helperEnv() }), owner);
   if (r.timedOut) throw new PdfProblem('unreadable', 'Reading this scan took too long and was stopped.');
   if (r.status !== 0) throw new PdfProblem('unreadable', 'This scan could not be read.');
   return ocrPages(r.stdout);

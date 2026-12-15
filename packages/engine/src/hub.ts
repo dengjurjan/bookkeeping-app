@@ -72,6 +72,22 @@ export type JoinResult =
 
 export type HubOptions = { dir: string; clock?: () => Date };
 
+/**
+ * The place a join request counts against. An IPv4 address counts as itself (an IPv4-mapped IPv6 address is turned back into it); an IPv6 address
+ * counts as its whole /64, because one computer is normally given a whole /64 and can move between its addresses at will (SEC-21).
+ */
+export function joinSourceOf(address: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
+  if (mapped) return mapped[1];
+  if (!address.includes(':')) return address;
+  const [head, tail = ''] = address.replace(/%.*$/, '').toLowerCase().split('::');
+  const first = head ? head.split(':') : [];
+  const last = address.includes('::') && tail ? tail.split(':') : [];
+  const groups = address.includes('::') ? [...first, ...Array(Math.max(0, 8 - first.length - last.length)).fill('0'), ...last] : first;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return address;
+  return groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':') + '::/64';
+}
+
 export function createHub(opts: HubOptions) {
   const file = pathJoin(opts.dir, DEVICES_FILE);
   const now = () => (opts.clock ? opts.clock() : new Date()).getTime();
@@ -139,17 +155,29 @@ export function createHub(opts: HubOptions) {
   const sources = new Map<string, { fails: number; until: number; rounds: number; hits: number[] }>();
   const MAX_WRONG_PER_CODE = 5;
   const MAX_REQUESTS_PER_MINUTE = 20;
+  const MAX_SOURCES = 500;
   const sourceOf = (source: string) => {
     let s = sources.get(source);
-    if (!s) { s = { fails: 0, until: 0, rounds: 0, hits: [] }; sources.set(source, s); if (sources.size > 500) sources.delete(sources.keys().next().value as string); }
+    if (!s) {
+      s = { fails: 0, until: 0, rounds: 0, hits: [] };
+      if (sources.size >= MAX_SOURCES) {
+        // Make room by forgetting a place that is neither locked nor busy. A place that is locked, or has just been trying, is never the one forgotten:
+        // otherwise a flood of made-up addresses would wash a lock away (SEC-21). If every place is locked or busy, a newcomer shares the one "crowded" record.
+        const t = now();
+        const idle = [...sources.entries()].find(([, v]) => v.until <= t && v.fails === 0 && v.rounds === 0 && !v.hits.some((x) => t - x < 60_000));
+        if (idle) sources.delete(idle[0]);
+        else { const crowded = sources.get('crowded') ?? { fails: 0, until: 0, rounds: 0, hits: [] }; sources.set('crowded', crowded); return crowded; }
+      }
+      sources.set(source, s);
+    }
     return s;
   };
 
   /** Makes a new code (the previous one, if any, stops working) and returns it once. */
   function issueJoinCode(): { code: string; expiresAt: string } {
-    const bytes = randomBytes(10);
     let raw = '';
-    for (const b of bytes) raw += ALPHABET[b % ALPHABET.length];
+    // Each character is one of 31; a byte is used only below the largest multiple of 31 that fits (248), so no character is likelier than another.
+    while (raw.length < 10) for (const b of randomBytes(16)) if (b < 248 && raw.length < 10) raw += ALPHABET[b % ALPHABET.length];
     pending = { raw, expires: now() + JOIN_CODE_MINUTES * 60_000, wrong: 0 };
     return { code: `${raw.slice(0, 5)}-${raw.slice(5)}`, expiresAt: new Date(pending.expires).toISOString() };
   }
@@ -160,8 +188,9 @@ export function createHub(opts: HubOptions) {
    * A computer presents a proof of the code and a name. A wrong code counts against the code (five wrong tries burn it) and against the server as a whole
    * (five wrong tries in a row lock all joining, for longer each time), so the code cannot be guessed. While locked nothing is compared.
    */
-  function join(input: { proof?: unknown; nonce?: unknown; name?: unknown }, source = 'local'): JoinResult {
+  function join(input: { proof?: unknown; nonce?: unknown; name?: unknown }, address = 'local'): JoinResult {
     const t = now();
+    const source = joinSourceOf(address);
     const src = sourceOf(source);
     if (t < src.until) return { ok: false, reason: 'locked', retryAfterSeconds: Math.ceil((src.until - t) / 1000) };
     src.hits = src.hits.filter((x) => t - x < 60_000);

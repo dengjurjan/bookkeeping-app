@@ -55,6 +55,11 @@ const VOIDABLE = {
   bill_payment: { table: 'bill_payments', dateCol: 'date', label: 'payment' },
   vendor_refund: { table: 'vendor_refunds', dateCol: 'date', label: 'refund' },
 } as const;
+
+/** A document kind is looked up in fixed tables whose values become table names in SQL, so only the tables' own keys are accepted (not "constructor" or "__proto__"). */
+const docOf = (kind: string) => { if (!Object.hasOwn(DOC, kind)) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'kind', message: 'That is not a kind of document' }]); return DOC[kind as DocKind]; };
+const voidableOf = (kind: string) => { if (!Object.hasOwn(VOIDABLE, kind)) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'kind', message: 'That cannot be voided' }]); return VOIDABLE[kind as keyof typeof VOIDABLE]; };
+
 export type PurchaseVoidKind = keyof typeof VOIDABLE;
 
 const MONEY = (c: string) => `CAST(${c} AS TEXT) AS ${c}`;
@@ -184,7 +189,7 @@ export function createPayables(ctx: PayablesCtx) {
   /** Whether the vendor's own reference is already used by another live document of the same kind, for a friendly refusal. */
   function duplicateRef(kind: DocKind, vendorId: string, ref: string, exceptId: string | null): ApiError | null {
     if (!ref) return null;
-    const c = DOC[kind];
+    const c = docOf(kind);
     const dup = db.prepare(`SELECT number, status FROM ${c.table} WHERE vendor_id = ? AND lower(vendor_ref) = lower(?) AND status <> 'voided' AND id <> ?`).get(vendorId, ref, exceptId ?? '') as Row | undefined;
     if (!dup) return null;
     return refuse(409, 'duplicate_vendor_ref', `This vendor's ${c.label} number ${ref} is already entered${dup.number ? ` (${label(kind, Number(dup.number))})` : ' as a draft'}. Entering it twice could mean paying it twice.`,
@@ -216,7 +221,7 @@ export function createPayables(ctx: PayablesCtx) {
 
   function writeDraft(kind: DocKind, id: string | null, input: unknown) {
     requirePerm('sales.write');
-    const c = DOC[kind];
+    const c = docOf(kind);
     const d = parseDoc(kind, input);
     const vendor = activeVendor(d.header.vendorId);
     const built = buildLines(d.lines, d.st);
@@ -258,7 +263,7 @@ export function createPayables(ctx: PayablesCtx) {
   }
   function deleteDraftDoc(kind: DocKind, id: string) {
     requirePerm('sales.write');
-    const c = DOC[kind];
+    const c = docOf(kind);
     const cur = db.prepare(`SELECT status FROM ${c.table} WHERE id = ?`).get(id) as Row | undefined;
     if (!cur) throw refuse(404, 'not_found', `${c.label} not found`);
     if (cur.status !== 'draft') throw refuse(409, 'not_a_draft', `Only a draft ${c.label} can be deleted. A posted one is voided instead.`);
@@ -268,7 +273,7 @@ export function createPayables(ctx: PayablesCtx) {
 
   // ================================================================= reading documents
   function lineRows(kind: DocKind, id: string) {
-    const c = DOC[kind];
+    const c = docOf(kind);
     return (db.prepare(
       `SELECT l.line_no, l.description, CAST(l.quantity AS TEXT) AS quantity, CAST(l.unit_price AS TEXT) AS unit_price, l.account_id, a.code AS account_code, a.name AS account_name, CAST(l.net AS TEXT) AS net
        FROM ${c.lines} l JOIN accounts a ON a.id = l.account_id WHERE l.${c.fk} = ? ORDER BY l.line_no`).all(id) as Row[]).map((l) => ({
@@ -283,7 +288,7 @@ export function createPayables(ctx: PayablesCtx) {
     return applied > 0n ? 'partial' : 'open';
   }
   function docDto(kind: DocKind, r: Row) {
-    const c = DOC[kind];
+    const c = docOf(kind);
     const v = db.prepare('SELECT name FROM vendors WHERE id = ?').get(r.vendor_id) as Row;
     const date = r[c.dateCol] as string;
     const base = {
@@ -306,7 +311,7 @@ export function createPayables(ctx: PayablesCtx) {
       remainder: toCanonical(remainder), displayStatus: r.status === 'posted' ? (remainder === 0n ? 'used' : 'available') : r.status };
   }
   function getDoc(kind: DocKind, id: string) {
-    const c = DOC[kind];
+    const c = docOf(kind);
     const r = db.prepare(`SELECT ${DOC_COLS[kind]} FROM ${c.table} WHERE id = ?`).get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', `${c.label[0].toUpperCase()}${c.label.slice(1)} not found`);
     const dto = docDto(kind, r);
@@ -314,7 +319,7 @@ export function createPayables(ctx: PayablesCtx) {
     return kind === 'bill' ? { ...dto, lines, applications: applicationsOf('bill', id) } : { ...dto, lines, applications: applicationsOf('vendor_credit', id), refunds: refundsOf('vendor_credit', id) };
   }
   function listDocs(kind: DocKind, q: { status?: string; vendorId?: string } = {}) {
-    const c = DOC[kind];
+    const c = docOf(kind);
     const rows = db.prepare(`SELECT ${DOC_COLS[kind]} FROM ${c.table} ${q.vendorId ? 'WHERE vendor_id = ?' : ''} ORDER BY ${c.dateCol} DESC, COALESCE(number, 1e18) DESC, created_at DESC`).all(...(q.vendorId ? [q.vendorId] : [])) as Row[];
     const out = rows.map((r) => docDto(kind, r));
     if (!q.status || q.status === 'all') return out;
@@ -353,7 +358,7 @@ export function createPayables(ctx: PayablesCtx) {
 
   // ================================================================= posting
   function recompute(kind: DocKind, id: string, header: Row) {
-    const c = DOC[kind];
+    const c = docOf(kind);
     const lines = db.prepare(`SELECT CAST(quantity AS TEXT) AS q, CAST(unit_price AS TEXT) AS p, account_id, CAST(net AS TEXT) AS net FROM ${c.lines} WHERE ${c.fk} = ? ORDER BY line_no`).all(id) as Row[];
     const calc = computeDocument(lines.map((l) => ({ quantity: big(l.q), unitPrice: big(l.p), taxRateId: null, ratePpm: 0n })), Number(header.amount_decimals), 'line');
     const same = lines.every((l, i) => calc.lines[i].net === big(l.net)) && calc.total === big(header.total);
@@ -361,7 +366,7 @@ export function createPayables(ctx: PayablesCtx) {
   }
   /** The journal lines a document makes, grouped by account. The same function builds them for posting and for checking. */
   function expectedEntryLines(kind: DocKind, id: string, total: bigint): SysLine[] {
-    const c = DOC[kind];
+    const c = docOf(kind);
     const byAccount = new Map<string, bigint>();
     for (const l of db.prepare(`SELECT account_id AS acc, CAST(net AS TEXT) AS net FROM ${c.lines} WHERE ${c.fk} = ?`).all(id) as Row[]) byAccount.set(l.acc, (byAccount.get(l.acc) ?? 0n) + big(l.net));
     const ap = getSettings().payablesAccountId;
@@ -372,7 +377,7 @@ export function createPayables(ctx: PayablesCtx) {
   }
   function postDoc(kind: DocKind, id: string) {
     requirePerm('sales.write');
-    const c = DOC[kind];
+    const c = docOf(kind);
     const r = db.prepare(`SELECT ${DOC_COLS[kind]} FROM ${c.table} WHERE id = ?`).get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', `${c.label[0].toUpperCase()}${c.label.slice(1)} not found`);
     if (r.status !== 'draft') throw refuse(409, 'not_a_draft', `This ${c.label} is already ${r.status}.`);
@@ -394,13 +399,13 @@ export function createPayables(ctx: PayablesCtx) {
 
   // ================================================================= voiding
   function voidRow(kind: PurchaseVoidKind, id: string): Row {
-    const v = VOIDABLE[kind];
+    const v = voidableOf(kind);
     const r = db.prepare(`SELECT * FROM ${v.table} WHERE id = ?`).get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', `${v.label[0].toUpperCase()}${v.label.slice(1)} not found`);
     return r;
   }
   function voidProblem(kind: PurchaseVoidKind, id: string, date: string): ApiError | null {
-    const v = VOIDABLE[kind];
+    const v = voidableOf(kind);
     const r = voidRow(kind, id);
     if (r.status === 'voided') return refuse(409, 'already_voided', `This ${v.label} is already voided.`);
     if (r.status !== 'posted') return refuse(409, 'not_posted', `Only a posted ${v.label} can be voided. A draft is deleted instead.`);
@@ -422,7 +427,7 @@ export function createPayables(ctx: PayablesCtx) {
   }
   function voidDocument(kind: PurchaseVoidKind, id: string, input: unknown) {
     requirePerm('sales.write');
-    const v = VOIDABLE[kind];
+    const v = voidableOf(kind);
     const d = validate(voidDocInput, input);
     const date = d.date ?? today();
     const problem = voidProblem(kind, id, date);
@@ -774,7 +779,7 @@ export function createPayables(ctx: PayablesCtx) {
 
     const bad: string[] = [];
     for (const kind of ['bill', 'vendor_credit'] as DocKind[]) {
-      const c = DOC[kind];
+      const c = docOf(kind);
       for (const h of db.prepare(`SELECT ${DOC_COLS[kind]} FROM ${c.table} WHERE status IN ('posted','voided')`).all() as Row[]) {
         const text = label(kind, Number(h.number));
         if (!recompute(kind, h.id, h).same) { bad.push(`${text}: amount does not match its lines`); continue; }

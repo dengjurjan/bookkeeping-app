@@ -56,10 +56,10 @@ function world() {
     return m.id;
   };
   let seq = 0;
-  const capture = (mailboxId: string, items: { kind?: 'invoice' | 'receipt' | 'statement' | 'unknown'; file?: { filename: string; data: Buffer }; flag?: any }[], o: { sender?: string; at?: string; id?: string; body?: string } = {}) =>
+  const capture = (mailboxId: string, items: { kind?: 'invoice' | 'receipt' | 'statement' | 'unknown'; file?: { filename: string; data: Buffer }; flag?: any }[], o: { sender?: string; at?: string; id?: string; body?: string; verified?: boolean } = {}) =>
     svc.recordCapture({
       mailboxId, providerMessageId: o.id ?? `msg-${++seq}`, senderAddress: o.sender ?? 'billing@vendor.com', senderName: 'Vendor Billing', receivedAt: o.at ?? '2026-06-20T10:00:00Z',
-      subject: 'Your invoice', originalFolderId: 'inbox-id', originalFolderName: 'Inbox', bodyText: o.body, items: items.map((i) => ({ kind: i.kind ?? 'invoice', ...i })),
+      subject: 'Your invoice', originalFolderId: 'inbox-id', originalFolderName: 'Inbox', bodyText: o.body, senderVerified: o.verified ?? true, items: items.map((i) => ({ kind: i.kind ?? 'invoice', ...i })),
     }) as Extract<ReturnType<typeof svc.recordCapture>, { messageId: string }>;
   return { db, svc, ms, secrets, signInAgain, OWNER, ann, bo, vi, vc, as, advanceDays, request, approved, capture, count: (sql: string) => (db.prepare(sql).get() as { n: number }).n, nowIso: () => new Date(now).toISOString() };
 }
@@ -448,4 +448,19 @@ test('P1 a flag is marked done once, by people who may see documents, and stays 
   const docs = w.as(w.bo, () => w.svc.listDocuments()) as any[];
   assert.equal(docs.find((d) => d.id === link.id).releasedByName.length > 0, true, 'who released it is named');
   assert.equal(docs.find((d) => d.id === link.id).mailbox.address, 'ap@example.com');
+});
+
+test('D3: a trusted sender whose email did not pass sender authentication is held, and the held list says so', async () => {
+  const w = world();
+  const id = await w.approved(w.ann);
+  w.as(w.ann, () => w.svc.setSenderRule(id, { address: 'trusted@vendor.com', rule: 'trusted' }));
+  const good = w.capture(id, [{ file: { filename: 'g.pdf', data: PDF } }], { sender: 'trusted@vendor.com' }).captures[0];
+  assert.equal(good.state, 'released', 'an email that passed authentication still skips the hold');
+  const spoofed = w.capture(id, [{ file: { filename: 's.pdf', data: PDF2 } }], { sender: 'trusted@vendor.com', verified: false }).captures[0];
+  assert.equal(spoofed.state, 'held', 'the same sender, but the email did not pass: held like any other');
+  const held = w.as(w.ann, () => w.svc.listHeld(id));
+  const item = held.bySender[0].items.find((i: any) => i.id === spoofed.id)!;
+  assert.equal(item.message.unverifiedSender, true);
+  const other = w.capture(id, [{ file: { filename: 'o.pdf', data: Buffer.from('%PDF-1.4 other') } }], { sender: 'stranger@x.com', verified: false }).captures[0];
+  assert.equal(w.as(w.ann, () => w.svc.listHeld(id)).bySender.flatMap((g: any) => g.items).find((i: any) => i.id === other.id).message.unverifiedSender, false, 'a sender who is not trusted is simply held; nothing to flag');
 });

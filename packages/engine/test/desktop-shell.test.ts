@@ -86,3 +86,9 @@ test('S14: the updater refuses downgrades and pre-releases, and a signing identi
   const pack = readFileSync(join(here, '../../desktop/pack.mjs'), 'utf8');
   assert.match(pack, /process\.env\.CSC_NAME/);
 });
+
+test('SEC-19: an installed program has no developer tools in any window (the pop-up included) and lets no devtools or extension address through', () => {
+  assert.equal((main.match(/devTools: IS_DEV/g) ?? []).length, 2, 'the main window and the pop-up window both turn developer tools off outside development');
+  assert.match(main, /IS_DEV && \(u\.startsWith\('devtools:'\) \|\| u\.startsWith\('chrome-extension:'\)\)/);
+  assert.doesNotMatch(main, /\|\| u\.startsWith\('devtools:'\)/, 'devtools: must only be allowed inside the IS_DEV condition');
+});

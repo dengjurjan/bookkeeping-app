@@ -53,10 +53,12 @@ const MAGIC: Record<string, (b: Buffer) => boolean> = {
   docx: (b) => b[0] === 0x50 && b[1] === 0x4b, xlsx: (b) => b[0] === 0x50 && b[1] === 0x4b,
 };
 
-const PARENT_TABLE: Record<string, string> = {
+const PARENT_TABLES: Record<string, string> = {
   journal_entry: 'journal_entries', invoice: 'invoices', credit_memo: 'credit_memos', payment: 'payments', bill: 'bills',
   vendor_credit: 'vendor_credits', bill_payment: 'bill_payments', customer: 'customers', vendor: 'vendors',
 };
+/** The table of a parent kind, or undefined. Only the list's own keys count (not "constructor" or "__proto__"): the name goes into SQL text. */
+const parentTable = (kind: string): string | undefined => (Object.hasOwn(PARENT_TABLES, kind) ? PARENT_TABLES[kind] : undefined);
 const PARENT_PERM = (kind: string): Perm => (kind === 'journal_entry' ? 'entries.write' : 'sales.write');
 const HAS_STATUS = (kind: string) => kind !== 'customer' && kind !== 'vendor';
 
@@ -89,7 +91,7 @@ export function createProductivity(ctx: ProductivityCtx) {
     canDelete: attachmentDeleteProblem(r.id as string) === null,
   });
   function requireParent(kind: string, id: string): Row {
-    const table = PARENT_TABLE[kind];
+    const table = parentTable(kind);
     if (!table) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'parentKind', message: 'You cannot attach files to that' }]);
     const r = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Row | undefined;
     if (!r) throw refuse(404, 'not_found', 'The record you are attaching to was not found');
@@ -152,7 +154,7 @@ export function createProductivity(ctx: ProductivityCtx) {
     const a = db.prepare('SELECT parent_kind, parent_id FROM attachments WHERE id = ?').get(id) as Row | undefined;
     if (!a) return 'Attachment not found';
     if (!HAS_STATUS(a.parent_kind)) return null;
-    const p = db.prepare(`SELECT status FROM ${PARENT_TABLE[a.parent_kind]} WHERE id = ?`).get(a.parent_id) as Row | undefined;
+    const p = db.prepare(`SELECT status FROM ${parentTable(a.parent_kind)} WHERE id = ?`).get(a.parent_id) as Row | undefined;
     return p && p.status !== 'draft' ? 'Files on a posted record are kept as evidence and cannot be deleted.' : null;
   }
   function deleteAttachment(id: string) {
@@ -260,7 +262,7 @@ export function createProductivity(ctx: ProductivityCtx) {
     requireTemplate(id);
     return (db.prepare('SELECT id, occurrence_date, doc_kind, doc_id, status, note, created_at FROM recurring_runs WHERE template_id = ? ORDER BY occurrence_date DESC').all(id) as Row[])
       .map((r) => ({ id: r.id as string, date: r.occurrence_date as string, docKind: r.doc_kind as string, docId: r.doc_id as string, status: r.status as string, note: r.note as string,
-        docExists: db.prepare(`SELECT 1 FROM ${PARENT_TABLE[r.doc_kind]} WHERE id = ?`).get(r.doc_id) !== undefined }));
+        docExists: db.prepare(`SELECT 1 FROM ${parentTable(r.doc_kind)} WHERE id = ?`).get(r.doc_id) !== undefined }));
   }
 
   /**

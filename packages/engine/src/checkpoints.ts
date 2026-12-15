@@ -38,7 +38,7 @@ export function createCheckpointStore(dataDir: string, file: string, secrets?: S
   const KEY_SECRET = 'audit.signing'; // secret-scan:allow (the name of the entry, not a secret)
   const markSecret = `audit.newest.${createHash('sha256').update(file).digest('hex').slice(0, 24)}`;
   const fileKey = () => {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (!existsSync(keyPath)) { writeFileSync(keyPath, randomBytes(32).toString('hex'), { mode: 0o600 }); try { chmodSync(keyPath, 0o600); } catch { /* ignore */ } }
     return readFileSync(keyPath, 'utf8').trim();
   };
@@ -58,7 +58,7 @@ export function createCheckpointStore(dataDir: string, file: string, secrets?: S
   const readSeals = (): { period: string; fingerprint: string; at: string; mac: string }[] => {
     try { const v = JSON.parse(readFileSync(sealsPath, 'utf8')); return Array.isArray(v) ? v.filter((c) => c && typeof c.period === 'string' && typeof c.fingerprint === 'string' && typeof c.at === 'string' && typeof c.mac === 'string') : []; } catch { return []; }
   };
-  const writeSeals = (list: unknown[]) => { mkdirSync(dir, { recursive: true }); writeFileSync(`${sealsPath}.tmp`, JSON.stringify(list)); renameSync(`${sealsPath}.tmp`, sealsPath); };
+  const writeSeals = (list: unknown[]) => { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(`${sealsPath}.tmp`, JSON.stringify(list), { mode: 0o600 }); renameSync(`${sealsPath}.tmp`, sealsPath); };
   const sign = (rows: number, head: string, at: string) => createHmac('sha256', key()).update(JSON.stringify([file, rows, head, at])).digest('hex');
   const read = (): Checkpoint[] => {
     try {
@@ -96,8 +96,8 @@ export function createCheckpointStore(dataDir: string, file: string, secrets?: S
       list.sort((a, b) => a.rows - b.rows);
       // Keep the first one (it anchors the start), and the most recent ones.
       const kept = list.length > KEEP ? [list[0], ...list.slice(list.length - (KEEP - 1))] : list;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(`${listPath}.tmp`, JSON.stringify(kept));
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(`${listPath}.tmp`, JSON.stringify(kept), { mode: 0o600 });
       renameSync(`${listPath}.tmp`, listPath);
       try { const top = kept[kept.length - 1]!; if (secrets && secrets.get(KEY_SECRET)) secrets.set(markSecret, JSON.stringify({ rows: top.rows, head: top.head })); } catch { /* no keychain: nothing to remember it in */ }
     },

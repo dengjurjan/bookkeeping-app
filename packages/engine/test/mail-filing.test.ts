@@ -382,3 +382,15 @@ test('the Graph client reads every page of folders and maps the two new refusals
   assert.equal(await kind(404), 'gone');
   assert.equal(await kind(429), 'throttled');
 });
+
+test('D3: through the monitor, a trusted sender is released only when Microsoft\'s own result says the email passed', async () => {
+  const w = world(); const id = await w.connect('full');
+  w.as(w.ann, () => w.svc.setSenderRule(id, { address: 'billing@vendor.com', rule: 'trusted' }));
+  w.gr.add({ id: 'ok1', attachments: [w.gr.attachment('a.pdf', PDF(1))] });
+  w.gr.add({ id: 'forged', attachments: [w.gr.attachment('b.pdf', PDF(2))], authResults: 'spf=fail smtp.mailfrom=vendor.com; dmarc=fail header.from=vendor.com' });
+  w.gr.add({ id: 'none', attachments: [w.gr.attachment('c.pdf', PDF(3))], authResults: null });
+  await w.read(id); await w.flush();
+  assert.equal(w.caps('ok1')[0].state, 'released');
+  assert.equal(w.caps('forged')[0].state, 'held');
+  assert.equal(w.caps('none')[0].state, 'held');
+});

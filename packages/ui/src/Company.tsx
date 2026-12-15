@@ -334,6 +334,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
           <tr><td className="muted">Folder</td><td className="muted" style={{ wordBreak: 'break-all' }}>{live.folder}</td></tr>
           <tr><td className="muted">Protection</td><td>{live.encrypted ? <span className="chip posted">🔒 encrypted with a password</span> : <span className="chip draft">not encrypted</span>}</td></tr>
         </tbody></table>
+        {live.syncedFolder && <div className="banner warn" style={{ marginTop: 12 }}>This company is kept inside a {live.syncedFolder} folder, so {live.syncedFolder} copies it, and its backups, to its own servers and your other computers. See the Encryption tab.</div>}
       </div>
       </>}
 
@@ -392,6 +393,7 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
             ? 'This file is encrypted. Nobody can read it without the password, even with other software.'
             : 'Encrypting the file protects it if the computer is lost or the file is sent to the wrong person.'}
         </p>
+        {live.syncedFolder && <div className="banner warn">This company is kept inside a {live.syncedFolder} folder. {live.syncedFolder} copies the file, and every backup you keep there, to its own servers and to your other computers, where this program cannot protect it, and a copy that is open on two computers at once can damage the books. Keep the company in a folder that is not synced{live.encrypted ? '' : ', and encrypt it below'}.</div>}
         {!live.encrypted && <div className="banner err">This company file is not encrypted. Anyone who can open this computer's folders can read it, and every backup of it, without a password. Encrypt it below.</div>}
         <div className="banner warn">If you forget the password, the data cannot be recovered by anyone. Keep the password somewhere safe. Backups you made earlier are not changed: only new backups follow the file's current setting.</div>
         <div className="row" style={{ alignItems: 'flex-end' }}>

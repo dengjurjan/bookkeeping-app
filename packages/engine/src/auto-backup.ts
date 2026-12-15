@@ -111,12 +111,12 @@ export function createAutoBackups(d: Deps) {
     idx.secondProblem = null;
     if (!idx.second) return;
     try {
-      mkdirSync(idx.second, { recursive: true });
+      mkdirSync(idx.second, { recursive: true, mode: 0o700 });
       const have = new Set(idx.secondMade.map((m) => m.file));
       if (newest && !have.has(newest.file)) {
         const src = join(d.backupDir, newest.file);
         const dest = join(idx.second, newest.file);
-        writeFileSync(dest, readFileSync(src));
+        writeFileSync(dest, readFileSync(src), { mode: 0o600 });
         if (statSync(dest).size !== statSync(src).size) { unlinkSync(dest); throw new Error('the copy is not the same size as the backup'); }
         const problem = d.verify(dest, d.current()?.key);
         if (problem) { unlinkSync(dest); throw new Error(`the copy did not pass its check: ${problem}`); }

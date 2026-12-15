@@ -59,6 +59,8 @@ export type FakeMessage = {
   body?: string; bodyType?: 'html' | 'text'; isRead?: boolean; to?: { name: string; address: string }[];
   /** Where it is now; starts where it arrived. */
   folderId?: string;
+  /** The Authentication-Results header Microsoft would add. Left out: a passing one for the sender's own domain. null: no such header. */
+  authResults?: string | null;
 };
 const BASE = 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta';
 
@@ -166,6 +168,12 @@ export function fakeGraph() {
       const page = all.slice(skip, skip + top);
       return { messages: page.map((m) => ({ id: m.id, subject: m.subject, senderAddress: m.from, senderName: m.name, receivedAt: m.receivedAt, hasAttachments: m.hasAttachments, isRead: m.isRead ?? false, isDraft: m.isDraft, preview: (m.body ?? '').slice(0, 100) })), more: skip + top < all.length };
     },
+    async messageHeaders(_accessToken, messageId) {
+      const m = f.messages.find((x) => x.id === messageId); if (!m) return null;
+      const value = m.authResults === undefined ? `spf=pass smtp.mailfrom=${m.from.split('@')[1]}; dkim=pass header.d=${m.from.split('@')[1]}; dmarc=pass action=none header.from=${m.from.split('@')[1]}` : m.authResults;
+      return [...(value === null ? [] : [{ name: 'Authentication-Results', value }]), { name: 'Received', value: 'from mx.example' }];
+    },
+
     async getMessage(accessToken, messageId) {
       f.calls.push({ what: 'get', token: accessToken, messageId });
       const m = f.messages.find((x) => x.id === messageId); if (!m) return null;

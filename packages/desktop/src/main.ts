@@ -15,6 +15,7 @@ import { sameOrigin } from '../../engine/src/origin.ts';
 import { createWorkspace, type Workspace } from '../../engine/src/workspace.ts';
 import { defaultDataDir, userDataDir } from '../../engine/src/data-dir.ts';
 import { createSecretStore } from '../../engine/src/secrets.ts';
+import { checkHub, sealHub } from '../../engine/src/shell-seal.ts';
 import { scrubOverrides } from '../../engine/src/lockdown.ts';
 import { createHubControl, startNetworkListener } from '../../engine/src/network.ts';
 import { announce } from '../../engine/src/discovery.ts';
@@ -45,16 +46,18 @@ type ShellSettings = {
   mode?: 'standalone' | 'spoke';
   /** The server this computer is connected to, in spoke mode. The device credential is NOT here: it is in the secret store. */
   hub?: { host: string; port: number; fingerprint: string; deviceId: string; hubName: string | null };
+  /** A signature over the server's address and certificate, made with a key in the keychain (see shell-seal.ts): a rewritten shell.json is ignored. */
+  hubSeal?: string;
 };
 function readShell(): ShellSettings {
   try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
 }
 function writeShell(v: Partial<ShellSettings>) {
-  try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify({ ...readShell(), ...v })); } catch { /* not worth stopping for */ }
+  try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify({ ...readShell(), ...v }), { mode: 0o600 }); } catch { /* not worth stopping for */ }
 }
 /** Replaces a whole setting, including removing it (writeShell only adds and changes). */
 function dropShell(...keys: (keyof ShellSettings)[]) {
-  try { const v = readShell(); for (const k of keys) delete v[k]; writeFileSync(settingsFile(), JSON.stringify(v)); } catch { /* not worth stopping for */ }
+  try { const v = readShell(); for (const k of keys) delete v[k]; writeFileSync(settingsFile(), JSON.stringify(v), { mode: 0o600 }); } catch { /* not worth stopping for */ }
 }
 const HUB_CREDENTIAL = 'hub.credential';
 const hubCredentials = () => createSecretStore(join(app.getPath('userData'), 'private'), { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
@@ -69,14 +72,25 @@ function currentMode(): AppMode {
   return readShell().lastCompany || has(dir) || existsSync(join(app.getPath('userData'), 'companies.json')) ? 'standalone' : null;
 }
 const getLink = (): SpokeLink | null => {
-  const h = readShell().hub; const credential = hubCredentials().get(HUB_CREDENTIAL);
-  return h && credential ? { ...h, credential } : null;
+  const shellNow = readShell(); const h = shellNow.hub;
+  if (!h) return null;
+  try {
+    const store = hubCredentials();
+    const credential = store.get(HUB_CREDENTIAL);
+    if (!credential) return null;
+    const verdict = checkHub(store, h, shellNow.hubSeal);
+    // A pairing made before signatures existed is signed now, once, and trusted as it stands (the owner's decision, 2026-12-15).
+    if (verdict === 'unsigned') writeShell({ hubSeal: sealHub(store, h) });
+    else if (verdict === 'tampered') { console.error('shell.json: the server this computer was paired with does not match its signature, so it is ignored. Pair this computer again.'); return null; }
+    return { ...h, credential };
+  } catch (e: any) { console.error('shell.json: the pairing cannot be checked:', e?.message ?? e); return null; }
 };
 function saveLink(link: SpokeLink | null) {
   const store = hubCredentials();
-  if (!link) { store.delete(HUB_CREDENTIAL); dropShell('hub', 'mode'); return; }
+  if (!link) { store.delete(HUB_CREDENTIAL); dropShell('hub', 'hubSeal', 'mode'); return; }
   store.set(HUB_CREDENTIAL, link.credential);
-  writeShell({ mode: 'spoke', hub: { host: link.host, port: link.port, fingerprint: link.fingerprint, deviceId: link.deviceId, hubName: link.hubName } });
+  const hub = { host: link.host, port: link.port, fingerprint: link.fingerprint, deviceId: link.deviceId, hubName: link.hubName };
+  writeShell({ mode: 'spoke', hub, hubSeal: sealHub(store, hub) });
 }
 
 let workspace: Workspace | null = null;
@@ -186,7 +200,8 @@ function lockDownSession() {
   // Nothing may be fetched from anywhere but the engine in this app, whatever a page tries.
   ses.webRequest.onBeforeRequest((details, cb) => {
     const u = details.url;
-    const ok = u.startsWith(origin + '/') || u === origin || u.startsWith('blob:' + origin) || u.startsWith('data:') || u.startsWith('devtools:') || u.startsWith('chrome-extension:');
+    // The developer tools and browser extensions exist only in a development run; an installed program has neither (SEC-19).
+    const ok = u.startsWith(origin + '/') || u === origin || u.startsWith('blob:' + origin) || u.startsWith('data:') || (IS_DEV && (u.startsWith('devtools:') || u.startsWith('chrome-extension:')));
     cb({ cancel: !ok });
   });
 }
@@ -220,7 +235,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(origin + '/') && url !== origin) { e.preventDefault(); openOutside(url); } });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('blob:' + origin)) {
-      return { action: 'allow', overrideBrowserWindowOptions: { width: 900, height: 1000, title: PRODUCT, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 900, height: 1000, title: PRODUCT, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, devTools: IS_DEV } } };
     }
     openOutside(url);
     return { action: 'deny' };

@@ -11,7 +11,7 @@ import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { parseCsv } from './dataio.ts';
-import { extractPdfTable, PdfProblem, type PdfTable } from './pdf-text.ts';
+import { extractPdfTable, extractPdfTableAsync, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
 import { suggest, type Candidate } from './bank-suggest.ts';
 import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
@@ -85,12 +85,39 @@ export function createBank(ctx: BankCtx) {
     return b;
   };
   /** The table of cells a PDF's text makes. The reading runs in its own process with limits; a problem is told in plain words. */
+  // A PDF read ahead of the call that needs it (see readPdfAhead) waits here for two minutes, found by the file's fingerprint, so the preview and the
+  // import that follows do not read it again. Without one, the call below reads the file itself, holding the engine still: only a direct caller does.
+  const ahead = new Map<string, { at: number; table: PdfTable }>();
+  const AHEAD_KEEP_MS = 120_000;
+  const sweepAhead = () => { const t = Date.now(); for (const [k, v] of ahead) if (t - v.at > AHEAD_KEEP_MS) ahead.delete(k); while (ahead.size > 8) ahead.delete(ahead.keys().next().value as string); };
   const readPdf = (bytes: Buffer): PdfTable => {
+    sweepAhead();
+    const kept = ahead.get(createHash('sha256').update(bytes).digest('hex'));
+    if (kept) return kept.table;
     try { return extractPdfTable(bytes); } catch (e) {
       if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
       throw e;
     }
   };
+  /**
+   * For the routes that take a PDF: the permission is checked and the file decoded now (while the signed-in person is known), and the PDF to read is
+   * returned with the person it counts against. Null when the request carries no PDF. The reading itself is readPdfAhead, awaited without holding the engine still.
+   */
+  function pdfToRead(input: unknown): { bytes: Buffer; owner: string } | null {
+    requirePerm('bank.write');
+    const b = (input && typeof input === 'object' ? (input as { pdfBase64?: unknown }).pdfBase64 : undefined);
+    return typeof b === 'string' ? { bytes: decodePdf(b), owner: ctx.actor() } : null;
+  }
+  /** Reads a PDF in its worker (or by text recognition) and keeps the table for the call that follows. Needs no signed-in person: it only reads these bytes. */
+  async function readPdfAhead(job: { bytes: Buffer; owner: string }): Promise<void> {
+    sweepAhead();
+    const key = createHash('sha256').update(job.bytes).digest('hex');
+    if (ahead.has(key)) return;
+    try { ahead.set(key, { at: Date.now(), table: await extractPdfTableAsync(job.bytes, job.owner) }); } catch (e) {
+      if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
+      throw e;
+    }
+  }
   /** Shows what a PDF's text looks like as a table, so the person can say which column is which. Saves nothing. */
   function readPdfTable(input: unknown) {
     requirePerm('bank.write');
@@ -126,7 +153,7 @@ export function createBank(ctx: BankCtx) {
     };
     if (typeof v.pdfBase64 === 'string') {
       const bytes = decodePdf(v.pdfBase64);
-      return readFileTextAsync(bytes, 'pdf').then((r) => finish(r.text), (e) => {
+      return readFileTextAsync(bytes, 'pdf', ctx.actor()).then((r) => finish(r.text), (e) => {
         if (e instanceof PdfProblem) throw refuse(422, 'bad_pdf', e.message, [{ path: 'pdfBase64', message: e.message }]);
         if (e instanceof ApiError) throw e; // too busy right now
         return finish(''); // no text layer and no recognition on this computer: the file name alone is used
@@ -719,7 +746,7 @@ export function createBank(ctx: BankCtx) {
 
   return {
     api: {
-      readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
+      pdfToRead, readPdfAhead, readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
       listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,

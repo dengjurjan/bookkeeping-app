@@ -37,7 +37,8 @@ const CONTROL_SQL = `SELECT receivables_account_id AS id FROM company_settings U
 
 /** Entries whose revenue and expense the cash basis replaces with payment-time recognition. */
 const ACCRUAL_DOC_SOURCES = ['invoice', 'credit_memo', 'bill', 'vendor_credit', 'write_off'];
-const inList = (xs: string[]) => xs.map((x) => `'${x}'`).join(',');
+/** One ? for each value, so a list of values is bound, never written into the SQL text. */
+const marks = (xs: readonly string[]) => xs.map(() => '?').join(',');
 
 const dateOf = (ts: string | null | undefined) => (ts ? String(ts).slice(0, 10) : null);
 
@@ -233,8 +234,8 @@ export function createReports(ctx: ReportsCtx) {
        FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' JOIN accounts a ON a.id = l.account_id
        LEFT JOIN journal_entries o ON o.id = e.reversal_of
        WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? AND e.source <> 'year_end_close'
-         AND NOT (e.source IN (${inList(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${inList(ACCRUAL_DOC_SOURCES)})))
-       GROUP BY a.id`).all(p.from, p.to) as Row[];
+         AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
+       GROUP BY a.id`).all(p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[];
     const amount = new Map<string, bigint>();
     const meta = new Map<string, { code: string; name: string; type: string }>();
     for (const r of baseRows) {

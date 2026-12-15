@@ -77,6 +77,8 @@ export type GraphClient = {
   listMessages(accessToken: string, folderId: string, skip: number, top: number): Promise<{ messages: GraphSummary[]; more: boolean }>;
   /** One email to read, with its body as HTML (or text). Read only: reading does not mark it read. Null if it is gone. */
   getMessage(accessToken: string, messageId: string): Promise<GraphFull | null>;
+  /** The email's internet headers, in the order Microsoft returns them (read for the sender-authentication result, mail-auth.ts); null when the email is gone. Optional so a stand-in without it counts as "cannot be checked". */
+  messageHeaders?(accessToken: string, messageId: string): Promise<{ name: string; value: string }[] | null>;
   /** The raw bytes of a file attachment, or null when it is bigger than `maxBytes` (it is then not downloaded past that point). */
   attachmentBytes(accessToken: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer | null>;
 };
@@ -249,6 +251,14 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
       return { id, subject: str(m.subject, 300), senderAddress: (from?.address ?? '').toLowerCase(), senderName: from?.name ?? '', receivedAt: str(m.receivedDateTime, 40), hasAttachments: m.hasAttachments === true,
         isRead: m.isRead === true, isDraft: m.isDraft === true, preview: str(m.bodyPreview, 300), folderId: str(m.parentFolderId, 512), to: people(m.toRecipients), cc: people(m.ccRecipients),
         bodyType: String(b?.contentType ?? '').toLowerCase() === 'text' ? 'text' : 'html', body: str(b?.content, 1_000_000) };
+    },
+
+    async messageHeaders(accessToken, messageId) {
+      const url = `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}?$select=internetMessageHeaders`;
+      let m: Record<string, unknown>;
+      try { m = await json(await call(accessToken, url)); } catch (e) { if (e instanceof GraphError && e.kind === 'gone') return null; throw e; }
+      const list = Array.isArray(m.internetMessageHeaders) ? m.internetMessageHeaders as { name?: unknown; value?: unknown }[] : [];
+      return list.slice(0, 500).map((h) => ({ name: str(h?.name, 200), value: str(h?.value, 8000) })).filter((h) => h.name);
     },
 
     async attachmentBytes(accessToken, messageId, attachmentId, maxBytes) {

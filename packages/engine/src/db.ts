@@ -4,13 +4,14 @@
 // gives friendly errors; these make the critical rules impossible to break even by direct SQL.
 import Database from 'better-sqlite3-multiple-ciphers';
 import { closeSync, copyFileSync, openSync, readSync, unlinkSync } from 'node:fs';
+import { ownerOnlyDatabase } from './private-files.ts';
 import { SALES_MIGRATION } from './sales-schema.ts';
 import { PAYABLES_MIGRATION } from './payables-schema.ts';
 import { REPORTS_MIGRATION } from './reports-schema.ts';
 import { PRODUCTIVITY_MIGRATION } from './productivity-schema.ts';
 import { PROFILE_MIGRATION } from './profile-schema.ts';
 import { SECURITY_MIGRATION, SESSION_DEVICE_MIGRATION } from './security-schema.ts';
-import { MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION } from './mail-schema.ts';
+import { MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION, MAIL_SENDER_CHECK_MIGRATION } from './mail-schema.ts';
 import { BANK_MIGRATION, BANK_LINK_MIGRATION } from './bank-schema.ts';
 import { TAX_MIGRATION } from './tax-schema.ts';
 import { TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION } from './tax-return-schema.ts';
@@ -443,7 +444,7 @@ const PRODUCT_NAME_MIGRATION = `
 UPDATE company_settings SET product_name = 'Bookkeeping' WHERE product_name = 'Books';
 `;
 
-export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION, TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION, INTEGRITY_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION];
+export const MIGRATIONS: string[] = [...BASE_MIGRATIONS, SALES_MIGRATION, PAYABLES_MIGRATION, REPORTS_MIGRATION, PRODUCTIVITY_MIGRATION, PROFILE_MIGRATION, SECURITY_MIGRATION, BANK_MIGRATION, SIGN_IN_MIGRATION, AI_MIGRATION, AI_CHOICE_MIGRATION, AI_SPLIT_MIGRATION, AI_ONE_MIGRATION, AI_LINES_MIGRATION, AI_SERVICE_MIGRATION, PRODUCT_NAME_MIGRATION, SESSION_DEVICE_MIGRATION, MAIL_MIGRATION, MAIL_SIGNIN_MIGRATION, MAIL_FILING_MIGRATION, MAIL_DRAFT_MIGRATION, MAIL_RECEIPT_MIGRATION, MAIL_OUTSIDE_AI_MIGRATION, MAIL_BANK_DETAIL_MIGRATION, MAIL_BODY_DOCUMENT_MIGRATION, MAIL_ACTION_MIGRATION, MAIL_CLEANUP_MIGRATION, BANK_LINK_MIGRATION, TAX_MIGRATION, TAX_RETURN_MIGRATION, TAX_DOCUMENTS_MIGRATION, INTEGRITY_MIGRATION, MAIL_VIEWER_MIGRATION, DOCUMENT_ENTRY_MIGRATION, MAIL_SENDER_CHECK_MIGRATION];
 
 /**
  * Every safeguard trigger that exists once all migrations have run. The health check compares the database against this list.
@@ -496,7 +497,16 @@ export function schemaProblems(db: Pick<Db, 'prepare'>, version: number): string
   return out;
 }
 
-const sqlQuote = (v: string) => v.replace(/'/g, "''");
+/**
+ * Gives the driver the file password through its own key call, as bytes. Nothing is put into SQL text, so no character in a password (a quote,
+ * a semicolon, a comment marker) can change what the statement does. This is the same passphrase the old `PRAGMA key = '...'` set (checked by
+ * a test that opens files made the old way), so existing encrypted files open unchanged.
+ */
+const applyKey = (raw: { pragma(s: string): unknown; key(k: Buffer): unknown }, key: string) => {
+  raw.pragma("cipher = 'sqlcipher'");
+  raw.pragma('legacy = 4');
+  raw.key(Buffer.from(key, 'utf8'));
+};
 
 /** True when the file is an encrypted database (a plain SQLite file starts with a fixed header). */
 export function isEncryptedFile(path: string): boolean {
@@ -514,9 +524,7 @@ export function openDb(path: string, opts: { key?: string } = {}): Db {
   const db = new Database(path);
   try {
     if (opts.key) {
-      db.pragma("cipher = 'sqlcipher'");
-      db.pragma('legacy = 4');
-      db.pragma(`key = '${sqlQuote(opts.key)}'`);
+      applyKey(db, opts.key);
     }
     db.pragma('trusted_schema = OFF'); // a view or trigger of the file may not call anything but plain built-in functions
     db.prepare('SELECT count(*) AS n FROM sqlite_master').get(); // fails if the file is encrypted and the key is missing or wrong
@@ -527,7 +535,7 @@ export function openDb(path: string, opts: { key?: string } = {}): Db {
   db.exec('PRAGMA foreign_keys = ON');
   // Without this, INSERT OR REPLACE deletes rows without firing the delete safeguards. Never remove.
   db.exec('PRAGMA recursive_triggers = ON');
-  if (path !== ':memory:') db.pragma('journal_mode = WAL');
+  if (path !== ':memory:') { db.pragma('journal_mode = WAL'); ownerOnlyDatabase(path); } // the file, and the -wal and -shm files SQLite keeps beside it: owner only
   if (path !== ':memory:') {
     const problems = schemaProblems(db, (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
     if (problems.length) { db.close(); throw new TamperedFileError(problems); }
@@ -539,11 +547,13 @@ export function openDb(path: string, opts: { key?: string } = {}): Db {
 /** A consistent copy of a company file, encrypted exactly as the original is. */
 export function copyDatabase(db: Db, fromPath: string, toPath: string): void {
   if (fromPath === ':memory:') {
-    db.exec(`VACUUM INTO '${sqlQuote(toPath)}'`);
+    db.prepare('VACUUM INTO ?').run(toPath);
+    ownerOnlyDatabase(toPath);
     return;
   }
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   copyFileSync(fromPath, toPath);
+  ownerOnlyDatabase(toPath);
 }
 
 /** Sets, changes (newKey given) or removes (newKey null) the file password. */
@@ -553,7 +563,7 @@ export function changeKey(db: Db, newKey: string | null): void {
     db.exec("PRAGMA cipher = 'sqlcipher'");
     db.exec('PRAGMA legacy = 4');
   }
-  db.exec(`PRAGMA rekey = '${newKey === null ? '' : sqlQuote(newKey)}'`);
+  (db as unknown as { rekey(k: Buffer): unknown }).rekey(Buffer.from(newKey ?? '', 'utf8'));
   // Push the change into the main file now. Until this happens the file on disk could still be in its old (readable) form.
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
 }
@@ -565,9 +575,7 @@ export function peekCompanyKind(path: string, key?: string): 'books' | 'return' 
   try {
     raw = new Database(path, { readonly: true });
     if (key) {
-      raw.pragma("cipher = 'sqlcipher'");
-      raw.pragma('legacy = 4');
-      raw.pragma(`key = '${sqlQuote(key)}'`);
+      applyKey(raw, key);
     }
     try { return (raw.prepare('SELECT kind FROM company_settings WHERE id = 1').get() as { kind: string } | undefined)?.kind === 'return' ? 'return' : 'books'; }
     catch { return raw.prepare('SELECT 1 FROM company_settings WHERE id = 1').get() ? 'books' : null; } // no kind column yet: an older file
@@ -583,9 +591,7 @@ export function peekCompanyName(path: string, key?: string): string | null {
   try {
     raw = new Database(path, { readonly: true });
     if (key) {
-      raw.pragma("cipher = 'sqlcipher'");
-      raw.pragma('legacy = 4');
-      raw.pragma(`key = '${sqlQuote(key)}'`);
+      applyKey(raw, key);
     }
     const r = raw.prepare('SELECT name FROM company_settings WHERE id = 1').get() as { name: string } | undefined;
     return r?.name ?? null;
@@ -603,9 +609,7 @@ export function verifyFile(path: string, key?: string): string | null {
     const raw = new Database(path, { readonly: true });
     db = raw as unknown as Db;
     if (key) {
-      raw.pragma("cipher = 'sqlcipher'");
-      raw.pragma('legacy = 4');
-      raw.pragma(`key = '${sqlQuote(key)}'`);
+      applyKey(raw, key);
     }
     const rows = raw.pragma('integrity_check') as { integrity_check: string }[];
     return rows.length === 1 && rows[0].integrity_check === 'ok' ? null : rows.map((r) => r.integrity_check).join('; ');
@@ -628,9 +632,7 @@ export function inspectCompanyFile(path: string, key?: string): string | null {
   try {
     raw = new Database(path, { readonly: true });
     if (key) {
-      raw.pragma("cipher = 'sqlcipher'");
-      raw.pragma('legacy = 4');
-      raw.pragma(`key = '${sqlQuote(key)}'`);
+      applyKey(raw, key);
     }
     const version = (raw.pragma('user_version') as { user_version: number }[])[0]!.user_version;
     if (version < 1) return 'it is not a company file made by this program';
