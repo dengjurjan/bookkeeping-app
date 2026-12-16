@@ -25,9 +25,9 @@ The contract is `PLAN.md` section 1 (vision and three principles), section 6 (v1
 
 | # | Promise (plan) | What exists | Kind |
 |---|---|---|---|
-| D1 | Decision 15, section 6: PDF and Excel report export | CSV only; PDF only for invoices; no Excel writer | not built |
-| D2 | Decision 8: cash basis labeled "not GAAP"; toggle for reports | Label not shown; cash basis covers the income statement only (KP-8) | partial |
-| D3 | Decision 21 and section 4: per-device number blocks, sync-ready numbering | Numbers are `MAX(number)+1` under triggers; no sequence table; sync (decision 20) cannot start without it | not built |
+| D1 | Decision 15, section 6: PDF and Excel report export | CSV only; PDF only for invoices; no Excel writer | built (MI-83) |
+| D2 | Decision 8: cash basis labeled "not GAAP"; toggle for reports | Label not shown; cash basis covers the income statement only (KP-8) | label built (MI-84); balance sheet and equity statement built (MI-85); cash flow and sales tax open |
+| D3 | Decision 21 and section 4: per-device number blocks, sync-ready numbering | Numbers are `MAX(number)+1` under triggers; no sequence table; sync (decision 20) cannot start without it | dropped by owner 2026-12-15 (MI-86): server alone numbers documents, no sync |
 | D4 | Decision 26: update rollback; signed installers | Backup before migration built; no rollback; installers unsigned, arm64 only; Windows and Linux configured, never run | partial |
 | D5 | Decision 28: all UI text in language files | Text is in the screens | contradicted |
 | D6 | Decision 38: logo is a setting | Name and accent colour only | partial |
