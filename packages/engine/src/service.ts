@@ -8,6 +8,7 @@ import { createReports, defaultCashFlow } from './reports.ts';
 import { createTax, taxReportCsv } from './tax.ts';
 import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
+import { createLogo } from './logo.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
@@ -304,6 +305,7 @@ export function createService(
     productName: r.product_name,
     kind: (r.kind ?? 'books') as 'books' | 'return',
     accentColor: r.accent_color,
+    logoVersion: logo.version(),
     appleIntelligence: Number(r.apple_intelligence) === 1,
     aiRemote: r.ai_remote as 'none' | 'anthropic' | 'openai',
     aiModel: r.ai_model as string,
@@ -1384,7 +1386,7 @@ export function createService(
   });
 
   const dataio = createDataIo({
-    db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any,
+    db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any, logoForPdf: () => logo.forPdf(),
     ops: () => ({
       createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
       createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, previewEntry,
@@ -1407,6 +1409,8 @@ export function createService(
     canManageUsers: () => (ROLE_PERMS[(userById(actor())?.role as string) ?? ''] ?? []).includes('users.manage'),
     userDto: (id) => publicUser(userById(id)!),
   });
+
+  const logo = createLogo({ db, tx, validate, log, actor, now, requirePerm: (p) => requirePerm(p) });
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
 
@@ -1875,6 +1879,7 @@ export function createService(
     reports.addChecks(add);
     productivity.addChecks(add);
     profile.addChecks(add);
+    logo.addChecks(add);
 
     const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Row[]).map((r) => r.name as string));
     const missing = EXPECTED_TRIGGERS.filter((t) => !present.has(t));
@@ -1935,6 +1940,8 @@ export function createService(
     ...payables.api,
     ...productivity.api,
     ...profile.api,
+    ...logo.api,
+    invoicePdfData: (id: string) => ({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() }),
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,

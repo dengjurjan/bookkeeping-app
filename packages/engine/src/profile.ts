@@ -38,13 +38,13 @@ export function initialsOf(first: string | null, last: string | null, username: 
 
 // ---------------------------------------------------------------- reading the size of an image without decoding it
 // A small file can still describe a gigantic picture that freezes a browser when drawn, so the size is read from the header and limited.
-type Size = { width: number; height: number };
+export type Size = { width: number; height: number };
 
-function pngSize(b: Buffer): Size | null {
+export function pngSize(b: Buffer): Size | null {
   if (b.length < 24 || b.toString('latin1', 12, 16) !== 'IHDR') return null;
   return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
 }
-function jpegSize(b: Buffer): Size | null {
+export function jpegSize(b: Buffer): Size | null {
   let i = 2;
   for (let n = 0; n < 200 && i + 4 <= b.length; n++) {
     if (b[i] !== 0xff) return null;

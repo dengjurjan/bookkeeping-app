@@ -40,6 +40,7 @@ import { TaxYearView } from './TaxYear.tsx';
 import { TaxReturnScreen } from './TaxReturn.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
+import { Logo, LogoSetting } from './Logo.tsx';
 import { Computers } from './Computers.tsx';
 import { MailScreen, MailboxesScreen, useMailBadge } from './Mail.tsx';
 import { PostmarkApp } from './MailClient.tsx';
@@ -353,6 +354,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
               {encrypted === true && <span className="yeslock" role="img" title="This company file is encrypted with a password." aria-label="Company file is encrypted">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="0" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
               </span>}
+              <Logo version={settings.logoVersion} />
               <CompanySwitcher kind={isReturn ? 'return' : 'books'} name={settings.name} currency={settings.currency} canSwitch={can('files.manage')} onOpened={onReboot} onAll={() => go('company', { switching: Date.now() })} />
             </span>
             <UserMenu me={me} profileOpen={tab === 'profile'} onProfile={() => go('profile')} onSwitchCompany={can('files.manage') ? () => go('company', { switching: Date.now() }) : undefined}
@@ -1308,6 +1310,9 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
           <Combobox {...props('fiscalYearStartMonth')} disabled={!canEdit || fyLocked} value={form.fiscalYearStartMonth} onChange={(v) => { const n = Number(v); set('fiscalYearStartMonth', n); void commit('fiscalYearStartMonth', 'Fiscal year start', n); }}>
             {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
           </Combobox>
+        </SettingRow>
+        <SettingRow id="set-logo" title="Logo" description="Shown at the top of invoices and report PDFs, and in the top bar. PNG or JPEG, up to 1 MB.">
+          <LogoSetting version={form.logoVersion} canEdit={canEdit} onChanged={(v) => { setForm((f) => ({ ...f, logoVersion: v })); setSaved((f) => ({ ...f, logoVersion: v })); onSaved({ ...saved, logoVersion: v }); }} />
         </SettingRow>
         {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
         <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor')}>

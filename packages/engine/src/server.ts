@@ -546,6 +546,11 @@ export function createApp(workspace: Workspace, opts: {
     }
 
     if (method === 'GET' && path === '/api/dashboard') return service.dashboard(Object.fromEntries(query));
+    if (path === '/api/settings/logo') {
+      if (method === 'PUT') return service.setLogo(body);
+      if (method === 'DELETE') return service.removeLogo();
+      if (method === 'GET') { const l = service.readLogo(); return { binary: l.bytes, filename: 'logo', contentType: l.contentType } satisfies Binary; }
+    }
     if (method === 'GET' && path === '/api/settings') return service.getSettings();
     if (method === 'PUT' && path === '/api/settings') return service.updateSettings(body);
     // ---- outside AI services: the keys stay on this computer and are never sent back

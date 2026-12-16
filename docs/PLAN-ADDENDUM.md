@@ -30,7 +30,7 @@ The contract is `PLAN.md` section 1 (vision and three principles), section 6 (v1
 | D3 | Decision 21 and section 4: per-device number blocks, sync-ready numbering | Numbers are `MAX(number)+1` under triggers; no sequence table; sync (decision 20) cannot start without it | dropped by owner 2026-12-15 (MI-86): server alone numbers documents, no sync |
 | D4 | Decision 26: update rollback; signed installers | Backup before migration built; no rollback; installers unsigned, arm64 only; Windows and Linux configured, never run | partial |
 | D5 | Decision 28: all UI text in language files | Text is in the screens | contradicted |
-| D6 | Decision 38: logo is a setting | Name and accent colour only | partial |
+| D6 | Decision 38: logo is a setting | Name and accent colour only | built (MI-87) |
 | D7 | Decision 39: WCAG AA | Helpers and ARIA only; no contrast measurement, no screen-reader test | unverified |
 | D8 | Section 3: query-builder layer; screens use the shared validation schemas | Raw SQL; the screens do not import the schemas (the engine re-validates) | contradicted, now explained in 4 |
 | D9 | Section 4 data model (void as status, deposits table, old and new values in the change log) | Void is a reversing entry; a deposit is an unapplied payment; the change log keeps a JSON detail | differs |

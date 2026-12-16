@@ -174,6 +174,11 @@ export const avatarInput = z.object({
   contentBase64: z.string().min(1, 'Choose a picture').max(200_000, 'The picture is too large'),
 });
 
+export const logoInput = z.object({
+  contentType: z.enum(['image/png', 'image/jpeg'], { message: 'Use a PNG or JPEG picture' }),
+  contentBase64: z.string().min(1, 'Choose a picture').max(1_450_000, 'The picture is too large'),
+});
+
 export const createUserInput = z.object({
   username: usernameField,
   firstName: namePart.optional().transform((v) => v ?? null),

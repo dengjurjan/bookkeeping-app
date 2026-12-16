@@ -6,7 +6,7 @@ import { formatAmount, type NumberStyle } from '../../shared/src/index.ts';
 
 export type DocCol = { key: string; label: string; num: boolean };
 export type DocRow = { kind: 'heading' | 'line' | 'total'; cells: Record<string, string> };
-export type ReportDoc = { company: string; currency: string; title: string; subtitle: string[]; columns: DocCol[]; rows: DocRow[]; notes: string[]; madeOn: string; decimals: number; format: ReportFormat };
+export type ReportDoc = { company: string; currency: string; title: string; subtitle: string[]; columns: DocCol[]; rows: DocRow[]; notes: string[]; logo?: Buffer | null; madeOn: string; decimals: number; format: ReportFormat };
 export type ReportFormat = { amountDecimals: number; numberFormat: NumberStyle; dateFormat: string };
 type Table = { cols: { key: string; label: string; num?: boolean }[]; rows: Record<string, unknown>[] };
 
@@ -74,6 +74,7 @@ export function renderReportPdf(doc: ReportDoc, opts: { compress?: boolean } = {
   const head = (first: boolean) => {
     let y = 50;
     if (first) {
+      if (doc.logo) { try { pdf.image(doc.logo, left, 42, { fit: [170, 50] }); y = 98; } catch { /* a picture that cannot be drawn never stops the report */ } }
       pdf.font('Helvetica-Bold').fontSize(16).fillColor('#000').text(doc.company, left, y, { width: right - left });
       pdf.font('Helvetica-Bold').fontSize(13).text(doc.title, left, pdf.y + 2, { width: right - left });
       pdf.font('Helvetica').fontSize(10).fillColor('#444');

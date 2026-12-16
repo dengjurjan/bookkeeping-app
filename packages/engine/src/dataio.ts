@@ -23,6 +23,8 @@ export type DataIoCtx = {
   today: () => string;
   now: () => string;
   getSettings: () => Row;
+  /** The company logo for a PDF, or null. */
+  logoForPdf: () => Buffer | null;
   ops: () => {
     createAccount: (i: unknown) => unknown;
     createCustomer: (i: unknown) => unknown;
@@ -327,6 +329,7 @@ export function createDataIo(ctx: DataIoCtx) {
       doc.rows.push({ kind: 'total', cells: { name: 'Total liabilities and equity', amount: amt(b.totalLiabilitiesAndEquity) } });
       doc.notes.push(b.balanced ? 'The balance sheet balances.' : `Out of balance by ${amt(b.difference)}.`);
     }
+    doc.logo = ctx.logoForPdf();
     return doc;
   }
 

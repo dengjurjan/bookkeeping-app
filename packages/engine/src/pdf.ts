@@ -12,6 +12,8 @@ export type InvoicePdfData = {
     lines: { description: string; quantity: string; unitPrice: string; taxName: string | null; taxPercent: string | null; net: string; tax: string }[];
   };
   format: { amountDecimals: number; unitDecimals: number; numberFormat: NumberStyle; dateFormat: string };
+  /** The company logo (PNG or JPEG bytes), drawn above the company name when there is one. */
+  logo?: Buffer | null;
 };
 
 /** The date as the company likes to read it. */
@@ -35,7 +37,9 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
 
   const left = 50;
   const right = doc.page.width - 50;
-  doc.font('Helvetica-Bold').fontSize(20).text(company.name, left, 50, { width: 300 });
+  let nameY = 50;
+  if (data.logo) { try { doc.image(data.logo, left, 42, { fit: [170, 50] }); nameY = 98; } catch { /* a picture that cannot be drawn never stops the invoice */ } }
+  doc.font('Helvetica-Bold').fontSize(20).text(company.name, left, nameY, { width: 300 });
   doc.font('Helvetica-Bold').fontSize(24).text('INVOICE', 350, 50, { width: right - 350, align: 'right' });
   doc.font('Helvetica').fontSize(10).fillColor('#444')
     .text(inv.label, 350, 80, { width: right - 350, align: 'right' })
