@@ -11,13 +11,7 @@ import { Toaster } from '../src/Toast.tsx';
 import { StepUpHost } from '../src/StepUp.tsx';
 
 const shown = (text: string) => waitFor(() => { if (!screen.queryByText(text)) throw new Error(`"${text}" is not on screen`); }, { timeout: 8000 });
-/** The field under a label. (Many labels in the program are not tied to their field with `for`, so a screen reader announces the field without its name: an accessibility finding, E5.) */
-const field = (label: string): HTMLInputElement => {
-  const l = [...document.querySelectorAll('label')].find((x) => x.textContent === label);
-  const input = l?.parentElement?.querySelector('input');
-  if (!input) throw new Error(`no field under "${label}"`);
-  return input as HTMLInputElement;
-};
+const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement; // by its label, as a screen reader finds it
 const next = (): HTMLButtonElement => screen.getByText('Next', { selector: 'button' }) as HTMLButtonElement;
 
 test('first run: a weak or mismatched Administrator password cannot continue; the seed must be typed back; then the company is made and encrypted', async (t) => {

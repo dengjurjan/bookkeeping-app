@@ -1,5 +1,5 @@
 :root {
-  --accent: #2563eb;
+  --accent: #2563eb; --accent-fill: #2563eb; /* --accent is for text and lines; --accent-fill is a button's own colour under white text */
   --bar-h: 43px; /* the top bar and slideout headers share this height */
   --bg: #f6f7f9; --panel: #fff; --ink: #1b1f27; --muted: #667085; --line: #e3e6eb;
   --ok: #16794c; --ok-bg: #e6f6ee; --bad: #b42318; --bad-bg: #fdecea; --warn-bg: #fff5e0; --warn: #8a5a00;
@@ -8,7 +8,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --ink: #e8eaee; --muted: #9aa3b2; --line: #2d323b;
-    --ok: #5fd39a; --ok-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1a18; --warn-bg: #3a2c10; --warn: #f0c36a; }
+    --accent: #7ea6ff; --ok: #5fd39a; --ok-bg: #12301f; --bad: #ff8a80; --bad-bg: #3a1a18; --warn-bg: #3a2c10; --warn: #f0c36a; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--font); }
@@ -97,8 +97,8 @@ button.btn[data-icon="download"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='h
 button.btn[data-icon="pencil"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20l1-5L16 4l4 4L9 19zM14 6l4 4'/%3E%3C/svg%3E"); }
 button.btn[data-icon="history"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cpath d='M12 8v4l3 2'/%3E%3C/svg%3E"); }
 button.btn[data-icon="folderplus"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath transform='translate(0 -.45)' d='M3 6h6l2 2h10v11H3zM12 11v5M9.5 13.5h5'/%3E%3C/svg%3E"); }
-button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.btn.primary:hover:not(:disabled), button.btn.primary:focus-visible { background: color-mix(in srgb, var(--accent) 88%, #000); border-color: color-mix(in srgb, var(--accent) 88%, #000); }
+button.btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
+button.btn.primary:hover:not(:disabled), button.btn.primary:focus-visible { background: color-mix(in srgb, var(--accent-fill) 88%, #000); border-color: color-mix(in srgb, var(--accent-fill) 88%, #000); }
 button.btn.danger { color: var(--bad); }
 button.btn.trash { color: var(--muted); }
 button.btn.trash:hover:not(:disabled), button.btn.trash:focus-visible { color: var(--bad); }

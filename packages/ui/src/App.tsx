@@ -23,6 +23,7 @@ import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileScreen } from './Profile.tsx';
+import { keepLabelsTied } from './labels.ts';
 import { ChooseCompany, CompanyFiles, CompanyScreen } from './Company.tsx';
 import { appAdmin } from './appAdmin.ts';
 import { StartLogin } from './Setup.tsx';
@@ -63,6 +64,7 @@ type Boot =
 
 /** Decides what to show first: choose a company, sign in, or the app itself. */
 export function App() {
+  useEffect(() => keepLabelsTied(), []); // every label names its field for a screen reader (labels.ts)
   const [boot, setBoot] = useState<Boot>({ phase: 'loading' });
   const [epoch, setEpoch] = useState(0);
   const forceLogin = useRef(false);
@@ -236,6 +238,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   useEffect(() => {
     if (!settings) return;
     document.documentElement.style.setProperty('--accent', settings.accentColor);
+    document.documentElement.style.setProperty('--accent-fill', settings.accentColor); // the chosen brand colour is also the primary button's colour
     document.title = settings.productName;
   }, [settings]);
 
