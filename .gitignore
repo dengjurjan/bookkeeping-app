@@ -29,3 +29,4 @@ packages/desktop/stage/
 # Local editor/preview configuration (holds machine-specific paths)
 .claude/
 .dev-certs/
+packages/ui/.test-build/

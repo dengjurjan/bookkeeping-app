@@ -9,7 +9,8 @@
   "scripts": {
     "engine": "BOOKS_DEV_LOG=1 node --watch packages/engine/src/server.ts",
     "ui": "vite packages/ui",
-    "test": "node --test packages/shared/test/*.test.ts packages/engine/test/*.test.ts",
+    "test": "node --test packages/shared/test/*.test.ts packages/engine/test/*.test.ts && node packages/ui/test/run.mjs",
+    "test:ui": "node packages/ui/test/run.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.json && tsc -p packages/desktop/tsconfig.json",
     "desktop:build": "node packages/desktop/build.mjs",
     "desktop:pack": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs dir",
@@ -31,6 +32,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/multicast-dns": "7.2.4",
     "@types/node": "^26.6.11",
     "@types/node-forge": "1.3.14",
@@ -42,6 +46,7 @@
     "electron-builder": "^26.18.0",
     "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
   }
