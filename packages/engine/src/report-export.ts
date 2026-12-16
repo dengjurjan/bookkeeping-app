@@ -2,6 +2,7 @@
 // Both are made from one plain description of the report (a ReportDoc), which is made from the same rows the CSV export uses, so the three always agree.
 // The Excel file holds amounts as numbers (they add up and sort), the PDF shows them as the company formats them.
 import PDFDocument from 'pdfkit';
+import { useBodyFonts } from './pdf-fonts.ts';
 import { formatAmount, type NumberStyle } from '../../shared/src/index.ts';
 
 export type DocCol = { key: string; label: string; num: boolean };
@@ -58,6 +59,7 @@ export function renderReportPdf(doc: ReportDoc, opts: { compress?: boolean } = {
   const fmt = doc.format;
   const pdf = new PDFDocument({ size: 'LETTER', margin: 50, compress: opts.compress ?? true, bufferPages: true,
     info: { Title: `${doc.title} ${doc.company}`, Author: doc.company, Subject: doc.title } });
+  const F = useBodyFonts(pdf);
   const chunks: Buffer[] = [];
   pdf.on('data', (c: Buffer) => chunks.push(c));
   const done = new Promise<Buffer>((resolve, reject) => { pdf.on('end', () => resolve(Buffer.concat(chunks))); pdf.on('error', reject); });
@@ -75,14 +77,14 @@ export function renderReportPdf(doc: ReportDoc, opts: { compress?: boolean } = {
     let y = 50;
     if (first) {
       if (doc.logo) { try { pdf.image(doc.logo, left, 42, { fit: [170, 50] }); y = 98; } catch { /* a picture that cannot be drawn never stops the report */ } }
-      pdf.font('Helvetica-Bold').fontSize(16).fillColor('#000').text(doc.company, left, y, { width: right - left });
-      pdf.font('Helvetica-Bold').fontSize(13).text(doc.title, left, pdf.y + 2, { width: right - left });
-      pdf.font('Helvetica').fontSize(10).fillColor('#444');
+      pdf.font(F.bold).fontSize(16).fillColor('#000').text(doc.company, left, y, { width: right - left });
+      pdf.font(F.bold).fontSize(13).text(doc.title, left, pdf.y + 2, { width: right - left });
+      pdf.font(F.regular).fontSize(10).fillColor('#444');
       for (const s of doc.subtitle) pdf.text(s, left, pdf.y + 1, { width: right - left });
       pdf.text(`Amounts in ${doc.currency}`, left, pdf.y + 1, { width: right - left });
       y = pdf.y + 12;
     }
-    pdf.font('Helvetica-Bold').fontSize(9).fillColor('#000');
+    pdf.font(F.bold).fontSize(9).fillColor('#000');
     doc.columns.forEach((c, i) => pdf.text(c.label, xs[i]!, y, { width: widths[i]! - 6, align: c.num ? 'right' : 'left', lineBreak: false }));
     y += 14;
     pdf.moveTo(left, y - 2).lineTo(right, y - 2).lineWidth(0.7).strokeColor('#000').stroke();
@@ -92,7 +94,7 @@ export function renderReportPdf(doc: ReportDoc, opts: { compress?: boolean } = {
   for (const r of doc.rows) {
     if (y > bottom) { pdf.addPage(); y = head(false); }
     const bold = r.kind !== 'line';
-    pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9.5).fillColor('#000');
+    pdf.font(bold ? F.bold : F.regular).fontSize(9.5).fillColor('#000');
     if (r.kind === 'heading') { y += 6; pdf.text(Object.values(r.cells)[0] ?? '', left, y, { width: right - left, lineBreak: false }); y += 15; continue; }
     if (r.kind === 'total') { pdf.moveTo(xs[doc.columns.length - 1]!, y - 1).lineTo(right, y - 1).lineWidth(0.4).strokeColor('#666').stroke(); }
     doc.columns.forEach((c, i) => {
@@ -102,12 +104,12 @@ export function renderReportPdf(doc: ReportDoc, opts: { compress?: boolean } = {
     y += 14;
   }
   y += 10;
-  pdf.font('Helvetica').fontSize(8.5).fillColor('#444');
+  pdf.font(F.regular).fontSize(8.5).fillColor('#444');
   for (const n of doc.notes) { if (y > bottom) { pdf.addPage(); y = 50; } pdf.text(n, left, y, { width: right - left }); y = pdf.y + 3; }
   const pages = pdf.bufferedPageRange();
   for (let i = 0; i < pages.count; i++) {
     pdf.switchToPage(pages.start + i);
-    pdf.font('Helvetica').fontSize(8).fillColor('#666').text(`${doc.company} · ${doc.title} · made ${doc.madeOn} · page ${i + 1} of ${pages.count}`, left, pdf.page.height - 40, { width: right - left, align: 'center', lineBreak: false });
+    pdf.font(F.regular).fontSize(8).fillColor('#666').text(`${doc.company} · ${doc.title} · made ${doc.madeOn} · page ${i + 1} of ${pages.count}`, left, pdf.page.height - 40, { width: right - left, align: 'center', lineBreak: false });
   }
   pdf.end();
   return done;

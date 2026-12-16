@@ -1,6 +1,7 @@
-// Invoice PDFs. The user sends the PDF themselves; the app only makes it. Uses the PDF library's built-in fonts, so
-// text outside the Western European range is not supported yet (see PLAN.md, known problems).
+// Invoice PDFs. The user sends the PDF themselves; the app only makes it. Text is set in an embedded Unicode font
+// (Latin, Greek, Cyrillic; see pdf-fonts.ts), so names and currency signs outside Western Europe print correctly.
 import PDFDocument from 'pdfkit';
+import { useBodyFonts } from './pdf-fonts.ts';
 import { formatAmount, parseAmount, toCanonical, type NumberStyle } from '../../shared/src/index.ts';
 
 export type InvoicePdfData = {
@@ -31,6 +32,7 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     size: 'LETTER', margin: 50, compress: opts.compress ?? true,
     info: { Title: `${inv.label} ${company.name}`, Author: company.name, Subject: `Invoice ${inv.label} for ${customer.name}` },
   });
+  const F = useBodyFonts(doc);
   const chunks: Buffer[] = [];
   doc.on('data', (c: Buffer) => chunks.push(c));
   const done = new Promise<Buffer>((resolve, reject) => { doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject); });
@@ -39,16 +41,16 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   const right = doc.page.width - 50;
   let nameY = 50;
   if (data.logo) { try { doc.image(data.logo, left, 42, { fit: [170, 50] }); nameY = 98; } catch { /* a picture that cannot be drawn never stops the invoice */ } }
-  doc.font('Helvetica-Bold').fontSize(20).text(company.name, left, nameY, { width: 300 });
-  doc.font('Helvetica-Bold').fontSize(24).text('INVOICE', 350, 50, { width: right - 350, align: 'right' });
-  doc.font('Helvetica').fontSize(10).fillColor('#444')
+  doc.font(F.bold).fontSize(20).text(company.name, left, nameY, { width: 300 });
+  doc.font(F.bold).fontSize(24).text('INVOICE', 350, 50, { width: right - 350, align: 'right' });
+  doc.font(F.regular).fontSize(10).fillColor('#444')
     .text(inv.label, 350, 80, { width: right - 350, align: 'right' })
     .text(`Issued ${date(inv.issueDate)}`, 350, 94, { width: right - 350, align: 'right' })
     .text(`Due ${date(inv.dueDate)}`, 350, 108, { width: right - 350, align: 'right' });
   if (inv.reference) doc.text(`Reference ${inv.reference}`, 350, 122, { width: right - 350, align: 'right' });
 
-  doc.fillColor('#000').font('Helvetica-Bold').fontSize(10).text('BILL TO', left, 150);
-  doc.font('Helvetica').fontSize(11).text(customer.name, left, 166);
+  doc.fillColor('#000').font(F.bold).fontSize(10).text('BILL TO', left, 150);
+  doc.font(F.regular).fontSize(11).text(customer.name, left, 166);
   doc.fontSize(10).fillColor('#444');
   if (customer.address) doc.text(customer.address, left, doc.y, { width: 260 });
   if (customer.email) doc.text(customer.email, left, doc.y);
@@ -58,7 +60,7 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   let y = Math.max(doc.y + 24, 230);
   const cols = { desc: left, qty: 300, price: 360, tax: 430, amt: 490 };
   const header = () => {
-    doc.fillColor('#000').font('Helvetica-Bold').fontSize(9);
+    doc.fillColor('#000').font(F.bold).fontSize(9);
     doc.text('DESCRIPTION', cols.desc, y, { width: 240 });
     doc.text('QTY', cols.qty, y, { width: 50, align: 'right' });
     doc.text('UNIT PRICE', cols.price, y, { width: 60, align: 'right' });
@@ -68,10 +70,10 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     y += 22;
   };
   header();
-  doc.font('Helvetica').fontSize(10).fillColor('#000');
+  doc.font(F.regular).fontSize(10).fillColor('#000');
   for (const l of inv.lines) {
     const h = doc.heightOfString(l.description, { width: 240 });
-    if (y + h > doc.page.height - 190) { doc.addPage(); y = 50; header(); doc.font('Helvetica').fontSize(10); }
+    if (y + h > doc.page.height - 190) { doc.addPage(); y = 50; header(); doc.font(F.regular).fontSize(10); }
     doc.text(l.description, cols.desc, y, { width: 240 });
     doc.text(unit(l.quantity), cols.qty, y, { width: 50, align: 'right' });
     doc.text(unit(l.unitPrice), cols.price, y, { width: 60, align: 'right' });
@@ -86,7 +88,7 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   doc.moveTo(300, y).lineTo(right, y).strokeColor('#999').stroke();
   y += 8;
   const row = (name: string, value: string, bold = false) => {
-    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 12 : 10).fillColor('#000');
+    doc.font(bold ? F.bold : F.regular).fontSize(bold ? 12 : 10).fillColor('#000');
     doc.text(name, 300, y, { width: 130 });
     doc.text(value, 430, y, { width: right - 430, align: 'right' });
     y += bold ? 20 : 15;
@@ -108,9 +110,9 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     row(`Balance due (${company.currency})`, money(inv.balance), true);
   } else row(`Amount due (${company.currency})`, money(inv.total), true);
 
-  if (inv.memo) { y += 10; doc.font('Helvetica').fontSize(10).fillColor('#444').text(inv.memo, left, y, { width: 240 }); }
+  if (inv.memo) { y += 10; doc.font(F.regular).fontSize(10).fillColor('#444').text(inv.memo, left, y, { width: 240 }); }
   if (inv.status === 'voided' || inv.status === 'draft') {
-    doc.save().rotate(-30, { origin: [300, 400] }).font('Helvetica-Bold').fontSize(90).fillColor('#cc0000').fillOpacity(0.15)
+    doc.save().rotate(-30, { origin: [300, 400] }).font(F.bold).fontSize(90).fillColor('#cc0000').fillOpacity(0.15)
       .text(inv.status === 'voided' ? 'VOID' : 'DRAFT', 120, 360).restore();
   }
   doc.end();

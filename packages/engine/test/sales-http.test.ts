@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { createWorkspace } from '../src/workspace.ts';
 import { createApp } from '../src/server.ts';
 import { renderInvoicePdf } from '../src/pdf.ts';
+import { extractPdfItems } from '../src/pdf-text.ts';
 import { removeDir } from './remove-dir.ts';
 import { createServer, fetch } from './secure.ts';
 
@@ -31,13 +32,8 @@ async function start(t: { after: (f: () => void) => void }) {
   return { call, ws };
 }
 
-/** The text a PDF reader would show: decodes every text-drawing instruction, joining words the library split for letter spacing. */
-function pdfText(buf: Buffer): string {
-  const out: string[] = [];
-  for (const m of buf.toString('latin1').matchAll(/\[(.*?)\]\s*TJ/gs))
-    out.push([...m[1].matchAll(/<([0-9a-fA-F]*)>/g)].map((h) => Buffer.from(h[1], 'hex').toString('latin1')).join(''));
-  return out.join('\n');
-}
+/** The text a PDF reader would show (read with the same PDF library the app uses for statements). */
+const pdfText = (buf: Buffer): string => extractPdfItems(buf).flat().map((i) => i.s).join('\n');
 const hasText = (buf: Buffer, text: string) => pdfText(buf).includes(text);
 
 test('HTTP: a whole sales cycle through the API', async (t) => {
