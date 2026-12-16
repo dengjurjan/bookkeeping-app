@@ -63,11 +63,18 @@ export function CashFlowView({ fmt }: { fmt: Fmt }) {
 
 export function EquityStatementView({ fmt }: { fmt: Fmt }) {
   const [r, setR] = useState<{ from?: string; to?: string }>({});
-  const q = useGet<EquityStatement>('/api/reports/equity-statement' + qs(r));
+  const [cash, setCash] = useState(false);
+  const q = useGet<EquityStatement>('/api/reports/equity-statement' + qs({ ...r, basis: cash ? 'cash' : undefined }));
   const d = q.data;
   return (
     <FitCard>
-      <div className="row"><b>Statement of owner's equity</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
+      <div className="row"><b>Statement of owner's equity</b>
+        <div className="tabs" role="tablist" aria-label="Basis">
+          <button type="button" role="tab" aria-selected={!cash} className={!cash ? 'on' : ''} onClick={() => setCash(false)}>Accrual</button>
+          <button type="button" role="tab" aria-selected={cash} className={cash ? 'on' : ''} onClick={() => setCash(true)}>Cash basis</button>
+        </div>
+        {cash && <span className="chip draft" title="Cash basis is a management view. It is not generally accepted accounting principles (GAAP).">Not GAAP</span>}
+        <span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
       {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}><tbody>

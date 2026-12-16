@@ -369,3 +369,59 @@ test('HTTP: the new reports and the class change are served, and a viewer cannot
   assert.equal((await call('PUT', `/api/accounts/${bank.id}/cash-flow`, { cashFlow: 'financing' })).status, 422);
   assert.equal((await call('PUT', `/api/accounts/${bank.id}/cash-flow`, { cashFlow: 'investing' })).json.cashFlow, 'investing');
 });
+
+test('cash-basis balance sheet: unpaid receivables, payables and tax on unpaid invoices drop out, equity takes the difference and still balances', () => {
+  const w = company();
+  const { svc } = w;
+  const inv = w.invoice('2026-05-01', '100', { taxed: true }); // 110, of which tax 10
+  w.pay('2026-05-20', '55', [{ invoiceId: inv.id, amount: '55' }]);
+  const b = w.bill('2026-05-02', '40');
+  w.payBill('2026-05-15', '10', [{ billId: b.id, amount: '10' }]);
+  w.manual('2026-05-20', '6200', '1000', '5');
+  const sheet = (basis?: string) => svc.balanceSheet({ asOf: '2026-05-31', ...(basis ? { basis } : {}) }) as any;
+  const accrual = sheet();
+  assert.equal(accrual.basis, 'accrual');
+  assert.equal(amountOf(accrual.assets, '1100'), '55', 'accrual: 55 still owed by the customer');
+  assert.equal(amountOf(accrual.liabilities, '2000'), '30');
+  assert.equal(amountOf(accrual.liabilities, '2100'), '10');
+  const cash = sheet('cash');
+  assert.equal(cash.basis, 'cash');
+  assert.equal(amountOf(cash.assets, '1100'), '0', 'receivables are not on the cash basis');
+  assert.equal(amountOf(cash.liabilities, '2000'), '0', 'payables are not either');
+  assert.equal(amountOf(cash.liabilities, '2100'), '5', 'only the tax collected so far (5 of 10) is owed');
+  assert.equal(cash.balanced, true);
+  assert.equal(cash.timingDifference, '-20');
+  // the same -20 as the income statement's timing difference over the same span
+  const is = svc.incomeStatement({ from: '2026-01-01', to: '2026-05-31', basis: 'cash' }) as any;
+  assert.equal(cash.timingDifference, is.timingDifference);
+  // everything settled: both bases agree
+  w.pay('2026-06-10', '55', [{ invoiceId: inv.id, amount: '55' }]);
+  w.payBill('2026-06-12', '30', [{ billId: b.id, amount: '30' }]);
+  const later = svc.balanceSheet({ asOf: '2026-06-30', basis: 'cash' }) as any;
+  assert.equal(later.timingDifference, '0');
+  assert.equal(later.totalAssets, (svc.balanceSheet({ asOf: '2026-06-30' }) as any).totalAssets);
+  healthy(svc);
+});
+
+test('cash-basis equity statement: cash earnings, opening and closing equity on the cash basis, and it agrees with the cash balance sheet', () => {
+  const w = company();
+  const { svc } = w;
+  const inv = w.invoice('2026-05-01', '100', { taxed: true });
+  w.pay('2026-05-20', '55', [{ invoiceId: inv.id, amount: '55' }]);
+  const b = w.bill('2026-05-02', '40');
+  w.payBill('2026-05-15', '10', [{ billId: b.id, amount: '10' }]);
+  w.manual('2026-06-05', '1000', '3000', '200'); // an owner contribution in June
+  const eq = (from: string, to: string) => svc.equityStatement({ from, to, basis: 'cash' }) as any;
+  const may = eq('2026-05-01', '2026-05-31');
+  assert.equal(may.basis, 'cash');
+  assert.equal(may.netIncome, '40'); // 50 revenue (55 of 110 paid, tax excluded) less 10 paid on the bill
+  assert.equal(may.openingEquity, '0');
+  assert.equal(may.closingEquity, (svc.balanceSheet({ asOf: '2026-05-31', basis: 'cash' }) as any).totalEquity);
+  assert.equal(may.agrees, true);
+  const june = eq('2026-06-01', '2026-06-30');
+  assert.equal(june.openingEquity, may.closingEquity, 'one period closes where the next opens');
+  assert.equal(june.otherChanges, '200');
+  assert.equal(june.agrees, true);
+  assert.equal(june.closingEquity, (svc.balanceSheet({ asOf: '2026-06-30', basis: 'cash' }) as any).totalEquity);
+  assert.equal((svc.equityStatement({ from: '2026-05-01', to: '2026-05-31' }) as any).basis, 'accrual');
+});

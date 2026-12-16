@@ -123,15 +123,20 @@ export function createReports(ctx: ReportsCtx) {
     const end = balances({ to });
     const openingBy = new Map(before.filter((r) => r.type === 'equity').map((r) => [r.id, r.balance]));
     const unclosedOpening = unclosed(before);
-    const netIncome = unclosed(act);
+    const cash = (input as Row | null)?.basis === 'cash';
+    // cash basis: the earnings are the cash-basis earnings, and the unpaid items the cash basis leaves out are taken out of the opening and the closing equity
+    const dayBefore = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+    const timingOpening = cash ? cashAdjustment(dayBefore(from)).timing : 0n;
+    const timingClosing = cash ? cashAdjustment(to).timing : 0n;
+    const netIncome = cash ? parseAmount((cashIncome(input) as Row).netIncome) : unclosed(act);
     const accounts = act.filter((r) => r.type === 'equity').filter((r) => r.debit !== 0n || r.credit !== 0n || (openingBy.get(r.id) ?? 0n) !== 0n)
       .map((r) => ({ accountId: r.id, code: r.code, name: r.name, opening: toCanonical(openingBy.get(r.id) ?? 0n), increase: toCanonical(r.credit), decrease: toCanonical(r.debit), change: toCanonical(r.balance) }));
-    const opening = sum([...openingBy.values()]) + unclosedOpening;
+    const opening = sum([...openingBy.values()]) + unclosedOpening + timingOpening;
     const moves = sum(act.filter((r) => r.type === 'equity').map((r) => r.balance));
     const closing = opening + netIncome + moves;
-    const ledgerClosing = sum(end.filter((r) => r.type === 'equity').map((r) => r.balance)) + unclosed(end);
+    const ledgerClosing = sum(end.filter((r) => r.type === 'equity').map((r) => r.balance)) + unclosed(end) + timingClosing;
     return {
-      from, to, openingEquity: toCanonical(opening), unclosedOpening: toCanonical(unclosedOpening), accounts, netIncome: toCanonical(netIncome),
+      basis: cash ? ('cash' as const) : ('accrual' as const), from, to, openingEquity: toCanonical(opening), unclosedOpening: toCanonical(unclosedOpening), accounts, netIncome: toCanonical(netIncome),
       otherChanges: toCanonical(moves), closingEquity: toCanonical(closing), ledgerClosingEquity: toCanonical(ledgerClosing), agrees: closing === ledgerClosing,
     };
   }
@@ -207,12 +212,14 @@ export function createReports(ctx: ReportsCtx) {
    * What each payment settles, spread over the document's lines. The running total is spread each time (not each payment on its own)
    * so that a fully settled document recognises exactly its lines, with no rounding drift.
    */
-  function recognise(components: Component[], total: bigint, events: Ev[], places: number, p: Period, sign: bigint, into: Map<string, bigint>) {
+  type TaxSplit = { into: Map<string, bigint>; accounts: { id: string; weight: bigint }[] };
+  function recognise(components: Component[], total: bigint, events: Ev[], places: number, p: Period, sign: bigint, into: Map<string, bigint>, taxSplit?: TaxSplit) {
     if (components.length === 0 || components.reduce((a, c) => a + c.weight, 0n) === 0n) return;
     const sorted = [...events].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const weights = components.map((c) => c.weight);
     let cum = 0n;
     let prev = components.map(() => 0n);
+    let lastTax = 0n; // the tax part (the last component) recognised by the end of the period, split over its tax accounts below
     for (const ev of sorted) {
       cum += ev.delta;
       if (cum < 0n) cum = 0n;
@@ -222,27 +229,25 @@ export function createReports(ctx: ReportsCtx) {
       if (ev.date >= p.from && ev.date <= p.to)
         components.forEach((c, i) => { if (c.accountId) into.set(c.accountId, (into.get(c.accountId) ?? 0n) + sign * (parts[i] - prev[i])); });
       prev = parts;
+      if (ev.date <= p.to) lastTax = parts[parts.length - 1]!;
+    }
+    if (taxSplit && lastTax > 0n && taxSplit.accounts.length > 0) {
+      const step = 10n ** BigInt(6 - places);
+      const split = allocate(lastTax, taxSplit.accounts.map((a) => a.weight), lastTax % step === 0n ? places : 6);
+      taxSplit.accounts.forEach((a, i) => taxSplit.into.set(a.id, (taxSplit.into.get(a.id) ?? 0n) + sign * split[i]!));
     }
   }
 
-  function cashIncome(input: unknown = {}) {
-    const p = period(input);
-    const accrual = ctx.accrualIncome(input);
-    // 1. what stays as posted: manual entries and anything not replaced by payment-time recognition
-    const baseRows = db.prepare(
-      `SELECT a.id, a.code, a.name, a.type, a.normal_balance, CAST(COALESCE(SUM(l.debit),0) AS TEXT) AS d, CAST(COALESCE(SUM(l.credit),0) AS TEXT) AS c
-       FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' JOIN accounts a ON a.id = l.account_id
-       LEFT JOIN journal_entries o ON o.id = e.reversal_of
-       WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? AND e.source <> 'year_end_close'
-         AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
-       GROUP BY a.id`).all(p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[];
-    const amount = new Map<string, bigint>();
-    const meta = new Map<string, { code: string; name: string; type: string }>();
-    for (const r of baseRows) {
-      meta.set(r.id, { code: r.code, name: r.name, type: r.type });
-      amount.set(r.id, r.normal_balance === 'debit' ? BigInt(r.d) - BigInt(r.c) : BigInt(r.c) - BigInt(r.d));
-    }
-    // 2. recognition when money moves
+  /** The tax of one document's lines, by the account its rate posts to. */
+  function taxSplitOf(table: 'invoice_lines' | 'credit_memo_lines', fk: 'invoice_id' | 'credit_memo_id', id: string, into: Map<string, bigint>): TaxSplit {
+    const by = new Map<string, bigint>();
+    for (const r of db.prepare(`SELECT t.account_id AS acc, CAST(l.tax AS TEXT) AS tax FROM ${table} l JOIN tax_rates t ON t.id = l.tax_rate_id WHERE l.${fk} = ? AND l.tax <> 0`).all(id) as Row[])
+      by.set(r.acc, (by.get(r.acc) ?? 0n) + BigInt(r.tax));
+    return { into, accounts: [...by].map(([id2, weight]) => ({ id: id2, weight })) };
+  }
+
+  /** Revenue and expense per account recognised when money moves in the period (and, if asked, the tax collected per tax account). */
+  function recognition(p: Period, taxCollected?: Map<string, bigint>) {
     const rec = new Map<string, bigint>();
     const places = (n: number) => (Number.isInteger(n) && n >= 0 && n <= 6 ? n : 6);
 
@@ -262,7 +267,7 @@ export function createReports(ctx: ReportsCtx) {
       if (!ev) continue;
       const lines = db.prepare('SELECT revenue_account_id AS acc, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM invoice_lines WHERE invoice_id = ? ORDER BY line_no').all(inv.id) as Row[];
       const comps: Component[] = [...lines.map((l) => ({ accountId: l.acc as string | null, weight: BigInt(l.net) })), { accountId: null, weight: lines.reduce((a, l) => a + BigInt(l.tax), 0n) }];
-      recognise(comps, BigInt(inv.total), ev, places(Number(inv.amount_decimals)), p, 1n, rec);
+      recognise(comps, BigInt(inv.total), ev, places(Number(inv.amount_decimals)), p, 1n, rec, taxCollected && taxSplitOf('invoice_lines', 'invoice_id', inv.id, taxCollected));
     }
     const cmEvents = new Map<string, Ev[]>();
     for (const r of db.prepare(`SELECT source_id, CAST(amount AS TEXT) AS amount, date, status, (SELECT date FROM journal_entries WHERE id = r.void_entry_id) AS void_date FROM refunds r WHERE source_kind = 'credit_memo'`).all() as Row[]) {
@@ -276,7 +281,7 @@ export function createReports(ctx: ReportsCtx) {
       if (!ev) continue;
       const lines = db.prepare('SELECT revenue_account_id AS acc, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM credit_memo_lines WHERE credit_memo_id = ? ORDER BY line_no').all(cm.id) as Row[];
       const comps: Component[] = [...lines.map((l) => ({ accountId: l.acc as string | null, weight: BigInt(l.net) })), { accountId: null, weight: lines.reduce((a, l) => a + BigInt(l.tax), 0n) }];
-      recognise(comps, BigInt(cm.total), ev, places(Number(cm.amount_decimals)), p, -1n, rec);
+      recognise(comps, BigInt(cm.total), ev, places(Number(cm.amount_decimals)), p, -1n, rec, taxCollected && taxSplitOf('credit_memo_lines', 'credit_memo_id', cm.id, taxCollected));
     }
 
     // purchases: payments and applied prepayments settle a bill; refunds of a vendor credit undo some expense
@@ -309,7 +314,27 @@ export function createReports(ctx: ReportsCtx) {
       const lines = db.prepare('SELECT account_id AS acc, CAST(net AS TEXT) AS net FROM vendor_credit_lines WHERE vendor_credit_id = ? ORDER BY line_no').all(c.id) as Row[];
       recognise(lines.map((l) => ({ accountId: l.acc as string, weight: BigInt(l.net) })), BigInt(c.total), ev, places(Number(c.amount_decimals)), p, -1n, rec);
     }
+    return rec;
+  }
 
+  function cashIncome(input: unknown = {}) {
+    const p = period(input);
+    const accrual = ctx.accrualIncome(input);
+    // 1. what stays as posted: manual entries and anything not replaced by payment-time recognition
+    const baseRows = db.prepare(
+      `SELECT a.id, a.code, a.name, a.type, a.normal_balance, CAST(COALESCE(SUM(l.debit),0) AS TEXT) AS d, CAST(COALESCE(SUM(l.credit),0) AS TEXT) AS c
+       FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' JOIN accounts a ON a.id = l.account_id
+       LEFT JOIN journal_entries o ON o.id = e.reversal_of
+       WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? AND e.source <> 'year_end_close'
+         AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
+       GROUP BY a.id`).all(p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[];
+    const amount = new Map<string, bigint>();
+    const meta = new Map<string, { code: string; name: string; type: string }>();
+    for (const r of baseRows) {
+      meta.set(r.id, { code: r.code, name: r.name, type: r.type });
+      amount.set(r.id, r.normal_balance === 'debit' ? BigInt(r.d) - BigInt(r.c) : BigInt(r.c) - BigInt(r.d));
+    }
+    const rec = recognition(p);
     // 3. combine; only revenue and expense accounts appear (a bill line on an asset account is not an expense)
     const accountInfo = new Map((db.prepare("SELECT id, code, name, type FROM accounts WHERE type IN ('revenue','expense')").all() as Row[]).map((r) => [r.id as string, r]));
     for (const [id, v] of rec) {
@@ -344,6 +369,34 @@ export function createReports(ctx: ReportsCtx) {
     };
   }
 
+  // ================================================================= cash-basis balance sheet
+  /**
+   * What the cash basis leaves out of the balance sheet as of a date, in the ledger's own terms: unpaid receivables, unpaid payables,
+   * and the sales tax on documents that are not yet paid (tax counts when collected). Equity takes the difference, so it still balances.
+   */
+  function cashAdjustment(asOf: string) {
+    const set = db.prepare('SELECT receivables_account_id AS ar, payables_account_id AS ap FROM company_settings').get() as Row;
+    const bal = new Map(ctx.balances({ to: asOf }).map((b) => [b.id, b]));
+    const signed = (id: string) => { const b = bal.get(id); return b ? (b.normal === 'debit' ? b.balance : -b.balance) : 0n; };
+    const collected = new Map<string, bigint>();
+    recognition({ from: '0001-01-01', to: asOf }, collected);
+    const posted = new Map<string, bigint>();
+    for (const [lines, head, dateCol, fk, sign] of [['invoice_lines', 'invoices', 'issue_date', 'invoice_id', 1n], ['credit_memo_lines', 'credit_memos', 'date', 'credit_memo_id', -1n]] as const) {
+      for (const r of db.prepare(
+        `SELECT t.account_id AS acc, CAST(l.tax AS TEXT) AS tax, d.${dateCol} AS date, d.status, (SELECT date FROM journal_entries WHERE id = d.void_entry_id) AS void_date
+         FROM ${lines} l JOIN ${head} d ON d.id = l.${fk} JOIN tax_rates t ON t.id = l.tax_rate_id WHERE d.status IN ('posted','voided')`).all() as Row[]) {
+        if (r.date <= asOf) posted.set(r.acc, (posted.get(r.acc) ?? 0n) + sign * BigInt(r.tax));
+        if (r.status === 'voided' && r.void_date && r.void_date <= asOf) posted.set(r.acc, (posted.get(r.acc) ?? 0n) - sign * BigInt(r.tax));
+      }
+    }
+    const unpaidTax = new Map<string, bigint>();
+    for (const [acc, v] of posted) { const u = v - (collected.get(acc) ?? 0n); if (u !== 0n) unpaidTax.set(acc, u); }
+    const receivables = signed(set.ar);
+    const payables = -signed(set.ap);
+    const taxTotal = [...unpaidTax.values()].reduce((a, v) => a + v, 0n);
+    return { receivablesId: set.ar as string, payablesId: set.ap as string, receivables, payables, unpaidTax, timing: payables + taxTotal - receivables };
+  }
+
   // ================================================================= class changes and health checks
   const CLASSES: Record<string, string[]> = { asset: ['cash', 'operating', 'investing'], liability: ['operating', 'financing'], equity: ['financing'] };
   /** Plain-language reason a class cannot be set, or null. Shared by the action and the Accounts screen. */
@@ -376,5 +429,5 @@ export function createReports(ctx: ReportsCtx) {
     add('sales_tax_ties', 'Sales tax per rate agrees with the tax accounts', off.length === 0, off.length === 0 ? 'Tax on documents equals the tax accounts.' : `These tax accounts disagree with the documents: ${off.join(', ')}.`);
   }
 
-  return { api: { cashFlow, equityStatement, salesTaxSummary, cashIncome, cashFlowProblem }, addChecks };
+  return { api: { cashFlow, equityStatement, salesTaxSummary, cashIncome, cashAdjustment, cashFlowProblem }, addChecks };
 }

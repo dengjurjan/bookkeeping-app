@@ -177,6 +177,7 @@ const REVIEWED: string[] = [
   "reports.ts: head",
   "reports.ts: lines",
   "reports.ts: marks(ACCRUAL_DOC_SOURCES)",
+  "reports.ts: table", // one of two literal table names in a typed union (taxSplitOf)
   "sales.ts: CUSTOMER_SQL",
   "sales.ts: DOC_COLS[kind]",
   "sales.ts: PAYMENT_COLS",

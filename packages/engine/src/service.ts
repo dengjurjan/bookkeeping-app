@@ -1554,16 +1554,23 @@ export function createService(
     const pick = (type: string) => rows.filter((r) => r.type === type && r.balance !== 0n);
     const sum = (xs: Bal[]) => xs.reduce((a, r) => a + r.balance, 0n);
     const line = (r: Bal) => ({ accountId: r.id, code: r.code, name: r.name, amount: toCanonical(r.balance) });
-    const assets = pick('asset');
-    const liabilities = pick('liability');
+    let assets = pick('asset');
+    let liabilities = pick('liability');
     const equity = pick('equity');
+    // cash basis: leave out what is not yet paid; the equity line below takes the difference (reports.ts cashAdjustment)
+    const adj = q.basis === 'cash' ? reports.api.cashAdjustment(asOf) : null;
+    if (adj) {
+      assets = assets.filter((r) => r.id !== adj.receivablesId);
+      liabilities = liabilities.filter((r) => r.id !== adj.payablesId).map((r) => (adj.unpaidTax.has(r.id) ? { ...r, balance: r.balance - adj.unpaidTax.get(r.id)! } : r)).filter((r) => r.balance !== 0n);
+    }
     const unclosed = rows.filter((r) => r.type === 'revenue').reduce((a, r) => a + r.balance, 0n)
       - rows.filter((r) => r.type === 'expense').reduce((a, r) => a + r.balance, 0n);
-    const totalEquity = sum(equity) + unclosed;
+    const totalEquity = sum(equity) + unclosed + (adj?.timing ?? 0n);
     const diff = sum(assets) - (sum(liabilities) + totalEquity);
     return {
+      basis: adj ? ('cash' as const) : ('accrual' as const),
       asOf, assets: assets.map(line), liabilities: liabilities.map(line), equity: equity.map(line),
-      unclosedEarnings: toCanonical(unclosed),
+      unclosedEarnings: toCanonical(unclosed), timingDifference: toCanonical(adj?.timing ?? 0n),
       totalAssets: toCanonical(sum(assets)), totalLiabilities: toCanonical(sum(liabilities)),
       totalEquity: toCanonical(totalEquity), totalLiabilitiesAndEquity: toCanonical(sum(liabilities) + totalEquity),
       balanced: diff === 0n, difference: toCanonical(diff),

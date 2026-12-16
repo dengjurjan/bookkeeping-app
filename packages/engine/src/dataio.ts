@@ -252,6 +252,13 @@ export function createDataIo(ctx: DataIoCtx) {
   }
 
   /** Report CSVs: flat rows with a section column, so they open cleanly in a spreadsheet. */
+  /** The query a report takes. Cash basis exists only where it is built (income statement, balance sheet); anywhere else it is refused, never quietly answered on the accrual basis. */
+  function reportQuery(name: string, query: Row): Row {
+    const q = Object.fromEntries(Object.entries(query).filter(([k]) => ['from', 'to', 'asOf', 'basis'].includes(k)));
+    if (q.basis === 'cash' && !['income_statement', 'balance_sheet'].includes(name))
+      throw refuse(422, 'validation_failed', 'The cash basis is available for the income statement and the balance sheet only. Choose the accrual basis for this report.');
+    return q;
+  }
   const REPORTS: Record<string, (q: Row) => { cols: Col[]; rows: Row[] }> = {
     trial_balance: (q) => {
       const r = ctx.ops().trialBalance(q);
@@ -262,14 +269,14 @@ export function createDataIo(ctx: DataIoCtx) {
       const r = ctx.ops().incomeStatement(q);
       const rows: Row[] = [...r.revenue.map((a: Row) => ({ section: 'Revenue', code: a.code, name: a.name, amount: amt(a.amount) })), { section: 'Revenue', code: '', name: 'Total revenue', amount: amt(r.totalRevenue) },
         ...r.expenses.map((a: Row) => ({ section: 'Expenses', code: a.code, name: a.name, amount: amt(a.amount) })), { section: 'Expenses', code: '', name: 'Total expenses', amount: amt(r.totalExpenses) }, { section: '', code: '', name: 'Net income', amount: amt(r.netIncome) }];
-      return { cols: [{ key: 'section', label: 'section' }, { key: 'code', label: 'code' }, { key: 'name', label: 'name' }, { key: 'amount', label: `amount (${r.basis ?? 'accrual'} basis ${r.from} to ${r.to})`, num: true }], rows };
+      return { cols: [{ key: 'section', label: 'section' }, { key: 'code', label: 'code' }, { key: 'name', label: 'name' }, { key: 'amount', label: `amount (${r.basis === 'cash' ? 'cash basis, not GAAP,' : 'accrual basis'} ${r.from} to ${r.to})`, num: true }], rows };
     },
     balance_sheet: (q) => {
       const r = ctx.ops().balanceSheet(q);
       const sec = (s: string, xs: Row[], total: string, tl: string): Row[] => [...xs.map((a) => ({ section: s, code: a.code, name: a.name, amount: amt(a.amount) })), { section: s, code: '', name: tl, amount: amt(total) }];
-      return { cols: [{ key: 'section', label: 'section' }, { key: 'code', label: 'code' }, { key: 'name', label: 'name' }, { key: 'amount', label: `amount (as of ${r.asOf})`, num: true }],
+      return { cols: [{ key: 'section', label: 'section' }, { key: 'code', label: 'code' }, { key: 'name', label: 'name' }, { key: 'amount', label: `amount (${r.basis === 'cash' ? 'cash basis, not GAAP, ' : ''}as of ${r.asOf})`, num: true }],
         rows: [...sec('Assets', r.assets, r.totalAssets, 'Total assets'), ...sec('Liabilities', r.liabilities, r.totalLiabilities, 'Total liabilities'),
-          ...sec('Equity', [...r.equity, { code: '', name: 'Current earnings (not yet closed)', amount: r.unclosedEarnings }], r.totalEquity, 'Total equity')] };
+          ...sec('Equity', [...r.equity, { code: '', name: 'Current earnings (not yet closed)', amount: r.unclosedEarnings }, ...(r.basis === 'cash' && r.timingDifference !== '0' ? [{ code: '', name: 'Timing difference to cash basis', amount: r.timingDifference }] : [])], r.totalEquity, 'Total equity')] };
     },
     cash_flow: (q) => {
       const r = ctx.ops().cashFlow(q);
@@ -299,7 +306,7 @@ export function createDataIo(ctx: DataIoCtx) {
     if (ds) return { filename: `${name}.csv`, csv: toCsv(ds.cols, ds.rows()) };
     const rp = REPORTS[name];
     if (!rp) throw refuse(404, 'not_found', `There is no export called "${name}".`);
-    const r = rp(Object.fromEntries(Object.entries(query).filter(([k]) => ['from', 'to', 'asOf', 'basis'].includes(k))));
+    const r = rp(reportQuery(name, query));
     return { filename: `${name}.csv`, csv: toCsv(r.cols, r.rows) };
   }
 
@@ -308,7 +315,7 @@ export function createDataIo(ctx: DataIoCtx) {
     requirePerm('data.export');
     const rp = REPORTS[name];
     if (!rp || !reportTitle(name)) throw refuse(404, 'not_found', `There is no report called "${name}".`);
-    const q = Object.fromEntries(Object.entries(query).filter(([k]) => ['from', 'to', 'asOf', 'basis'].includes(k)));
+    const q = reportQuery(name, query);
     const st = ctx.getSettings() as Row;
     const subtitle: string[] = [];
     if (name === 'ar_aging' || name === 'ap_aging') subtitle.push(`As of ${(name === 'ar_aging' ? ctx.ops().arAging() : ctx.ops().apAging()).asOf}`);

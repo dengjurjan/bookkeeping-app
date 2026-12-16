@@ -392,6 +392,8 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
   useEffect(() => { void api<{ open?: boolean; encrypted?: boolean }>('GET', '/api/company').then((i) => setFileEncrypted(!!i.open && !!i.encrypted)).catch(() => undefined); }, []);
   const def = info.data?.[kind];
   const qs = new URLSearchParams(Object.entries({ from: range.from, to: range.to, asOf: range.to, basis: range.basis === 'cash' ? 'cash' : '' }).filter(([, v]) => v)).toString();
+  /** The dates and basis for a report; the cash basis goes only to the reports that have it. */
+  const qsFor = (n: string) => (n === 'income_statement' || n === 'balance_sheet' ? qs : qs.replace(/&?basis=cash/, '').replace(/^&/, ''));
   const dl = (path: string, file: string) => downloadFile(path, file).catch((e) => fail(e, setError));
   const pick = async (f: File | undefined) => {
     if (!f) return;
@@ -427,9 +429,9 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
         <div className="row" style={{ marginBottom: 10 }}>
           <label className="muted">From <DateInput value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></label>
           <label className="muted">To (or as of) <DateInput value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
-          <label className="muted">Income statement <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
+          <label className="muted">Income statement and balance sheet <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
         </div>
-        <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qs ? '?' + qs : ''}`, `${n}.csv`)} dlAs={(n, f) => dl(`/api/export/report/${n}?format=${f}${qs ? '&' + qs : ''}`, `${n}.${f}`)} />
+        <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qsFor(n) ? '?' + qsFor(n) : ''}`, `${n}.csv`)} dlAs={(n, f) => dl(`/api/export/report/${n}?format=${f}${qsFor(n) ? '&' + qsFor(n) : ''}`, `${n}.${f}`)} />
         </>}
       </FitCard>}
       {tab === 'full' && <div className="card">

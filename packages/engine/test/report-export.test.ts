@@ -110,3 +110,21 @@ test('over HTTP: the route gives a real PDF and a real Excel file with their own
   assert.equal((await get('/api/export/report/balance_sheet?format=doc')).status, 422);
   assert.equal((await get('/api/export/report/nope?format=pdf')).status, 404);
 });
+
+test('every cash-basis file says "not GAAP": the CSV heading, and the PDF and Excel subtitle; accrual files never do', () => {
+  const { svc } = books();
+  const head = (q: object) => svc.exportCsv('income_statement', q).csv.split('\n')[0]!;
+  assert.match(head({ basis: 'cash' }), /not GAAP/);
+  assert.doesNotMatch(head({}), /GAAP/);
+  assert.ok(svc.exportReportDoc('income_statement', { basis: 'cash' }).subtitle.some((s) => /not GAAP/.test(s)));
+  assert.ok(!svc.exportReportDoc('income_statement', {}).subtitle.some((s) => /GAAP/.test(s)));
+});
+
+test('cash basis on the balance sheet reaches the CSV, PDF and Excel; on a report without it, it is refused instead of answered on the accrual basis', () => {
+  const { svc } = books();
+  assert.match(svc.exportCsv('balance_sheet', { basis: 'cash' }).csv.split('\n')[0]!, /cash basis, not GAAP/);
+  assert.ok(svc.exportReportDoc('balance_sheet', { basis: 'cash' }).notes.some((n) => /not GAAP/.test(n)));
+  assert.equal(code(() => svc.exportCsv('cash_flow', { basis: 'cash' })), 'validation_failed');
+  assert.equal(code(() => svc.exportReportDoc('sales_tax', { basis: 'cash' })), 'validation_failed');
+  assert.equal(code(() => svc.exportCsv('ar_aging', { basis: 'cash' })), 'validation_failed');
+});

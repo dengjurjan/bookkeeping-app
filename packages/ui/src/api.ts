@@ -168,7 +168,7 @@ export type Preview = { valid: boolean; issues: Issue[]; totalDebit: string | nu
 export type StatementLine = { accountId: string; code: string; name: string; amount: string };
 export type IncomeStatement = { basis?: 'accrual' | 'cash'; accrualNetIncome?: string; timingDifference?: string; bridge?: { accountId: string; code: string; name: string; type: string; accrual: string; cash: string; difference: string }[]; from: string; to: string; revenue: StatementLine[]; expenses: StatementLine[]; totalRevenue: string; totalExpenses: string; netIncome: string };
 export type BalanceSheet = {
-  asOf: string; assets: StatementLine[]; liabilities: StatementLine[]; equity: StatementLine[]; unclosedEarnings: string;
+  basis?: 'accrual' | 'cash'; timingDifference?: string; asOf: string; assets: StatementLine[]; liabilities: StatementLine[]; equity: StatementLine[]; unclosedEarnings: string;
   totalAssets: string; totalLiabilities: string; totalEquity: string; totalLiabilitiesAndEquity: string; balanced: boolean; difference: string;
 };
 export type LedgerAccount = {
@@ -328,6 +328,7 @@ export type CashFlow = {
   netChange: string; openingCash: string; closingCash: string; ledgerClosingCash: string; agrees: boolean; cashAccounts: { id: string; code: string; name: string }[];
 };
 export type EquityStatement = {
+  basis?: 'accrual' | 'cash';
   from: string; to: string; openingEquity: string; unclosedOpening: string; netIncome: string; otherChanges: string; closingEquity: string; ledgerClosingEquity: string; agrees: boolean;
   accounts: { accountId: string; code: string; name: string; opening: string; increase: string; decrease: string; change: string }[];
 };

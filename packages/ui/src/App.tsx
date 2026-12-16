@@ -1007,6 +1007,7 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
           <button type="button" role="tab" aria-selected={!cash} className={!cash ? 'on' : ''} onClick={() => setR({ ...r, basis: undefined })}>Accrual</button>
           <button type="button" role="tab" aria-selected={cash} className={cash ? 'on' : ''} onClick={() => setR({ ...r, basis: 'cash' })}>Cash basis</button>
         </div>
+        {cash && <span className="chip draft" title="Cash basis is a management view. It is not generally accepted accounting principles (GAAP).">Not GAAP</span>}
         <span className="spacer" />
         <label className="muted">From <DateInput value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
         <label className="muted">To <DateInput value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
@@ -1035,13 +1036,21 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
 
 function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: LedgerCtx }) {
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const [cash, setCash] = useState(false);
   const expand = useExpand();
-  const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf }));
-  const ledger: Ledger | undefined = data ? { ctx, expand, what: 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, kind: 'balance', expected: row.amount }) } : undefined;
+  const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf, basis: cash ? 'cash' : undefined }));
+  // the ledger is kept on the accrual basis, so only accrual figures can be traced into it
+  const ledger: Ledger | undefined = cash ? undefined : data ? { ctx, expand, what: 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, kind: 'balance', expected: row.amount }) } : undefined;
   return (
     <FitCard>
       <div className="row">
-        <b>Balance sheet</b><span className="spacer" />
+        <b>Balance sheet</b>
+        <div className="tabs" role="tablist" aria-label="Basis">
+          <button type="button" role="tab" aria-selected={!cash} className={!cash ? 'on' : ''} onClick={() => setCash(false)}>Accrual</button>
+          <button type="button" role="tab" aria-selected={cash} className={cash ? 'on' : ''} onClick={() => setCash(true)}>Cash basis</button>
+        </div>
+        {cash && <span className="chip draft" title="Cash basis is a management view. It is not generally accepted accounting principles (GAAP).">Not GAAP</span>}
+        <span className="spacer" />
         <label className="muted">As of <DateInput value={asOf ?? data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value)} /></label>
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
@@ -1049,7 +1058,7 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
       {data && <div className="scrolltable"><table><tbody>
         <Section title="Assets" ledger={ledger} rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
         <Section title="Liabilities" ledger={ledger} rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
-        <Section title="Equity" ledger={ledger} rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
+        <Section title="Equity" ledger={ledger} rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }, ...(cash && data.timingDifference && data.timingDifference !== '0' ? [{ accountId: 'timing', code: '', name: 'Timing difference to cash basis', amount: data.timingDifference }] : [])]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
         <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>

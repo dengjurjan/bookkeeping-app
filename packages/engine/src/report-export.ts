@@ -48,7 +48,7 @@ export function buildReportDoc(name: string, table: Table, meta: { company: stri
   }
   const notes: string[] = [];
   if (name === 'ar_aging' || name === 'ap_aging') notes.push('The columns after Current count days past the due date.');
-  if (name === 'income_statement' && /cash basis/i.test(inBrackets ?? '')) notes.push('Cash basis: revenue and expenses are counted when money moves. This is not GAAP (accrual) reporting.');
+  if ((name === 'income_statement' || name === 'balance_sheet') && /cash basis/i.test(inBrackets ?? '')) notes.push('Cash basis: ' + (name === 'balance_sheet' ? 'unpaid receivables, unpaid payables and tax not yet collected are left out' : 'revenue and expenses are counted when money moves') + '. This is not GAAP (accrual) reporting.');
   if (name === 'income_statement' || name === 'cash_flow') notes.push('Year-end closing entries are not included.');
   return { company: meta.company, currency: meta.currency, title, subtitle: [...meta.subtitle, ...(inBrackets ? [inBrackets.charAt(0).toUpperCase() + inBrackets.slice(1)] : [])], columns, rows, notes, madeOn: meta.madeOn, decimals: meta.decimals, format: meta.format };
 }
