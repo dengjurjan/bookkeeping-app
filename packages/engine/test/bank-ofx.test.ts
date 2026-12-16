@@ -139,8 +139,9 @@ test('a company file made before OFX keeps its statements, lines and links when 
   const dir = mkdtempSync(join(tmpdir(), 'books-ofx-'));
   t.after(() => removeDir(dir));
   const path = join(dir, 'old.books');
-  // build the file as it was before this migration: the newest migration is taken off the list for a moment
-  const last = MIGRATIONS.pop()!;
+  // build the file as it was before this migration: the OFX migration and the ones after it are taken off the list for a moment
+  const at = MIGRATIONS.findIndex((m) => m.includes("'ofx'") && m.includes('bank_statements'));
+  const later = MIGRATIONS.splice(at);
   let stmtId = '';
   try {
     const db = openDb(path);
@@ -151,7 +152,7 @@ test('a company file made before OFX keeps its statements, lines and links when 
     stmtId = (svc.importStatement({ accountId: bank, filename: 'old.csv', csv, mapping, openingBalance: '0' }) as any).id;
     assert.equal((db.prepare("SELECT sql FROM sqlite_master WHERE name = 'bank_statements'").get() as any).sql.includes("'ofx'"), false, 'this file really is from before');
     db.close();
-  } finally { MIGRATIONS.push(last); }
+  } finally { MIGRATIONS.push(...later); }
   const db = openDb(path); // upgrades
   assert.equal((db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length, 0);
   assert.equal((db.prepare('PRAGMA integrity_check').get() as any).integrity_check, 'ok');

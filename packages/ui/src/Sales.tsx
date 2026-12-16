@@ -19,6 +19,7 @@ import {
 import { Notify, toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
 import { Attachments } from './Productivity.tsx';
+import { AllowancePanel } from './Allowance.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 
 export type Go = (tab: string, params?: any) => void;
@@ -983,6 +984,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
               <tr><td>Customer deposits in the ledger</td><td className="num">{fmt(a.data.reconciliation.depositsLedger)} {a.data.reconciliation.depositsAgree ? <span className="chip posted">agrees</span> : <span className="chip rev">does not agree</span>}</td></tr>
             </tbody></table>
           </div>
+          <AllowancePanel fmt={fmt} />
         </div>
       )}
     </FitCard>

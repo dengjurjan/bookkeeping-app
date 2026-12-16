@@ -9,6 +9,7 @@ import { createTax, taxReportCsv } from './tax.ts';
 import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
 import { createLogo } from './logo.ts';
+import { createAllowance } from './allowance.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
@@ -314,6 +315,7 @@ export function createService(
     receivablesAccountId: (r.receivables_account_id ?? '') as string,
     depositsAccountId: (r.deposits_account_id ?? '') as string,
     badDebtAccountId: (r.bad_debt_account_id ?? '') as string,
+    allowanceAccountId: (r.allowance_account_id ?? '') as string,
     invoicePrefix: r.invoice_prefix as string,
     paymentPrefix: r.payment_prefix as string,
     creditMemoPrefix: r.credit_memo_prefix as string,
@@ -1410,6 +1412,12 @@ export function createService(
     userDto: (id) => publicUser(userById(id)!),
   });
 
+  const allowance = createAllowance({
+    db, tx, validate, log, actor, now, today, requirePerm: (p) => requirePerm(p), amountDecimals: () => getSettings().amountDecimals,
+    arAging: (asOf) => sales.api.arAging(asOf) as any,
+    accountBalance: (id, asOf) => balances({ to: asOf }).find((b) => b.id === id)?.balance ?? 0n,
+    createAccount: (i) => createAccount(i) as { id: string }, createDraft, postEntry: (id) => postEntry(id), requireOpenPeriod,
+  });
   const logo = createLogo({ db, tx, validate, log, actor, now, requirePerm: (p) => requirePerm(p) });
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
@@ -1564,7 +1572,7 @@ export function createService(
     // cash basis: leave out what is not yet paid; the equity line below takes the difference (reports.ts cashAdjustment)
     const adj = q.basis === 'cash' ? reports.api.cashAdjustment(asOf) : null;
     if (adj) {
-      assets = assets.filter((r) => r.id !== adj.receivablesId);
+      assets = assets.filter((r) => r.id !== adj.receivablesId && r.id !== adj.allowanceId);
       liabilities = liabilities.filter((r) => r.id !== adj.payablesId).map((r) => (adj.unpaidTax.has(r.id) ? { ...r, balance: r.balance - adj.unpaidTax.get(r.id)! } : r)).filter((r) => r.balance !== 0n);
     }
     const unclosed = rows.filter((r) => r.type === 'revenue').reduce((a, r) => a + r.balance, 0n)
@@ -1880,6 +1888,7 @@ export function createService(
     productivity.addChecks(add);
     profile.addChecks(add);
     logo.addChecks(add);
+    allowance.addChecks(add);
 
     const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Row[]).map((r) => r.name as string));
     const missing = EXPECTED_TRIGGERS.filter((t) => !present.has(t));
@@ -1941,6 +1950,7 @@ export function createService(
     ...productivity.api,
     ...profile.api,
     ...logo.api,
+    ...allowance.api,
     invoicePdfData: (id: string) => ({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() }),
     ...dashboard.api,
     ...dataio.api,

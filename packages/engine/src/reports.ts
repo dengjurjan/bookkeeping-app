@@ -327,6 +327,7 @@ export function createReports(ctx: ReportsCtx) {
        LEFT JOIN journal_entries o ON o.id = e.reversal_of
        WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? AND e.source <> 'year_end_close'
          AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
+         AND NOT EXISTS (SELECT 1 FROM allowance_adjustments x WHERE x.entry_id = e.id OR x.entry_id = e.reversal_of) -- an estimate of bad debts is not a cash event
        GROUP BY a.id`).all(p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[];
     const amount = new Map<string, bigint>();
     const meta = new Map<string, { code: string; name: string; type: string }>();
@@ -375,7 +376,7 @@ export function createReports(ctx: ReportsCtx) {
    * and the sales tax on documents that are not yet paid (tax counts when collected). Equity takes the difference, so it still balances.
    */
   function cashAdjustment(asOf: string) {
-    const set = db.prepare('SELECT receivables_account_id AS ar, payables_account_id AS ap FROM company_settings').get() as Row;
+    const set = db.prepare('SELECT receivables_account_id AS ar, payables_account_id AS ap, allowance_account_id AS al FROM company_settings').get() as Row;
     const bal = new Map(ctx.balances({ to: asOf }).map((b) => [b.id, b]));
     const signed = (id: string) => { const b = bal.get(id); return b ? (b.normal === 'debit' ? b.balance : -b.balance) : 0n; };
     const collected = new Map<string, bigint>();
@@ -391,10 +392,12 @@ export function createReports(ctx: ReportsCtx) {
     }
     const unpaidTax = new Map<string, bigint>();
     for (const [acc, v] of posted) { const u = v - (collected.get(acc) ?? 0n); if (u !== 0n) unpaidTax.set(acc, u); }
-    const receivables = signed(set.ar);
+    // receivables net of the allowance: the cash basis counts neither (an estimate of unpaid bills is not cash)
+    const allowanceId = (set.al ?? null) as string | null;
+    const receivables = signed(set.ar) + (allowanceId ? signed(allowanceId) : 0n);
     const payables = -signed(set.ap);
     const taxTotal = [...unpaidTax.values()].reduce((a, v) => a + v, 0n);
-    return { receivablesId: set.ar as string, payablesId: set.ap as string, receivables, payables, unpaidTax, timing: payables + taxTotal - receivables };
+    return { receivablesId: set.ar as string, allowanceId, payablesId: set.ap as string, receivables, payables, unpaidTax, timing: payables + taxTotal - receivables };
   }
 
   // ================================================================= class changes and health checks

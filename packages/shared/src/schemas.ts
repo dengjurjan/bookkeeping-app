@@ -548,3 +548,23 @@ export const rejectCapturesInput = z.object({
 });
 export const mailSenderRuleInput = z.object({ address: mailAddress, rule: z.enum(['trusted', 'never']).nullable() });
 export const mailHeldQuery = z.object({ mailboxId: recordId });
+
+/** The allowance for doubtful accounts: which account holds it (or none) and a percentage for each aging bucket. */
+export const allowanceSettingsInput = z.object({
+  accountId: z.string().max(64).nullable(),
+  /** Make the account (Allowance for Doubtful Accounts, an asset account) and use it; accountId must then be empty. */
+  createAccount: z.boolean().optional(),
+  ratesPercent: z.object({
+    current: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals'),
+    days1to30: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals'),
+    days31to60: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals'),
+    days61to90: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals'),
+    over90: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals'),
+  }),
+});
+
+/** Posting the period-end adjustment: the figures the person saw, so a changed ledger is never posted unseen. */
+export const allowanceAdjustInput = z.object({
+  asOf: isoDate,
+  expectedAmount: z.string().trim().min(1).max(40),
+});

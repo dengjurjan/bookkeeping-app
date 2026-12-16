@@ -27,6 +27,7 @@ import { keepLabelsTied } from './labels.ts';
 import { ChooseCompany, CompanyFiles, CompanyScreen } from './Company.tsx';
 import { appAdmin } from './appAdmin.ts';
 import { StartLogin } from './Setup.tsx';
+import { AllowanceSetting } from './Allowance.tsx';
 import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
@@ -1349,6 +1350,7 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
         {account('payablesAccountId', 'Accounts payable account', 'liability', 'Holds what you owe vendors. An active liability account. It locks once purchase documents exist.', !!form.payablesAccountsLocked, 'purchase documents exist.')}
         {account('prepaymentsAccountId', 'Vendor prepayments account', 'asset', 'Holds money you paid a vendor before their bill arrived. An active asset account. It locks once purchase documents exist.', !!form.payablesAccountsLocked, 'purchase documents exist.')}
         {account('badDebtAccountId', 'Bad debt expense account', 'expense', 'Where invoices you write off are recorded as an expense. An active expense account.')}
+        <AllowanceSetting canEdit={canEdit} />
       </div>
       </>}
 

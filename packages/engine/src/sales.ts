@@ -19,7 +19,7 @@ type SysLine = { accountId: string; debit: bigint; credit: bigint; memo?: string
 
 export type SalesSettings = {
   amountDecimals: number; unitDecimals: number; taxRounding: 'line' | 'document';
-  receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string;
+  receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string; allowanceAccountId: string;
   invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;
 };
 export type SalesCtx = {
@@ -803,7 +803,8 @@ export function createSales(ctx: SalesCtx) {
     if (date < inv.issue_date) return refuse(422, 'date_before_document', `A write-off cannot be dated before the invoice (${inv.issue_date}).`, [{ path: 'date', message: 'Before the invoice date' }]);
     return null;
   }
-  /** Direct write-off of an uncollectible balance to bad debt expense. (An allowance method is a later improvement.) */
+  /** Write-off of an uncollectible balance: against the allowance for doubtful accounts when there is one (the expense was recorded when the allowance was set up),
+   *  otherwise directly to bad debt expense. */
   function writeOffInvoice(invoiceId: string, input: unknown) {
     requirePerm('sales.write');
     const st = getSettings();
@@ -818,7 +819,7 @@ export function createSales(ctx: SalesCtx) {
       const number = nextNumber('write_offs');
       const text = `${label('write_off', number)} · ${label('invoice', Number(inv.number))}`;
       const entryId = createSystemEntry({ date: w.date, memo: text, source: 'write_off', lines: [
-        { accountId: st.badDebtAccountId, debit: amount, credit: 0n, memo: text }, { accountId: st.receivablesAccountId, debit: 0n, credit: amount, memo: text }] });
+        { accountId: st.allowanceAccountId || st.badDebtAccountId, debit: amount, credit: 0n, memo: text }, { accountId: st.receivablesAccountId, debit: 0n, credit: amount, memo: text }] });
       db.prepare(`INSERT INTO write_offs(id, number, invoice_id, date, amount, reason, status, entry_id, created_by, created_at) VALUES (?,?,?,?,?,?, 'posted', ?, ?, ?)`)
         .run(id, number, invoiceId, w.date, amount, w.reason, entryId, actor(), now());
       log('write_offs', id, 'create', { number, amount: w.amount });

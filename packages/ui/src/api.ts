@@ -149,7 +149,7 @@ export type Settings = {
   taxRounding: 'line' | 'document'; dateFormat: string; numberFormat: 'us' | 'eu' | 'plain';
   /** books, or a tax return file (one return for one tax year) */ kind: 'books' | 'return';
   productName: string; accentColor: string; /** fingerprint of the company logo, or null when there is none */ logoVersion?: string | null; appleIntelligence: boolean; aiRemote: 'none' | 'anthropic' | 'openai'; aiModel: string; aiMaxLines: number; retainedEarningsAccountId: string;
-  receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string;
+  receivablesAccountId: string; depositsAccountId: string; badDebtAccountId: string; allowanceAccountId?: string;
   invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;
   salesAccountsLocked?: boolean;
   payablesAccountId: string; prepaymentsAccountId: string;

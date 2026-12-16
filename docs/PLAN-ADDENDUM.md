@@ -76,7 +76,7 @@ See 1.2, plus the later phases of the roadmap (bank reconciliation proper, cloud
 | KP-1b | A draft can be replaced by a draft with a document source and then posted without a document; only the health check sees it | open |
 | KP-2, KP-2b | Receivables or payables posted by hand before the sub-ledgers cannot be moved onto customers or vendors | partly: opening invoices/bills go against Opening balance equity (MI-89); clearing hand-posted balances open |
 | KP-3 | Invoice PDFs: standard fonts, no Unicode | fixed for Latin, Greek, Cyrillic (MI-90); CJK, Arabic, Hebrew, Indic not covered by owner's choice |
-| KP-4 | Bad debt written off directly; no allowance | open (by design for now) |
+| KP-4 | Bad debt written off directly; no allowance | allowance method built (MI-91); sales tax on written-off invoices still not recovered |
 | KP-5 | Aging only as of today | open |
 | KP-6 to KP-9 | Missing features of M4 to M7 (statements, recurring invoices, discounts, bill attachments, opening balance equity, recurring timer, and others) | open |
 | KP-10 | No Windows, Linux or Intel Mac builds run, update path untested; web version and desktop app can open the same file at once | partly open |

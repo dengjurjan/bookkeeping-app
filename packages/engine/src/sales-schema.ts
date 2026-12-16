@@ -30,7 +30,7 @@ const MAX_AMOUNT = '1000000000000000000';
 /** "NEW.x IS NOT OLD.x OR ..." for every column that must never change. */
 const changed = (cols: string[]) => cols.map((c) => `NEW.${c} IS NOT OLD.${c}`).join(' OR ');
 
-const realDate = (col: string) =>
+export const realDate = (col: string) =>
   `(NEW.${col} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]' OR date(NEW.${col}) IS NOT NEW.${col})`;
 
 /** Rules for an entry that a document posts: it must exist, be posted, have the right source and date, and be unique. */
