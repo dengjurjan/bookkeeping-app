@@ -37,7 +37,7 @@ export type DataIoCtx = {
     postEntry: (id: string) => unknown;
     previewEntry: (i: unknown) => { valid: boolean; issues: { path: string; message: string }[]; balanced: boolean; difference: string | null };
     trialBalance: (q: unknown) => any; incomeStatement: (q: unknown) => any; balanceSheet: (q: unknown) => any; cashFlow: (q: unknown) => any;
-    equityStatement: (q: unknown) => any; salesTaxSummary: (q: unknown) => any; arAging: () => any; apAging: () => any;
+    equityStatement: (q: unknown) => any; salesTaxSummary: (q: unknown) => any; arAging: (asOf?: string) => any; apAging: (asOf?: string) => any;
   };
 };
 
@@ -293,8 +293,8 @@ export function createDataIo(ctx: DataIoCtx) {
       return { cols: ['name', 'rate_percent', 'taxable_sales', 'tax_charged', 'credit_memos', 'tax_credited', 'net_taxable', 'net_tax_due'].map((k, i) => ({ key: k, label: k, num: i > 0 })),
         rows: r.rates.map((t: Row) => ({ name: t.name, rate_percent: t.ratePercent, taxable_sales: amt(t.taxableSales), tax_charged: amt(t.taxCharged), credit_memos: amt(t.creditNet), tax_credited: amt(t.creditTax), net_taxable: amt(t.netTaxable), net_tax_due: amt(t.netTax) })) };
     },
-    ar_aging: () => aging(ctx.ops().arAging(), 'customers', 'customerName', 'owed'),
-    ap_aging: () => aging(ctx.ops().apAging(), 'vendors', 'vendorName', 'owed'),
+    ar_aging: (q) => aging(ctx.ops().arAging(q.asOf as string | undefined), 'customers', 'customerName', 'owed'),
+    ap_aging: (q) => aging(ctx.ops().apAging(q.asOf as string | undefined), 'vendors', 'vendorName', 'owed'),
   };
   function aging(r: Row, listKey: string, nameKey: string, owedKey: string) {
     const ks = ['current', 'days1to30', 'days31to60', 'days61to90', 'over90', owedKey];
@@ -321,7 +321,7 @@ export function createDataIo(ctx: DataIoCtx) {
     const q = reportQuery(name, query);
     const st = ctx.getSettings() as Row;
     const subtitle: string[] = [];
-    if (name === 'ar_aging' || name === 'ap_aging') subtitle.push(`As of ${(name === 'ar_aging' ? ctx.ops().arAging() : ctx.ops().apAging()).asOf}`);
+    if (name === 'ar_aging' || name === 'ap_aging') subtitle.push(`As of ${(name === 'ar_aging' ? ctx.ops().arAging(q.asOf) : ctx.ops().apAging(q.asOf)).asOf}`);
     if (name === 'trial_balance') subtitle.push(q.asOf ? `As of ${q.asOf}` : 'All posted entries to date');
     if (name === 'sales_tax') { const t = ctx.ops().salesTaxSummary(q); subtitle.push(`${t.from} to ${t.to}`); }
     const doc = buildReportDoc(name, rp(q), { company: String(st.name ?? ''), currency: String(st.currency ?? ''), decimals: places(), madeOn: new Date().toISOString().slice(0, 10), subtitle, format: { amountDecimals: places(), numberFormat: st.numberFormat as 'us' | 'eu' | 'plain', dateFormat: String(st.dateFormat ?? 'YYYY-MM-DD') }, party: name === 'ar_aging' ? 'Customer' : name === 'ap_aging' ? 'Vendor' : undefined });

@@ -670,6 +670,7 @@ export function createPayables(ctx: PayablesCtx) {
   /** What we owe, by how late. As of today, or as of an earlier date (what the books said on that day: documents dated after it do not
    *  exist yet, and a void counts only from the date of its own entry). The totals tie to the ledger on that date and the report shows the proof. */
   function apAging(asOfDate?: string) {
+    if (asOfDate && !isoDate.safeParse(asOfDate).success) throw refuse(422, 'validation_failed', 'Invalid date', [{ path: 'asOf', message: 'Use a real date written YYYY-MM-DD' }]);
     const t = today();
     const at = asOfDate && asOfDate < t ? asOfDate : t;
     const past = at !== t;

@@ -958,11 +958,12 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
 // ================================================================== aging report
 
 export function AgingView({ fmt }: { fmt: Fmt }) {
-  const a = useGet<Aging>('/api/reports/ar-aging');
+  const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const a = useGet<Aging>('/api/reports/ar-aging' + (asOf ? `?asOf=${asOf}` : ''));
   const cols: [keyof Aging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
     <FitCard>
-      <div className="row"><b>Receivables aging</b><span className="muted">as of {a.data?.asOf ? fd(a.data.asOf) : 'today'}</span><span className="spacer" /><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={a.reload}>Refresh</button></div>
+      <div className="row"><b>Receivables aging</b><label className="muted">as of <DateInput aria-label="Aging as of date" value={asOf ?? a.data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>{asOf && <button className="btn" onClick={() => setAsOf(undefined)}>Today</button>}<span className="spacer" /><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
         <div className="scrolltable">
@@ -984,7 +985,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
               <tr><td>Customer deposits in the ledger</td><td className="num">{fmt(a.data.reconciliation.depositsLedger)} {a.data.reconciliation.depositsAgree ? <span className="chip posted">agrees</span> : <span className="chip rev">does not agree</span>}</td></tr>
             </tbody></table>
           </div>
-          <AllowancePanel fmt={fmt} />
+          {!asOf && <AllowancePanel fmt={fmt} />}
         </div>
       )}
     </FitCard>

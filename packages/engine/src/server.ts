@@ -789,7 +789,7 @@ export function createApp(workspace: Workspace, opts: {
     const kinds: Record<string, VoidKind> = { invoices: 'invoice', 'credit-memos': 'credit_memo', payments: 'payment', refunds: 'refund', 'write-offs': 'write_off' };
     if (method === 'POST' && (m = at(`/api/(invoices|credit-memos|payments|refunds|write-offs)/${ID}/(void|void-check)`)))
       return m[3] === 'void' ? service.voidDocument(kinds[m[1]], m[2], body) : service.checkVoid(kinds[m[1]], m[2], obj as { date?: string });
-    if (method === 'GET' && path === '/api/reports/ar-aging') return service.arAging();
+    if (method === 'GET' && path === '/api/reports/ar-aging') return service.arAging(query.get('asOf') || undefined);
 
     // ---------------------------------------------------------------- purchases
     if (method === 'GET' && path === '/api/vendors') return service.listVendors();
@@ -829,7 +829,7 @@ export function createApp(workspace: Workspace, opts: {
     const purchaseKinds: Record<string, 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund'> = { bills: 'bill', 'vendor-credits': 'vendor_credit', 'bill-payments': 'bill_payment', 'vendor-refunds': 'vendor_refund' };
     if (method === 'POST' && (m = at(`/api/(bills|vendor-credits|bill-payments|vendor-refunds)/${ID}/(void|void-check)`)))
       return m[3] === 'void' ? service.voidPurchase(purchaseKinds[m[1]], m[2], body) : service.checkPurchaseVoid(purchaseKinds[m[1]], m[2], obj as { date?: string });
-    if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging();
+    if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging(query.get('asOf') || undefined);
 
     // company file actions that need the files.manage permission
     if (path.startsWith('/api/company/')) {
