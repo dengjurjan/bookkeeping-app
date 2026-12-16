@@ -74,7 +74,7 @@ See 1.2, plus the later phases of the roadmap (bank reconciliation proper, cloud
 |---|---|---|
 | KP-1 | Raw database access can defeat the safeguards (rewrite posted data, restore the safeguards). Health check compares trigger names, not bodies; posted data is not hashed; backups only as trustworthy as their source | open; audit chain and signed checkpoints exist but the key sits beside the data (SEC-11) |
 | KP-1b | A draft can be replaced by a draft with a document source and then posted without a document; only the health check sees it | open |
-| KP-2, KP-2b | Receivables or payables posted by hand before the sub-ledgers cannot be moved onto customers or vendors | open |
+| KP-2, KP-2b | Receivables or payables posted by hand before the sub-ledgers cannot be moved onto customers or vendors | partly: opening invoices/bills go against Opening balance equity (MI-89); clearing hand-posted balances open |
 | KP-3 | Invoice PDFs: standard fonts, no Unicode | open |
 | KP-4 | Bad debt written off directly; no allowance | open (by design for now) |
 | KP-5 | Aging only as of today | open |

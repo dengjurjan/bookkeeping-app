@@ -34,6 +34,7 @@ export type DataIoCtx = {
     createBillDraft: (i: unknown) => { id: string };
     postBill: (id: string) => unknown;
     createDraft: (i: unknown) => { id: string };
+    postEntry: (id: string) => unknown;
     previewEntry: (i: unknown) => { valid: boolean; issues: { path: string; message: string }[]; balanced: boolean; difference: string | null };
     trialBalance: (q: unknown) => any; incomeStatement: (q: unknown) => any; balanceSheet: (q: unknown) => any; cashFlow: (q: unknown) => any;
     equityStatement: (q: unknown) => any; salesTaxSummary: (q: unknown) => any; arAging: () => any; apAging: () => any;
@@ -138,14 +139,14 @@ export const IMPORTS: Record<string, ImportDef> = {
     example: 'name,email,phone,address,tax_id,terms_days,notes\r\nPaper Mill Inc,,,,,30,\r\n', help: 'Payment terms default to 30 days.',
   },
   open_invoices: {
-    perm: 'sales.write', columns: [col('customer', true), col('issue_date', true), col('amount', true), col('revenue_account', true), col('reference'), col('due_date'), col('description')],
+    perm: 'sales.write', columns: [col('customer', true), col('issue_date', true), col('amount', true), col('revenue_account'), col('reference'), col('due_date'), col('description')],
     example: 'customer,issue_date,due_date,reference,description,amount,revenue_account\r\nAcme Ltd,2025-11-30,2025-12-30,A-1001,Balance brought forward,1250.00,4000\r\n',
-    help: 'Customers must exist already (import them first). Each row becomes one posted invoice for the amount still owed, dated in the past. The revenue account is credited, so use an account for prior-period sales and date the rows before your first fiscal year of use.',
+    help: 'Customers must exist already (import them first). Each row becomes one posted invoice for the amount still owed, dated in the past. Leave revenue_account empty for balances brought forward: they are then taken against an "Opening balance equity" account (3900, made for you) and never show as sales. Name a revenue account only if you want the amount to count as that period\'s sales.',
   },
   open_bills: {
-    perm: 'sales.write', columns: [col('vendor', true), col('bill_date', true), col('amount', true), col('account', true), col('vendor_ref'), col('due_date'), col('description')],
+    perm: 'sales.write', columns: [col('vendor', true), col('bill_date', true), col('amount', true), col('account'), col('vendor_ref'), col('due_date'), col('description')],
     example: 'vendor,bill_date,due_date,vendor_ref,description,amount,account\r\nPaper Mill Inc,2025-11-20,2025-12-20,PM-77,Balance brought forward,310.00,6100\r\n',
-    help: 'Vendors must exist already. Each row becomes one posted bill for the amount still owed, dated in the past, charged to the account you name.',
+    help: 'Vendors must exist already. Each row becomes one posted bill for the amount still owed, dated in the past. Leave account empty for balances brought forward: they are then taken against an "Opening balance equity" account (3900, made for you) and never show as costs. Name an account only if you want the amount charged to it.',
   },
   journal_entries: {
     perm: 'entries.write', columns: [col('entry', true), col('date', true), col('account', true), col('debit'), col('credit'), col('memo'), col('line_memo')],
@@ -393,6 +394,20 @@ export function createDataIo(ctx: DataIoCtx) {
 
   function rowAction(kind: string): (r: Record<string, string>, ctxRows?: Record<string, string>[]) => string {
     const o = ctx.ops();
+    // Balances brought forward: the document is made against a clearing account, and one balancing entry moves the same amount to Opening balance equity,
+    // so nothing shows as sales or cost. Only ordinary engine operations are used, so every safeguard applies; a row that fails undoes the accounts too.
+    const ensureAccount = (code: string, name: string, type: 'equity' | 'revenue' | 'expense') => {
+      const a = findOne('SELECT id, name, type, archived FROM accounts WHERE code = ?', code);
+      if (a && (a.type !== type || a.archived === 1)) throw new Error(`Account code ${code} is already used for "${a.name}" (${a.archived === 1 ? 'archived' : a.type}). Balances brought forward need ${code} for "${name}", so rename or renumber that account, or name a revenue or expense account in the file.`);
+      if (!a) o.createAccount({ code, name, type });
+      return findOne('SELECT id FROM accounts WHERE code = ?', code)!.id as string;
+    };
+    const balanceToOpeningEquity = (date: string, amount: string, clearing: string, equity: string, creditEquity: boolean) => {
+      const lines = creditEquity
+        ? [{ accountId: clearing, debit: amount, credit: '0' }, { accountId: equity, debit: '0', credit: amount }]
+        : [{ accountId: equity, debit: amount, credit: '0' }, { accountId: clearing, debit: '0', credit: amount }];
+      o.postEntry(o.createDraft({ date, memo: 'Balance brought forward to Opening balance equity', lines }).id);
+    };
     const acctByCode = (code: string) => {
       const a = findOne('SELECT id FROM accounts WHERE code = ?', need(code, 'The account code'));
       if (!a) throw new Error(`No account with code ${code.trim()}`);
@@ -409,17 +424,25 @@ export function createDataIo(ctx: DataIoCtx) {
       case 'open_invoices': return (r) => {
         const c = findOne('SELECT id FROM customers WHERE lower(name) = lower(?)', need(r.customer, 'The customer'));
         if (!c) throw new Error(`Customer "${r.customer.trim()}" does not exist. Import customers first.`);
+        const opening = !(r.revenue_account ?? '').trim();
+        const equity = opening ? ensureAccount('3900', 'Opening balance equity', 'equity') : null;
+        const clearing = opening ? ensureAccount('4990', 'Opening balances clearing (sales)', 'revenue') : null;
         const d = o.createInvoiceDraft({ customerId: c.id, issueDate: r.issue_date, dueDate: r.due_date || undefined, reference: r.reference ?? '', memo: 'Imported open balance',
-          lines: [{ description: r.description?.trim() || 'Balance brought forward', quantity: '1', unitPrice: need(r.amount, 'The amount'), revenueAccountId: acctByCode(r.revenue_account), taxRateId: null }] });
+          lines: [{ description: r.description?.trim() || 'Balance brought forward', quantity: '1', unitPrice: need(r.amount, 'The amount'), revenueAccountId: opening ? clearing! : acctByCode(r.revenue_account), taxRateId: null }] });
         o.postInvoice(d.id);
+        if (opening) balanceToOpeningEquity(r.issue_date, r.amount.trim(), clearing!, equity!, true);
         return `${r.customer} ${r.amount}`;
       };
       case 'open_bills': return (r) => {
         const v = findOne('SELECT id FROM vendors WHERE lower(name) = lower(?)', need(r.vendor, 'The vendor'));
         if (!v) throw new Error(`Vendor "${r.vendor.trim()}" does not exist. Import vendors first.`);
+        const opening = !(r.account ?? '').trim();
+        const equity = opening ? ensureAccount('3900', 'Opening balance equity', 'equity') : null;
+        const clearing = opening ? ensureAccount('6990', 'Opening balances clearing (costs)', 'expense') : null;
         const d = o.createBillDraft({ vendorId: v.id, billDate: r.bill_date, dueDate: r.due_date || undefined, vendorRef: r.vendor_ref ?? '', memo: 'Imported open balance',
-          lines: [{ description: r.description?.trim() || 'Balance brought forward', quantity: '1', unitPrice: need(r.amount, 'The amount'), accountId: acctByCode(r.account) }] });
+          lines: [{ description: r.description?.trim() || 'Balance brought forward', quantity: '1', unitPrice: need(r.amount, 'The amount'), accountId: opening ? clearing! : acctByCode(r.account) }] });
         o.postBill(d.id);
+        if (opening) balanceToOpeningEquity(r.bill_date, r.amount.trim(), clearing!, equity!, false);
         return `${r.vendor} ${r.amount}`;
       };
       default: throw refuse(404, 'not_found', `There is no import called "${kind}".`);

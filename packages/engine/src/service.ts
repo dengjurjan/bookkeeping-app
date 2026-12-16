@@ -1389,7 +1389,7 @@ export function createService(
     db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any, logoForPdf: () => logo.forPdf(),
     ops: () => ({
       createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
-      createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, previewEntry,
+      createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, postEntry, previewEntry,
       trialBalance, incomeStatement, balanceSheet, cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary,
       arAging: sales.api.arAging, apAging: payables.api.apAging,
     }) as any,
