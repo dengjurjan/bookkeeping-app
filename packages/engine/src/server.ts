@@ -711,7 +711,7 @@ export function createApp(workspace: Workspace, opts: {
       return job ? service.readPdfAhead(job).then(call) : call();
     }
     if (method === 'POST' && path === '/api/bank/detect') return service.detectStatement(body);
-    if (method === 'GET' && (m = at(`/api/bank/statements/${ID}/file`))) { const f = service.statementFile(m[1]); return { binary: f.bytes, filename: f.filename, contentType: f.source === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8', download: true } satisfies Binary; }
+    if (method === 'GET' && (m = at(`/api/bank/statements/${ID}/file`))) { const f = service.statementFile(m[1]); return { binary: f.bytes, filename: f.filename, contentType: f.source === 'pdf' ? 'application/pdf' : f.source === 'ofx' ? 'application/x-ofx' : 'text/csv; charset=utf-8', download: true } satisfies Binary; }
     if ((m = at(`/api/bank/statements/${ID}`))) {
       if (method === 'GET') return service.getStatement(m[1]);
       if (method === 'DELETE') return service.removeStatement(m[1]);

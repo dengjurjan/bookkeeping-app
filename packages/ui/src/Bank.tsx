@@ -126,7 +126,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
       <Err msg={error ?? statements.error} />
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
-          ? <p className="muted" style={{ margin: 0 }}>No statements yet. Drop a CSV or PDF statement anywhere on this page: it works out which account it belongs to (and creates one if needed) and starts the import.</p>
+          ? <p className="muted" style={{ margin: 0 }}>No statements yet. Drop a CSV, OFX or PDF statement anywhere on this page: it works out which account it belongs to (and creates one if needed) and starts the import.</p>
           : <div className="scrolltable"><table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
             {!statements.data.some((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')) && <tr><td colSpan={8} className="muted">Nothing matches “{needle.trim()}”.</td></tr>}
             {statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')).map((s) => (
@@ -425,6 +425,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const [accountId, setAccountId] = useState(start?.accountId ?? '');
   const [filename, setFilename] = useState('');
   const [csv, setCsv] = useState('');
+  const [ofx, setOfx] = useState(''); // an OFX or QFX bank file: it says itself what each part is, so there is nothing to map
   const [pdf, setPdf] = useState<{ base64: string; rows: string[][]; rowCount: number; mode: 'columns' | 'lines'; notes: string[] } | null>(null);
   const [mapping, setMapping] = useState<BankMappingInput | null>(null);
   const [opening, setOpening] = useState('');
@@ -446,11 +447,11 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const rows = useMemo(() => (pdf ? pdf.rows.slice(0, 40) : csv ? splitRows(csv, delimiter, 12) : []), [csv, delimiter, pdf]);
   const width = Math.max(0, ...rows.map((r) => r.length));
   const account = choices.find((a) => a.id === accountId);
-  const request = () => ({ accountId, filename, ...(pdf ? { pdfBase64: pdf.base64 } : { csv }), mapping: mapping!, openingBalance: opening.trim() || null, closingBalance: closing.trim() || null, skipDuplicates, gapReason: gapReason.trim() || null });
-  const key = JSON.stringify(mapping) + accountId + csv.length + (pdf?.base64.length ?? 0) + opening + closing + skipDuplicates + gapReason;
+  const request = () => ({ accountId, filename, ...(pdf ? { pdfBase64: pdf.base64, mapping: mapping! } : ofx ? { ofx } : { csv, mapping: mapping! }), openingBalance: opening.trim() || null, closingBalance: closing.trim() || null, skipDuplicates, gapReason: gapReason.trim() || null });
+  const key = JSON.stringify(mapping) + accountId + csv.length + ofx.length + (pdf?.base64.length ?? 0) + opening + closing + skipDuplicates + gapReason;
   const pick = async (f: File | undefined, forAccountId = accountId) => {
     if (!f) return;
-    setPreview(null); setError(null); setProblems([]); setPdf(null); setCsv('');
+    setPreview(null); setError(null); setProblems([]); setPdf(null); setCsv(''); setOfx('');
     const isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
     if (f.size > (isPdf ? 10 : 5) * 1024 * 1024) { setError(`The file is larger than ${isPdf ? 10 : 5} MB. Download a shorter period.`); return; }
     if (isPdf) {
@@ -466,11 +467,12 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
       return;
     }
     const text = await fileText(f);
+    if (/\.(ofx|qfx)$/i.test(f.name) || /^\s*(OFXHEADER|<\?OFX|<OFX)/i.test(text)) { setOfx(text); setFilename(f.name); setMapping(null); return; }
     setCsv(text); setFilename(f.name);
     setMapping(guessMapping(splitRows(text, guessDelimiter(text), 300), accounts.find((a) => a.id === forAccountId)?.type === 'liability'));
   };
   /** Takes the file away again: what was read from it, what was guessed, and the balances that came with it. */
-  const clearFile = () => { setFilename(''); setCsv(''); setPdf(null); setMapping(null); setPreview(null); setError(null); setProblems([]); setOpening(''); setClosing(''); setSkipDuplicates(false); setGapReason(''); setTried(false); };
+  const clearFile = () => { setFilename(''); setCsv(''); setOfx(''); setPdf(null); setMapping(null); setPreview(null); setError(null); setProblems([]); setOpening(''); setClosing(''); setSkipDuplicates(false); setGapReason(''); setTried(false); };
   const removeFile = async () => { if (await confirmBox(`Remove “${filename}” from this import? Nothing has been saved yet; you can choose it again.`)) clearFile(); };
   useEffect(() => { if (start) void pick(start.file, start.accountId); }, []); // a dropped statement: read it for the account already chosen
   const check = async () => {
@@ -493,9 +495,9 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
     </Combobox>);
   // every field of step 1, checked with the engine's own cell rules; nothing moves on while one is wrong
   const setup = useMemo(() => checkStatementSetup({
-    accountId, hasFile: !!filename && (!!csv || !!pdf), rows: pdf ? pdf.rows : csv ? splitRows(csv, delimiter, 300) : [],
-    mapping: pdf?.mode === 'lines' ? null : mapping, opening, closing, balancesRequired: !pdf && mapping?.balanceColumn === null,
-  }), [accountId, filename, csv, pdf, mapping, opening, closing, delimiter]);
+    accountId, hasFile: !!filename && (!!csv || !!pdf || !!ofx), rows: pdf ? pdf.rows : csv ? splitRows(csv, delimiter, 300) : [],
+    mapping: pdf?.mode === 'lines' || ofx ? null : mapping, opening, closing, balancesRequired: !pdf && !ofx && mapping?.balanceColumn === null,
+  }), [accountId, filename, csv, ofx, pdf, mapping, opening, closing, delimiter]);
   const errs: Record<string, string> = tried ? setup : { ...(setup.opening && opening.trim() ? { opening: setup.opening } : {}), ...(setup.closing && closing.trim() ? { closing: setup.closing } : {}) };
   const next = () => {
     setTried(true);
@@ -519,7 +521,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}>
       {step === 1 && <>
-        <p className="sub">Choose the account and the file (CSV or PDF). The statement must add up to the cent before anything is saved: opening balance plus every line equals the closing balance.</p>
+        <p className="sub">Choose the account and the file (CSV, OFX or PDF). The statement must add up to the cent before anything is saved: opening balance plus every line equals the closing balance.</p>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2.5fr) minmax(250px, 1fr)', gap: 14, alignItems: 'start' }}>
           <div style={{ minWidth: 0 }}>
       {pdf?.mode === 'lines' && (
@@ -556,28 +558,29 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
           </div>
         </div>
       )}
-      {!mapping && <div className="card muted">Choose a file to see how it will be read.</div>}
+      {ofx && <div className="card"><b>Read as an OFX bank file</b><p className="muted" style={{ margin: '4px 0 0' }}>An OFX file says itself which part is the date, the description and the amount, so there is nothing to choose. The statement must still add up: type the opening balance (or, when an earlier statement for this account ends before this one starts, it is taken from there).</p></div>}
+      {!mapping && !ofx && <div className="card muted">Choose a file to see how it will be read.</div>}
           </div>
           <div style={{ minWidth: 0 }}>
         <div className="card">
           <b>Account and file</b>
           <div style={{ display: 'grid', gap: 12, marginTop: 8 }}>
             <div style={{ minWidth: 0 }}><Field label="Account" error={errs.account}><Combobox ariaLabel="Account" width="100%" value={accountId} options={choices.map((a) => ({ value: a.id, label: `${a.code} ${a.name}`, hint: a.type === 'liability' ? 'card' : undefined }))} onChange={(v) => { setAccountId(v); setPreview(null); const card = accounts.find((a) => a.id === v)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }} /></Field></div>
-            <div style={{ minWidth: 0 }}><Field label="CSV or PDF file" error={errs.file}>{filename && (csv || pdf)
+            <div style={{ minWidth: 0 }}><Field label="CSV, OFX or PDF file" error={errs.file}>{filename && (csv || pdf || ofx)
               ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 4px 0 10px', border: '1px solid var(--line)', borderRadius: 0, background: 'var(--panel)', minWidth: 0 }}>
                 <span title={filename} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{filename}</span>
                 <button type="button" className="btn trash" aria-label={`Remove ${filename}`} title="Remove this file" onClick={() => void removeFile()} style={{ display: 'grid', placeItems: 'center', width: 28, height: 28, padding: 0, border: 'none', background: 'transparent', flex: 'none' }}>
                   <svg style={{ display: 'block' }} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6" /></svg>
                 </button>
               </div>
-              : <input type="file" style={{ width: '100%', boxSizing: 'border-box' }} accept=".csv,.txt,.pdf,text/csv,application/pdf" onChange={(e) => void pick(e.target.files?.[0])} />}</Field></div>
+              : <input type="file" style={{ width: '100%', boxSizing: 'border-box' }} accept=".csv,.txt,.ofx,.qfx,.pdf,text/csv,application/pdf,application/x-ofx" onChange={(e) => void pick(e.target.files?.[0])} />}</Field></div>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div>
         </div>
-        {mapping && (
+        {(mapping || ofx) && (
           <div className="card">
-            <b>Balances on the statement (optional when the file has a running balance)</b>
-            <p className="muted" style={{ margin: '4px 0 8px' }}>{account?.type === 'liability' ? 'For a card, type what you owed, as printed.' : 'As printed on the statement.'} {mapping.balanceColumn !== null ? 'The file has a running balance, so these can be left empty; typing them is the strongest proof.' : 'This file has no running balance, so both are needed.'}</p>
+            <b>{ofx ? 'Balances on the statement' : 'Balances on the statement (optional when the file has a running balance)'}</b>
+            <p className="muted" style={{ margin: '4px 0 8px' }}>{account?.type === 'liability' ? 'For a card, type what you owed, as printed.' : 'As printed on the statement.'} {ofx ? 'The file\'s own ledger balance is used as the closing balance when it is for the end of the period, so the closing balance can be left empty. The opening balance can be left empty only when an earlier statement for this account ends before this one starts.' : mapping && mapping.balanceColumn !== null ? 'The file has a running balance, so these can be left empty; typing them is the strongest proof.' : 'This file has no running balance, so both are needed.'}</p>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, alignItems: 'end' }}>
               <div style={{ minWidth: 0 }}><Field label="Opening balance" error={errs.opening ?? issueAt(problems, 'opening')}><input placeholder="0.00" value={opening} onChange={(e) => setOpening(e.target.value)} inputMode="decimal" style={{ width: '100%', boxSizing: 'border-box' }} /></Field></div>
               <div style={{ minWidth: 0 }}><Field label="Closing balance" error={errs.closing ?? issueAt(problems, 'closing')}><input placeholder="0.00" value={closing} onChange={(e) => setClosing(e.target.value)} inputMode="decimal" style={{ width: '100%', boxSizing: 'border-box' }} /></Field></div>

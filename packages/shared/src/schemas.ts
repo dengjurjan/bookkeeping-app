@@ -472,7 +472,9 @@ export const bankStatementInput = z.object({
   csv: z.string().min(1, 'The file is empty').max(5_000_000, 'The file is larger than 5 MB').optional(),
   /** A PDF statement instead of a CSV: the file as base64. The engine reads its text itself; nothing the browser extracted is trusted. */
   pdfBase64: z.string().min(1).max(14_000_000, 'The file is larger than 10 MB').optional(),
-  mapping: bankMapping,
+  /** An OFX or QFX bank file as text. Nothing to map: the file says what each part is. */
+  ofx: z.string().min(1, 'The file is empty').max(5_000_000, 'The file is larger than 5 MB').optional(),
+  mapping: bankMapping.optional(),
   /** Left out, it is worked out from the file (comma, semicolon or tab). */
   delimiter: z.enum([',', ';', '\t']).nullable().optional(),
   /** The balances as printed on the statement (what you hold, or for a card what you owe). Optional when the file has a running balance. */
@@ -484,7 +486,8 @@ export const bankStatementInput = z.object({
   skipDuplicates: z.boolean().optional(),
   /** Needed when the opening balance is not the previous statement's closing balance. */
   gapReason: z.string().trim().max(300).nullable().optional(),
-}).refine((v) => (v.csv !== undefined) !== (v.pdfBase64 !== undefined), { message: 'Send either a CSV file or a PDF file', path: ['csv'] });
+}).refine((v) => (v.csv !== undefined ? 1 : 0) + (v.pdfBase64 !== undefined ? 1 : 0) + (v.ofx !== undefined ? 1 : 0) === 1, { message: 'Send one file: CSV, PDF or OFX', path: ['csv'] })
+  .refine((v) => v.ofx !== undefined || v.mapping !== undefined, { message: 'Say which column holds what', path: ['mapping'] });
 export type BankStatementInput = z.infer<typeof bankStatementInput>;
 
 export const bankPdfInput = z.object({ pdfBase64: z.string().min(1, 'The file is empty').max(14_000_000, 'The file is larger than 10 MB') });

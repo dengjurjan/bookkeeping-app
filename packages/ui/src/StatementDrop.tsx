@@ -53,11 +53,12 @@ export function useStatementDrop({ enabled, accounts, onAccountsChanged, onStart
     if (!file) return;
     if (files.length > 1) toast('One statement at a time: using the first file.', 'warn');
     const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
-    if (!isPdf && !/\.(csv|txt)$/i.test(file.name)) { toast('Drop a CSV or PDF statement.', 'warn'); return; }
+    const isOfx = /\.(ofx|qfx)$/i.test(file.name);
+    if (!isPdf && !isOfx && !/\.(csv|txt)$/i.test(file.name)) { toast('Drop a CSV, OFX or PDF statement.', 'warn'); return; }
     if (file.size > (isPdf ? 10 : 5) * 1024 * 1024) { toast(`The file is larger than ${isPdf ? 10 : 5} MB. Download a shorter period.`, 'warn'); return; }
     setBusy(file.name);
     try {
-      const d = await api<Detect>('POST', '/api/bank/detect', { filename: file.name, ...(isPdf ? { pdfBase64: await fileBase64(file) } : { csv: await file.text() }) });
+      const d = await api<Detect>('POST', '/api/bank/detect', { filename: file.name, ...(isPdf ? { pdfBase64: await fileBase64(file) } : isOfx ? { ofx: await file.text() } : { csv: await file.text() }) });
       if (d.candidates.length === 0) {
         if (!can('accounts.write')) { toast(`There is no ${d.kind === 'card' ? 'card' : 'bank'} account yet and your role cannot create one.`, 'err'); return; }
         await go(file, d, 'new');

@@ -35,7 +35,7 @@ The contract is `PLAN.md` section 1 (vision and three principles), section 6 (v1
 | D8 | Section 3: query-builder layer; screens use the shared validation schemas | Raw SQL; the screens do not import the schemas (the engine re-validates) | contradicted, now explained in 4 |
 | D9 | Section 4 data model (void as status, deposits table, old and new values in the change log) | Void is a reversing entry; a deposit is an unapplied payment; the change log keeps a JSON detail | differs |
 | D10 | Section 12: every rule enforced in the database too | Closed for reversals, line updates, period reopen, fiscal start by migration 37 (MI-73). KP-1 and the draft-with-document-source gap remain | partial |
-| D11 | Decisions 5 and 34: bank import comes after v1 | Built early (CSV and PDF, matching); OFX not built | built early / partial |
+| D11 | Decisions 5 and 34: bank import comes after v1 | Built early (CSV and PDF, matching); OFX built (MI-88) | built early |
 | D12 | Decision 13: desktop signs in as owner | Optional and off after the wizard; start-up Administrator login instead (MI-71) | changed on purpose |
 | D13 | Mail 15.3 rights (connector approves a document for outside AI; viewers see captured documents; connector cannot disconnect) | Connector can disconnect and request an access change; viewers are refused documents (matches MI-48); owner or bookkeeper presses "Ask" | owner decision pending (3 differences) |
 | D14 | Mail MI-8 document-type detector, MI-10 link-in-body invoices, MI-36 sender confirm, MI-37 timer restart, MI-39 personal starter chart, MI-59 routing number masking | Not built or partial (only the IBAN is masked; link-only invoices are skipped, not flagged) | not built / partial |

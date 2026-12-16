@@ -11,11 +11,12 @@ import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import { parseCsv } from './dataio.ts';
+import { readOfx, OfxProblem, type OfxStatement } from './bank-ofx.ts';
 import { extractPdfTable, extractPdfTableAsync, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
 import { suggest, type Candidate } from './bank-suggest.ts';
 import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
-import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput } from '../../shared/src/index.ts';
+import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'bank.write';
@@ -38,6 +39,8 @@ export type BankCtx = {
 
 const refuse = (status: number, code: string, message: string, issues: Issue[] = []) => new ApiError(status, code, message, issues);
 export const MAX_STATEMENT_LINES = 20000;
+/** What an OFX file's amounts are read with: plain numbers, a point as the decimal mark. */
+const OFX_MAPPING: BankMapping = { skipRows: 0, dateColumn: 0, dateFormat: 'ymd', descriptionColumns: [1], amount: { kind: 'signed', column: 2, positiveIs: 'in' }, balanceColumn: null, numberStyle: 'plain' };
 const PREVIEW_LINES = 500;
 
 export function createBank(ctx: BankCtx) {
@@ -137,7 +140,7 @@ export function createBank(ctx: BankCtx) {
    */
   function detectStatement(input: unknown) { // permission and reading are done now, while the signed-in person is known; only the model's answer is awaited
     requirePerm('bank.write');
-    const v = (input ?? {}) as { filename?: unknown; csv?: unknown; pdfBase64?: unknown };
+    const v = (input ?? {}) as { filename?: unknown; csv?: unknown; ofx?: unknown; pdfBase64?: unknown };
     const filename = typeof v.filename === 'string' ? v.filename.slice(0, 200) : '';
     // The file is read without holding the engine still (see helpers.ts); everything after that only looks things up, so nothing needs the signed-in person again.
     const finish = (text: string) => {
@@ -160,6 +163,7 @@ export function createBank(ctx: BankCtx) {
       });
     }
     if (typeof v.csv === 'string') return Promise.resolve(finish(v.csv.slice(0, 6000)));
+    if (typeof v.ofx === 'string') return Promise.resolve(finish(v.ofx.slice(0, 6000)));
     throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'csv', message: 'Send the file as csv or pdfBase64' }]);
   }
 
@@ -170,7 +174,7 @@ export function createBank(ctx: BankCtx) {
     const issues: Issue[] = [];
     const notes: string[] = [];
     const pdfBytes = input.pdfBase64 !== undefined ? decodePdf(input.pdfBase64) : null;
-    const fileBytes = pdfBytes ?? Buffer.from(input.csv!, 'utf8');
+    const fileBytes = pdfBytes ?? Buffer.from(input.ofx ?? input.csv!, 'utf8');
     const sha256 = createHash('sha256').update(fileBytes).digest('hex');
     const done = (p: Partial<Analysis>): Analysis => ({
       ok: issues.length === 0, issues, notes, input, account, delimiter: ',', sha256, fileBytes, ignoredRows: 0, lines: [], opening: null, closing: null,
@@ -180,15 +184,29 @@ export function createBank(ctx: BankCtx) {
     const before = db.prepare('SELECT created_at, filename FROM bank_statements WHERE account_id = ? AND sha256 = ?').get(account.id, sha256) as Row | undefined;
     if (before) issues.push({ path: 'file', message: `This exact file was already imported as “${before.filename}” on ${String(before.created_at).slice(0, 10)}.` });
 
-    const delimiter = input.delimiter ?? (pdfBytes ? ',' : detectDelimiter(input.csv!));
+    // an OFX file says itself what each part is; a CSV or a PDF goes through the person's (or the engine's) column mapping
+    let ofx: OfxStatement | null = null;
+    if (input.ofx !== undefined) {
+      try { ofx = readOfx(input.ofx); } catch (e) {
+        if (e instanceof OfxProblem) { issues.push({ path: 'file', message: e.message }); return done({}); }
+        throw e;
+      }
+      const st = ctx.getSettings();
+      if (ofx.kind === 'card' && account.type === 'asset') issues.push({ path: 'accountId', message: `This file is a credit card statement, but ${account.code} ${account.name} is a bank or cash account (an asset). Choose a credit card account.` });
+      if (ofx.kind === 'bank' && account.type === 'liability') issues.push({ path: 'accountId', message: `This file is a bank account statement, but ${account.code} ${account.name} is a card or loan account (a liability). Choose a bank account, or use a card statement.` });
+      if (ofx.currency && st.currency && ofx.currency !== st.currency) issues.push({ path: 'file', message: `This file is in ${ofx.currency}, but this company keeps its books in ${st.currency}.` });
+    }
+    const delimiter = input.delimiter ?? (pdfBytes || ofx ? ',' : detectDelimiter(input.csv!));
     const pdf = pdfBytes ? readPdf(pdfBytes) : null;
-    const rows = pdf ? pdf.rows : parseCsv(input.csv!, delimiter);
+    const rows = ofx ? [] : pdf ? pdf.rows : parseCsv(input.csv!, delimiter);
     // when the PDF was read as lines the rows have one fixed shape, so the mapping is the engine's, not the browser's
-    const mapping = pdf?.mapping ?? input.mapping;
+    const mapping = pdf?.mapping ?? input.mapping ?? OFX_MAPPING;
     if (pdf) notes.push(...pdf.notes);
-    const read = readTable(rows, mapping, { lenient: pdf !== null });
+    const read = ofx
+      ? { lines: ofx.lines.map((l) => ({ seq: 0, date: l.date, description: l.description, amount: l.amount, balance: null, raw: l.raw })) as ReadLine[], ignoredRows: ofx.ignoredRows, issues: [] as Issue[] }
+      : readTable(rows, mapping, { lenient: pdf !== null });
     issues.push(...read.issues);
-    if (read.issues.length) return done({ delimiter, ignoredRows: read.ignoredRows });
+    if (read.issues.length || (ofx && issues.length)) return done({ delimiter, ignoredRows: read.ignoredRows });
     if (!read.lines.length && pdf) { issues.push({ path: 'file', message: 'No transactions were found in this PDF. It may not be a bank or card statement (a payment advice, receipt or invoice, for example), or its layout is not one this program can read yet. A CSV download from your bank always works.' }); return done({ delimiter, ignoredRows: read.ignoredRows }); }
     if (!read.lines.length) { issues.push({ path: 'file', message: 'No transactions were found with this mapping. Check which rows to skip and which columns hold the date and the amount.' }); return done({ delimiter, ignoredRows: read.ignoredRows }); }
 
@@ -230,8 +248,19 @@ export function createBank(ctx: BankCtx) {
     const hintClose = fileClose === null && userClose === null ? hint(pdf?.hints?.closing) : null;
     if (hintOpen !== null) notes.push(`Opening balance taken from the PDF (“${pdf!.hints!.opening!.source}”).`);
     if (hintClose !== null) notes.push(`Closing balance taken from the PDF (“${pdf!.hints!.closing!.source}”).`);
-    const opening = userOpen ?? fileOpen ?? hintOpen;
-    const closing = userClose ?? fileClose ?? hintClose;
+    // OFX: the closing balance is the file's ledger balance, when it is for the end of the period. There is no opening balance in the file and none is
+    // worked out from it (that would make "adds up" prove nothing): it is the person's, or the previous statement's closing balance.
+    let ofxOpen: bigint | null = null; let ofxClose: bigint | null = null;
+    if (ofx) {
+      const from = input.periodFrom ?? ofx.periodFrom;
+      const last = ofx.lines.map((l) => l.date).sort().pop()!;
+      if (ofx.closing && ofx.closing.asOf >= last && ofx.closing.asOf <= (input.periodTo ?? ofx.periodTo)) ofxClose = ofx.closing.amount;
+      else if (ofx.closing) notes.push(`The file's ledger balance is for ${ofx.closing.asOf}, not for the end of the statement, so it cannot be used as the closing balance.`);
+      const prev0 = db.prepare('SELECT CAST(closing_balance AS TEXT) AS closing FROM bank_statements WHERE account_id = ? AND period_to < ? ORDER BY period_to DESC LIMIT 1').get(account.id, from) as Row | undefined;
+      if (prev0 && userOpen === null) { ofxOpen = num(prev0.closing); notes.push('Opening balance taken from the previous statement.'); }
+    }
+    const opening = userOpen ?? fileOpen ?? hintOpen ?? ofxOpen;
+    const closing = userClose ?? fileClose ?? hintClose ?? ofxClose;
     // the statement's own count and totals of credits and debits must be reproduced by the lines read, independently of the balances
     if (pdf?.mode === 'lines') {
       const h = pdf.hints!;
@@ -249,7 +278,9 @@ export function createBank(ctx: BankCtx) {
       check('debits', h.debits, outs);
     }
     if (opening === null || closing === null)
-      issues.push({ path: 'balances', message: 'Enter the opening and the closing balance from the statement; this file has no running balance to take them from, and none was found in its text.' });
+      issues.push({ path: 'balances', message: ofx
+        ? `Enter the ${opening === null && closing === null ? 'opening and the closing balance' : opening === null ? 'opening balance' : 'closing balance'} from the statement. An OFX file has no opening balance, and this is the first statement for the account (or the previous one does not end before this one starts)${closing === null ? '; its ledger balance is not for the end of the period' : ''}.`
+        : 'Enter the opening and the closing balance from the statement; this file has no running balance to take them from, and none was found in its text.' });
 
     // the rule that matters: the statement adds up
     const sum = lines.reduce((a, l) => a + l.amount, 0n);
@@ -263,8 +294,8 @@ export function createBank(ctx: BankCtx) {
 
     // the period
     const dates = lines.map((l) => l.date).sort();
-    const periodFrom = input.periodFrom ?? dates[0]!;
-    const periodTo = input.periodTo ?? dates[dates.length - 1]!;
+    const periodFrom = input.periodFrom ?? ofx?.periodFrom ?? dates[0]!; // an OFX file states the period it covers
+    const periodTo = input.periodTo ?? ofx?.periodTo ?? dates[dates.length - 1]!;
     if (periodTo < periodFrom) issues.push({ path: 'period', message: 'The period ends before it starts.' });
     else if (dates[0]! < periodFrom || dates[dates.length - 1]! > periodTo) issues.push({ path: 'period', message: `Some lines are dated outside the period ${periodFrom} to ${periodTo}.` });
 
@@ -340,7 +371,7 @@ export function createBank(ctx: BankCtx) {
         `INSERT INTO bank_statements(id, account_id, source, filename, sha256, file_data, period_from, period_to, opening_balance, closing_balance,
            line_count, skipped_count, skipped_amount, gap_reason, created_by, created_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(id, a.account.id, a.input.pdfBase64 !== undefined ? 'pdf' : 'csv', a.input.filename, a.sha256, a.fileBytes, a.periodFrom, a.periodTo, a.opening, a.closing,
+      ).run(id, a.account.id, a.input.pdfBase64 !== undefined ? 'pdf' : a.input.ofx !== undefined ? 'ofx' : 'csv', a.input.filename, a.sha256, a.fileBytes, a.periodFrom, a.periodTo, a.opening, a.closing,
         stored.length, a.lines.length - stored.length, a.skippedAmount, a.input.gapReason?.trim() || null, ctx.actor(), ctx.now());
       const ins = db.prepare('INSERT INTO bank_lines(id, statement_id, account_id, seq, date, description, amount, balance_after, fingerprint) VALUES (?,?,?,?,?,?,?,?,?)');
       for (const l of stored) ins.run(randomUUID(), id, a.account.id, l.seq, l.date, l.description, l.amount, l.balance, l.fingerprint);
@@ -436,7 +467,7 @@ export function createBank(ctx: BankCtx) {
     const bytes = Buffer.from(r.file_data as Uint8Array);
     if (createHash('sha256').update(bytes).digest('hex') !== r.sha256)
       throw refuse(500, 'statement_file_corrupt', 'The stored copy of this file no longer matches what was imported. Restore a backup to recover it.');
-    return { filename: r.filename as string, bytes, source: r.source as 'csv' | 'pdf' };
+    return { filename: r.filename as string, bytes, source: r.source as 'csv' | 'pdf' | 'ofx' };
   }
 
   // ================================================================= deciding about a line
