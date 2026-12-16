@@ -315,13 +315,16 @@ const REPORT_ABOUT: Record<string, string> = {
   ar_aging: 'What each customer owes you, grouped by how overdue it is.',
   ap_aging: 'What you owe each vendor, grouped by how overdue it is.',
 };
-function ExportRows({ names, about, labels, can, dl }: { names: string[]; about: Record<string, string>; labels: Record<string, string>; can: boolean; dl: (n: string) => void }) {
+function ExportRows({ names, about, labels, can, dl, dlAs }: { names: string[]; about: Record<string, string>; labels: Record<string, string>; can: boolean; dl: (n: string) => void; /** reports only: the same report as a PDF or an Excel file */ dlAs?: (n: string, format: 'pdf' | 'xlsx') => void }) {
   return (
     <div className="exportlist scrolltable">
       {names.map((n) => (
         <div className="exportrow" key={n}>
           <div><b>{labels[n] ?? n}</b><div className="muted">{about[n] ?? ''}</div></div>
-          <button type="button" className="btn" data-icon="download" disabled={!can} title={can ? `Download ${labels[n] ?? n} as CSV` : 'Your role may not export data'} aria-label={`Download ${labels[n] ?? n}`} onClick={() => dl(n)}>Download</button>
+          <span style={{ display: 'inline-flex', gap: 6 }}>
+            <button type="button" className="btn" data-icon={dlAs ? undefined : 'download'} disabled={!can} title={can ? `Download ${labels[n] ?? n} as CSV` : 'Your role may not export data'} aria-label={`Download ${labels[n] ?? n}`} onClick={() => dl(n)}>{dlAs ? 'CSV' : 'Download'}</button>
+          {dlAs && (['pdf', 'xlsx'] as const).map((f) => <button key={f} type="button" className="btn" disabled={!can} title={can ? `Download ${labels[n] ?? n} as ${f === 'pdf' ? 'a PDF' : 'an Excel file'}` : 'Your role may not export data'} aria-label={`Download ${labels[n] ?? n} as ${f === 'pdf' ? 'PDF' : 'Excel'}`} onClick={() => dlAs(n, f)}>{f === 'pdf' ? 'PDF' : 'Excel'}</button>)}
+          </span>
         </div>
       ))}
     </div>
@@ -426,7 +429,7 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
           <label className="muted">To (or as of) <DateInput value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
           <label className="muted">Income statement <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
         </div>
-        <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qs ? '?' + qs : ''}`, `${n}.csv`)} />
+        <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qs ? '?' + qs : ''}`, `${n}.csv`)} dlAs={(n, f) => dl(`/api/export/report/${n}?format=${f}${qs ? '&' + qs : ''}`, `${n}.${f}`)} />
         </>}
       </FitCard>}
       {tab === 'full' && <div className="card">

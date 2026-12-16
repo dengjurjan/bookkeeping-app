@@ -4,6 +4,7 @@
 // validation, numbering and database safeguards. A preview runs the whole file for real inside a transaction and rolls it back;
 // the import runs it again and keeps it only if every single row succeeded. A file with any problem changes nothing.
 import { createHash } from 'node:crypto';
+import { buildReportDoc, reportTitle, type ReportDoc } from './report-export.ts';
 import { crc32, deflateRawSync } from 'node:zlib';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
@@ -87,7 +88,7 @@ const fixed = (v: unknown, places: number): string => {
 };
 
 // ================================================================= ZIP writer
-function zip(files: { name: string; data: Buffer }[]): Buffer {
+export function zip(files: { name: string; data: Buffer }[]): Buffer {
   const parts: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
@@ -302,6 +303,26 @@ export function createDataIo(ctx: DataIoCtx) {
     return { filename: `${name}.csv`, csv: toCsv(r.cols, r.rows) };
   }
 
+  /** A report described for a PDF or an Excel file (needs the same right as the CSV). */
+  function exportReportDoc(name: string, query: Row = {}): ReportDoc {
+    requirePerm('data.export');
+    const rp = REPORTS[name];
+    if (!rp || !reportTitle(name)) throw refuse(404, 'not_found', `There is no report called "${name}".`);
+    const q = Object.fromEntries(Object.entries(query).filter(([k]) => ['from', 'to', 'asOf', 'basis'].includes(k)));
+    const st = ctx.getSettings() as Row;
+    const subtitle: string[] = [];
+    if (name === 'ar_aging' || name === 'ap_aging') subtitle.push(`As of ${(name === 'ar_aging' ? ctx.ops().arAging() : ctx.ops().apAging()).asOf}`);
+    if (name === 'trial_balance') subtitle.push(q.asOf ? `As of ${q.asOf}` : 'All posted entries to date');
+    if (name === 'sales_tax') { const t = ctx.ops().salesTaxSummary(q); subtitle.push(`${t.from} to ${t.to}`); }
+    const doc = buildReportDoc(name, rp(q), { company: String(st.name ?? ''), currency: String(st.currency ?? ''), decimals: places(), madeOn: new Date().toISOString().slice(0, 10), subtitle, format: { amountDecimals: places(), numberFormat: st.numberFormat as 'us' | 'eu' | 'plain', dateFormat: String(st.dateFormat ?? 'YYYY-MM-DD') }, party: name === 'ar_aging' ? 'Customer' : name === 'ap_aging' ? 'Vendor' : undefined });
+    if (name === 'balance_sheet') { // the screen's closing line and its balanced check, which the CSV has no row for
+      const b = ctx.ops().balanceSheet(q);
+      doc.rows.push({ kind: 'total', cells: { name: 'Total liabilities and equity', amount: amt(b.totalLiabilitiesAndEquity) } });
+      doc.notes.push(b.balanced ? 'The balance sheet balances.' : `Out of balance by ${amt(b.difference)}.`);
+    }
+    return doc;
+  }
+
   // ================================================================= full open export
   function exportFull(input?: unknown) {
     requirePerm('files.manage');
@@ -474,7 +495,7 @@ export function createDataIo(ctx: DataIoCtx) {
 
   return {
     api: {
-      exportNames, exportCsv, exportFull,
+      exportNames, exportCsv, exportReportDoc, exportFull,
       importInfo, previewImport: (kind: string, csv: unknown) => runImport(kind, csv, false), runImport: (kind: string, csv: unknown) => runImport(kind, csv, true),
     },
   };

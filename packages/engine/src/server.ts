@@ -26,6 +26,8 @@ import { homedir } from 'node:os';
 import { ApiError, type Service } from './service.ts';
 import { createWorkspace, type Workspace } from './workspace.ts';
 import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
+import { renderReportPdf, renderReportXlsx, type ReportDoc } from './report-export.ts';
+import { zip as zipFiles } from './dataio.ts';
 import type { VoidKind } from './sales.ts';
 import { sameOrigin } from './origin.ts';
 import { engineSecret } from './secret.ts';
@@ -104,6 +106,7 @@ type LogEntry = {
 };
 type Binary = { binary: Buffer; filename: string; contentType?: string; download?: boolean };
 type PdfJob = { renderPdf: InvoicePdfData; filename: string };
+type ReportPdfJob = { renderReportPdf: ReportDoc; filename: string };
 type SessionUser = NonNullable<ReturnType<Service['autoSignInUser']>>;
 
 /** Passwords and tokens never reach the developer panel. */
@@ -504,7 +507,7 @@ export function createApp(workspace: Workspace, opts: {
       inner = rest;
     }
     const out = run(inner);
-    if (out && typeof out === 'object' && !Array.isArray(out) && !(out instanceof Promise) && !('binary' in out) && !('renderPdf' in out)) return { ...(out as object), rev: service.recordRevision(hit[1], id).rev };
+    if (out && typeof out === 'object' && !Array.isArray(out) && !(out instanceof Promise) && !('binary' in out) && !('renderPdf' in out) && !('renderReportPdf' in out)) return { ...(out as object), rev: service.recordRevision(hit[1], id).rev };
     return out;
   }
 
@@ -678,6 +681,14 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && (m = at(`/api/recurring/${ID}/runs`))) return service.listRecurringRuns(m[1]);
     if (method === 'GET' && path === '/api/export') return service.exportNames();
     if ((method === 'GET' || method === 'POST') && path === '/api/export/full') { service.requirePerm('files.manage'); service.confirmSelf(reqConfirm, 'full_export'); const z = service.exportFull(method === 'POST' ? body : undefined); return { binary: z.bytes, filename: z.filename, contentType: z.sealed ? 'application/octet-stream' : 'application/zip' } satisfies Binary; }
+    if (method === 'GET' && (m = at(`/api/export/report/([a-z_]{1,40})`))) { // a report as a PDF or an Excel file, laid out as on the screen
+      const doc = service.exportReportDoc(m[1], Object.fromEntries(query));
+      const format = query.get('format');
+      if (format !== 'pdf' && format !== 'xlsx') throw new ApiError(422, 'validation_failed', 'Choose pdf or xlsx.');
+      const base = `${m[1]}-${(query.get('asOf') ?? query.get('to') ?? doc.madeOn)}`.replace(/[^A-Za-z0-9._-]/g, '');
+      if (format === 'xlsx') return { binary: renderReportXlsx(doc, zipFiles), filename: `${base}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } satisfies Binary;
+      return { renderReportPdf: doc, filename: `${base}.pdf` } satisfies ReportPdfJob;
+    }
     if (method === 'GET' && (m = at(`/api/export/csv/([a-z_]{1,40})`))) { const c = service.exportCsv(m[1], Object.fromEntries(query)); return { binary: Buffer.from(c.csv, 'utf8'), filename: c.filename, contentType: 'text/csv; charset=utf-8' } satisfies Binary; }
     if (method === 'GET' && path === '/api/import') return service.importInfo();
     if (method === 'POST' && (m = at(`/api/import/([a-z_]{1,40})/(preview|run)`))) {
@@ -1040,7 +1051,10 @@ export function createApp(workspace: Workspace, opts: {
           const out = method === 'POST' && path.startsWith('/api/tax/') ? taxAcross(req, path, reqBody, service, user)
             : service.as(user.id, () => withRevision(service, method, path, reqBody, (b) => route(service, method, path, url.searchParams, b, token, user.id), user.id));
           if (out && typeof out === 'object' && 'binary' in (out as object)) binary = out as Binary;
-          else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
+          else if (out && typeof out === 'object' && 'renderReportPdf' in (out as object)) {
+            const job = out as ReportPdfJob;
+            binary = { binary: await renderReportPdf(job.renderReportPdf), filename: job.filename, contentType: 'application/pdf' };
+          } else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;
             binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };
           } else payload = out instanceof Promise ? await out : out;
