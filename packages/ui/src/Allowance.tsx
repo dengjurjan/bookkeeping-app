@@ -7,6 +7,7 @@ import { Modal, ModalActions } from './Modal.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
 import { useGet } from './Sales.tsx';
+import { fd } from './dates.tsx';
 
 const NEW = '__new__';
 const BUCKETS: [string, string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60 days late'], ['days61to90', '61–90 days late'], ['over90', 'Over 90 days late']];
@@ -97,7 +98,7 @@ export function AllowancePanel({ fmt }: { fmt: (v: string) => string }) {
       {d.direction === 'none' && d.ratesSet && <p className="muted">The allowance equals the estimate.</p>}
       {open && (
         <Modal title="Post allowance adjustment" onClose={() => setOpen(false)} dismissible={false}>
-          <p>{d.direction === 'decrease' ? 'Reduce' : 'Increase'} the allowance for doubtful accounts by <b>{fmt(d.direction === 'decrease' ? d.adjustment.replace('-', '') : d.adjustment)}</b>, dated {d.asOf}.
+          <p>{d.direction === 'decrease' ? 'Reduce' : 'Increase'} the allowance for doubtful accounts by <b>{fmt(d.direction === 'decrease' ? d.adjustment.replace('-', '') : d.adjustment)}</b>, dated {fd(d.asOf)}.
             This posts a journal entry {d.direction === 'decrease' ? 'from the allowance back to bad debt expense' : 'from bad debt expense to the allowance'}. It can be reversed like any entry.</p>
           <Notify kind="err" message={error} />
           <ModalActions>
