@@ -162,6 +162,7 @@ const REVIEWED: string[] = [
   "payables.ts: live('c')",
   "payables.ts: live('p')",
   "payables.ts: live('r')",
+  "payables.ts: live('w')",
   "payables.ts: q.vendorId ? 'WHERE vendor_id = ?' : ''",
   "payables.ts: t",
   "payables.ts: table",

@@ -64,7 +64,7 @@ function validate<T>(schema: ZodType<T>, input: unknown): T {
 
 const SEED_OWNER_ID = 'user-owner';
 /** Journal entry sources that belong to a sales document. They are voided from the document, never reversed by hand. */
-export const DOC_SOURCES = ['invoice', 'payment', 'credit_memo', 'deposit_application', 'refund', 'write_off', 'bill', 'bill_payment', 'vendor_credit', 'prepayment_application', 'vendor_refund'];
+export const DOC_SOURCES = ['invoice', 'payment', 'credit_memo', 'deposit_application', 'refund', 'write_off', 'bill', 'bill_payment', 'vendor_credit', 'prepayment_application', 'vendor_refund', 'bill_write_off'];
 
 type Row = Record<string, any>;
 
@@ -329,6 +329,8 @@ export function createService(
     billPaymentPrefix: r.bill_payment_prefix as string,
     vendorCreditPrefix: r.vendor_credit_prefix as string,
     vendorRefundPrefix: r.vendor_refund_prefix as string,
+    billWriteoffPrefix: r.bill_writeoff_prefix as string,
+    billWriteoffAccountId: (r.bill_writeoff_account_id ?? '') as string,
   });
 
   function getSettings() {
@@ -1432,6 +1434,7 @@ export function createService(
 
   const payables = createPayables({
     db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod, isPeriodClosed,
+    createAccount: (i) => createAccount(i) as { id: string },
   });
 
   // Dropping a vendor's bill: read it, find or make the vendor, make a draft bill, attach the file. It uses the same functions a person's click does.

@@ -580,7 +580,7 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, onBack, reload
         </table>
         <div className="totals"><span>Total<b>{fmt(doc.total)}</b></span></div>
         {kind === 'bill' ? (
-          <div className="totals"><span>Paid and credited<b>{fmt(doc.applied)}</b></span><span>Balance due<b>{fmt(doc.balance)}</b></span></div>
+          <div className="totals"><span>Paid and credited<b>{fmt(doc.applied)}</b></span>{doc.writtenOff && doc.writtenOff !== '0' && <span>Written off<b>{fmt(doc.writtenOff)}</b></span>}<span>Balance due<b>{fmt(doc.balance)}</b></span></div>
         ) : (
           <div className="totals"><span>Applied<b>{fmt(doc.applied)}</b></span><span>Refunded<b>{fmt(doc.refunded)}</b></span><span>Unused<b>{fmt(doc.remainder)}</b></span></div>
         )}
@@ -592,6 +592,14 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, onBack, reload
             <tr key={a.id}><td>{kind === 'bill' ? a.sourceLabel : a.billLabel}</td><td className="muted">{a.kind === 'payment' ? 'payment' : a.kind === 'prepayment' ? 'prepayment' : 'vendor credit'} · {fd(a.date)}</td>
               <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
               <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why unapply this?'); if (reason) void act(() => api('POST', `/api/bill-applications/${a.id}/unapply`, { reason })); }}>Unapply</button>}</td></tr>))}
+          </tbody></table>
+        </div>
+      )}
+      {kind === 'bill' && (doc.writeOffs ?? []).length > 0 && (
+        <div className="card"><b>Written off</b>
+          <table style={{ marginTop: 6 }}><tbody>{(doc.writeOffs ?? []).map((w) => (
+            <tr key={w.id}><td>{w.label}</td><td className="muted">{fd(w.date)} · {w.reason}</td><td className="num">{fmt(w.amount)}</td><td>{w.status === 'voided' && <span className="chip rev">voided</span>}</td>
+              <td className="num">{w.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/bill-write-offs/${w.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
@@ -607,6 +615,7 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, onBack, reload
       {posted && can && <SlideoutActions><VoidButton base={base} id={doc.id} label={NOUN[kind]} onDone={reload} /></SlideoutActions>}
       {posted && kind === 'bill' && doc.balance !== '0' && (
         <SlideoutActions>
+          <BillWriteOffButton billId={doc.id} balance={doc.balance} onDone={reload} />
           <button className="btn primary" disabled={!can} onClick={() => go('billpayments', { newFor: doc.vendorId, billId: doc.id, billBalance: doc.balance })}>Pay</button>
         </SlideoutActions>
       )}
@@ -621,6 +630,55 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, onBack, reload
       </div>
       <div hidden={tab !== 'files'}><Attachments kind={kind} id={doc.id} bare /></div>
     </>
+  );
+}
+
+// ================================================================== bill write-offs
+
+function BillWriteOffButton({ billId, balance, onDone }: { billId: string; balance: string; onDone: () => void }) {
+  const can = useCan()('sales.write');
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn" disabled={!can} onClick={() => setOpen(true)}>Write off…</button>
+      {open && <BillWriteOffModal billId={billId} balance={balance} onDone={() => { setOpen(false); onDone(); }} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function BillWriteOffModal({ billId, balance, onDone, onClose }: { billId: string; balance: string; onDone: () => void; onClose: () => void }) {
+  const fid = useId();
+  const setting = useGet<{ accountId: string | null }>('/api/settings/bill-writeoff');
+  const [amount, setAmount] = useState(balance);
+  const [date, setDate] = useState(todayIso());
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const missing = !!setting.data && !setting.data.accountId;
+  const ready = !!reason.trim() && !!amount && !busy && !!setting.data && !missing;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { await api('POST', `/api/bills/${billId}/write-off`, { amount, date, reason }); onDone(); } catch (e) { fail(e, setError, setIssues); setBusy(false); }
+  };
+  return (
+    <Modal title="Write off the balance" onClose={onClose} dismissible={false}>
+      <form id={fid} onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+        <p className="muted" style={{ marginTop: 0 }}>This takes the amount out of what you owe and records it as income. Use it only when the vendor has forgiven the debt or you no longer owe it. Tax rules may treat forgiven debt as taxable income, so tell your tax preparer.</p>
+        {missing && <div className="banner warn">Choose the income account for written-off bills in Settings first.</div>}
+        <Err msg={error} />
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div><label className="f">Amount</label><Field bare error={issueAt(issues, 'amount')}><input placeholder="0.00" autoFocus className="amt" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field></div>
+          <div><label className="f">Date</label><Field bare error={issueAt(issues, 'date')}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field></div>
+        </div>
+        <label className="f" style={{ marginTop: 10 }}>Reason</label>
+        <input placeholder="Reason" style={{ width: '100%' }} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <ModalActions>
+          <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+          <button type="submit" form={fid} className="btn danger" disabled={!ready}>Write off</button>
+        </ModalActions>
+      </form>
+    </Modal>
   );
 }
 

@@ -836,8 +836,13 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/bill-applications/${ID}/unapply`))) return service.unapplyPurchase(m[1], body);
     if (method === 'POST' && (m = at(`/api/bill-applications/${ID}/unapply-check`))) return service.checkPurchaseUnapply(m[1], obj as { date?: string });
     if (method === 'POST' && path === '/api/vendor-refunds') return service.createVendorRefund(body);
-    const purchaseKinds: Record<string, 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund'> = { bills: 'bill', 'vendor-credits': 'vendor_credit', 'bill-payments': 'bill_payment', 'vendor-refunds': 'vendor_refund' };
-    if (method === 'POST' && (m = at(`/api/(bills|vendor-credits|bill-payments|vendor-refunds)/${ID}/(void|void-check)`)))
+    if (method === 'POST' && (m = at(`/api/bills/${ID}/write-off`))) return service.writeOffBill(m[1], body);
+    if (path === '/api/settings/bill-writeoff') {
+      if (method === 'GET') return service.getBillWriteOffSettings();
+      if (method === 'PUT') return service.setBillWriteOffSettings(body);
+    }
+    const purchaseKinds: Record<string, 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund' | 'bill_write_off'> = { bills: 'bill', 'vendor-credits': 'vendor_credit', 'bill-payments': 'bill_payment', 'vendor-refunds': 'vendor_refund', 'bill-write-offs': 'bill_write_off' };
+    if (method === 'POST' && (m = at(`/api/(bills|vendor-credits|bill-payments|vendor-refunds|bill-write-offs)/${ID}/(void|void-check)`)))
       return m[3] === 'void' ? service.voidPurchase(purchaseKinds[m[1]], m[2], body) : service.checkPurchaseVoid(purchaseKinds[m[1]], m[2], obj as { date?: string });
     if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging(query.get('asOf') || undefined);
 

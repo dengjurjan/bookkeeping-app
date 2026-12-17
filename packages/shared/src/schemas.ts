@@ -555,6 +555,12 @@ export const mailSenderRuleInput = z.object({ address: mailAddress, rule: z.enum
 export const mailHeldQuery = z.object({ mailboxId: recordId });
 
 /** The allowance for doubtful accounts: which account holds it (or none) and a percentage for each aging bucket. */
+export const billWriteOffSettingsInput = z.object({
+  accountId: z.string().max(64).nullable(),
+  /** Make the account (Debt Forgiveness Income, a revenue account) and use it; accountId must then be empty. */
+  createAccount: z.boolean().optional(),
+  prefix: z.string().regex(/^[A-Za-z0-9._-]{0,10}$/, 'Up to 10 letters, digits, dots or dashes'),
+});
 export const allowanceSettingsInput = z.object({
   accountId: z.string().max(64).nullable(),
   /** Make the account (Allowance for Doubtful Accounts, an asset account) and use it; accountId must then be empty. */

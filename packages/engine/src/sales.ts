@@ -982,7 +982,7 @@ export function createSales(ctx: SalesCtx) {
         (SELECT COUNT(*) FROM invoices WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM credit_memos WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM payments WHERE void_entry_id = e.id)
         + (SELECT COUNT(*) FROM refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM write_offs WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM applications WHERE void_entry_id = e.id)
         + (SELECT COUNT(*) FROM bills WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM vendor_credits WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_payments WHERE void_entry_id = e.id)
-        + (SELECT COUNT(*) FROM vendor_refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE void_entry_id = e.id) <> 1`).all() as Row[];
+        + (SELECT COUNT(*) FROM vendor_refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_write_offs WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE void_entry_id = e.id) <> 1`).all() as Row[];
     const control = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
        WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off')`).all(st.receivablesAccountId, st.depositsAccountId) as Row[];

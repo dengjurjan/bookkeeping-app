@@ -12,7 +12,7 @@ import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
 import {
   addDays, applyBillInput, billInput, billPaymentInput, computeDocument, customerInput, daysBetween, formatDocNumber, isoDate, parseAmount, toCanonical,
-  vendorCreditInput, vendorRefundInput, voidDocInput,
+  billWriteOffSettingsInput, vendorCreditInput, vendorRefundInput, voidDocInput, writeOffInput,
 } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
@@ -21,7 +21,7 @@ type SysLine = { accountId: string; debit: bigint; credit: bigint; memo?: string
 
 export type PayablesSettings = {
   amountDecimals: number; unitDecimals: number; receivablesAccountId: string; depositsAccountId: string; payablesAccountId: string; prepaymentsAccountId: string;
-  billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string;
+  billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string; billWriteoffPrefix: string; billWriteoffAccountId: string;
 };
 export type PayablesCtx = {
   db: Db;
@@ -29,13 +29,14 @@ export type PayablesCtx = {
   validate: <T>(schema: ZodType<T>, input: unknown) => T;
   log: (table: string, recordId: string, action: string, detail: unknown, asUser?: string) => void;
   actor: () => string;
-  requirePerm: (p: 'sales.write') => void;
+  requirePerm: (p: 'read' | 'settings.manage' | 'sales.write') => void;
   now: () => string;
   today: () => string;
   getSettings: () => PayablesSettings;
   createSystemEntry: (p: { date: string; memo: string; source: string; lines: SysLine[]; reversalOf?: string }) => string;
   createVoidEntry: (origEntryId: string, date: string, memo: string) => string;
   requireOpenPeriod: (date: string) => void;
+  createAccount: (i: unknown) => { id: string };
   isPeriodClosed: (date: string) => boolean;
 };
 
@@ -54,6 +55,7 @@ const VOIDABLE = {
   vendor_credit: { table: 'vendor_credits', dateCol: 'date', label: 'vendor credit' },
   bill_payment: { table: 'bill_payments', dateCol: 'date', label: 'payment' },
   vendor_refund: { table: 'vendor_refunds', dateCol: 'date', label: 'refund' },
+  bill_write_off: { table: 'bill_write_offs', dateCol: 'date', label: 'write-off' },
 } as const;
 
 /** A document kind is looked up in fixed tables whose values become table names in SQL, so only the tables' own keys are accepted (not "constructor" or "__proto__"). */
@@ -70,8 +72,8 @@ const DOC_COLS: Record<DocKind, string> = {
 
 export function createPayables(ctx: PayablesCtx) {
   const { db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod } = ctx;
-  type What = 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund';
-  const prefixOf = (st: PayablesSettings, what: What) => ({ bill: st.billPrefix, vendor_credit: st.vendorCreditPrefix, bill_payment: st.billPaymentPrefix, vendor_refund: st.vendorRefundPrefix })[what];
+  type What = 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund' | 'bill_write_off';
+  const prefixOf = (st: PayablesSettings, what: What) => ({ bill: st.billPrefix, vendor_credit: st.vendorCreditPrefix, bill_payment: st.billPaymentPrefix, vendor_refund: st.vendorRefundPrefix, bill_write_off: st.billWriteoffPrefix })[what];
   const label = (what: What, n: number | null) => formatDocNumber(prefixOf(getSettings(), what), n);
   const nextNumber = (table: string) => Number((db.prepare(`SELECT COALESCE(MAX(number), 0) + 1 AS n FROM ${table}`).get() as Row).n);
   const stamp = () => ({ at: now(), by: actor() });
@@ -298,12 +300,13 @@ export function createPayables(ctx: PayablesCtx) {
       postedAt: (r.posted_at ?? null) as string | null, voidedAt: (r.voided_at ?? null) as string | null, voidReason: (r.void_reason ?? null) as string | null,
     };
     if (kind === 'bill') {
-      const b = db.prepare('SELECT CAST(applied AS TEXT) AS applied, CAST(balance AS TEXT) AS balance FROM bill_balances WHERE bill_id = ?').get(r.id) as Row | undefined;
+      const b = db.prepare('SELECT CAST(applied AS TEXT) AS applied, CAST(written_off AS TEXT) AS written_off, CAST(balance AS TEXT) AS balance FROM bill_balances WHERE bill_id = ?').get(r.id) as Row | undefined;
       const balance = b ? big(b.balance) : 0n;
       const applied = b ? big(b.applied) : 0n;
+      const writtenOff = b ? big(b.written_off) : 0n;
       const due = r.due_date as string;
-      return { ...base, billDate: date, dueDate: due, applied: toCanonical(applied), balance: r.status === 'posted' ? toCanonical(balance) : '0',
-        displayStatus: docStatus(r.status, balance, applied, due), daysOverdue: r.status === 'posted' && balance > 0n ? Math.max(0, daysBetween(due, today())) : 0 };
+      return { ...base, billDate: date, dueDate: due, applied: toCanonical(applied), writtenOff: toCanonical(writtenOff), balance: r.status === 'posted' ? toCanonical(balance) : '0',
+        displayStatus: docStatus(r.status, balance, applied + writtenOff, due), daysOverdue: r.status === 'posted' && balance > 0n ? Math.max(0, daysBetween(due, today())) : 0 };
     }
     const b = db.prepare('SELECT CAST(applied AS TEXT) AS applied, CAST(refunded AS TEXT) AS refunded, CAST(remainder AS TEXT) AS remainder FROM vendor_credit_remainders WHERE vendor_credit_id = ?').get(r.id) as Row | undefined;
     const remainder = b ? big(b.remainder) : 0n;
@@ -316,7 +319,7 @@ export function createPayables(ctx: PayablesCtx) {
     if (!r) throw refuse(404, 'not_found', `${c.label[0].toUpperCase()}${c.label.slice(1)} not found`);
     const dto = docDto(kind, r);
     const lines = lineRows(kind, id);
-    return kind === 'bill' ? { ...dto, lines, applications: applicationsOf('bill', id) } : { ...dto, lines, applications: applicationsOf('vendor_credit', id), refunds: refundsOf('vendor_credit', id) };
+    return kind === 'bill' ? { ...dto, lines, applications: applicationsOf('bill', id), writeOffs: writeOffsOf(id) } : { ...dto, lines, applications: applicationsOf('vendor_credit', id), refunds: refundsOf('vendor_credit', id) };
   }
   function listDocs(kind: DocKind, q: { status?: string; vendorId?: string } = {}) {
     const c = docOf(kind);
@@ -324,6 +327,10 @@ export function createPayables(ctx: PayablesCtx) {
     const out = rows.map((r) => docDto(kind, r));
     if (!q.status || q.status === 'all') return out;
     return out.filter((d) => (q.status === 'open' ? ['open', 'partial', 'overdue', 'available'].includes(d.displayStatus) : d.displayStatus === q.status));
+  }
+  function writeOffsOf(billId: string) {
+    return (db.prepare('SELECT id, number, date, CAST(amount AS TEXT) AS amount, reason, status FROM bill_write_offs WHERE bill_id = ? ORDER BY date, number').all(billId) as Row[])
+      .map((w) => ({ id: w.id as string, number: Number(w.number), label: label('bill_write_off', Number(w.number)), date: w.date as string, amount: cn(w.amount), reason: w.reason as string, status: w.status as string }));
   }
   function applicationsOf(by: 'bill' | 'vendor_credit', id: string) {
     const rows = (by === 'bill'
@@ -415,6 +422,8 @@ export function createPayables(ctx: PayablesCtx) {
     const n = (sql: string) => Number((db.prepare(sql).get(id) as Row).n);
     if (kind === 'bill' && n('SELECT COUNT(*) AS n FROM counted_bill_applications WHERE bill_id = ?') > 0)
       return refuse(409, 'has_applications', 'Payments or credits have been applied to this bill. Void or unapply those first.');
+    if (kind === 'bill' && n("SELECT COUNT(*) AS n FROM bill_write_offs WHERE bill_id = ? AND status = 'posted'") > 0)
+      return refuse(409, 'has_applications', 'This bill has a write-off. Void the write-off first.');
     if (kind === 'vendor_credit' && (n("SELECT COUNT(*) AS n FROM counted_bill_applications WHERE kind = 'vendor_credit' AND source_id = ?") > 0 || n("SELECT COUNT(*) AS n FROM vendor_refunds WHERE source_kind = 'vendor_credit' AND source_id = ? AND status = 'posted'") > 0))
       return refuse(409, 'has_applications', 'This vendor credit has been applied to bills or refunded. Unapply or void those first.');
     if (kind === 'bill_payment' && (n("SELECT COUNT(*) AS n FROM counted_bill_applications WHERE kind = 'prepayment' AND source_id = ?") > 0 || n("SELECT COUNT(*) AS n FROM vendor_refunds WHERE source_kind = 'prepayment' AND source_id = ? AND status = 'posted'") > 0))
@@ -439,7 +448,7 @@ export function createPayables(ctx: PayablesCtx) {
       const s = stamp();
       db.prepare(`UPDATE ${v.table} SET status = 'voided', void_entry_id = ?, voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?`).run(voidEntry, s.at, s.by, d.reason, id);
       log(v.table, id, 'void', { reason: d.reason, date });
-      return kind === 'bill' || kind === 'vendor_credit' ? getDoc(kind, id) : kind === 'bill_payment' ? getPayment(id) : { id, status: 'voided' };
+      return kind === 'bill' || kind === 'vendor_credit' ? getDoc(kind, id) : kind === 'bill_payment' ? getPayment(id) : kind === 'bill_write_off' ? getDoc('bill', r.bill_id) : { id, status: 'voided' };
     });
   }
 
@@ -666,6 +675,74 @@ export function createPayables(ctx: PayablesCtx) {
     });
   }
 
+  // ================================================================= bill write-offs
+  const writeOffSettingsRow = () => db.prepare('SELECT bill_writeoff_account_id AS acc, bill_writeoff_prefix AS prefix FROM company_settings WHERE id = 1').get() as Row;
+  function getBillWriteOffSettings() {
+    requirePerm('read');
+    const r = writeOffSettingsRow();
+    return { accountId: (r.acc ?? null) as string | null, prefix: r.prefix as string, inUse: db.prepare('SELECT 1 FROM bill_write_offs').get() !== undefined };
+  }
+  /** Which income account a forgiven bill is recognised in. Once a write-off exists the account cannot change (the entries would split between two accounts). */
+  function setBillWriteOffSettings(input: unknown) {
+    requirePerm('settings.manage');
+    const v = validate(billWriteOffSettingsInput, input);
+    const bad = (path: string, message: string) => refuse(422, 'validation_failed', 'Some fields are not valid', [{ path, message }]);
+    if (v.createAccount && v.accountId) throw bad('accountId', 'Choose an account or ask for a new one, not both');
+    const before = writeOffSettingsRow();
+    let accountId = v.accountId;
+    if (v.createAccount) {
+      if (db.prepare("SELECT 1 FROM accounts WHERE type = 'revenue' AND archived = 0 AND lower(name) = 'debt forgiveness income'").get()) throw refuse(409, 'writeoff_account_exists', 'An account with that name already exists. Choose it from the list.');
+      let n = 4900;
+      while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(n))) n++;
+      accountId = ctx.createAccount({ code: String(n), name: 'Debt Forgiveness Income', type: 'revenue' }).id;
+    }
+    if (accountId) {
+      const a = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(accountId) as Row | undefined;
+      const st = getSettings();
+      if (!a || a.type !== 'revenue' || a.archived === 1 || [st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId].includes(accountId))
+        throw bad('accountId', 'Choose an active revenue (income) account');
+    }
+    if ((before.acc ?? null) !== (accountId ?? null) && before.acc && db.prepare('SELECT 1 FROM bill_write_offs').get())
+      throw refuse(409, 'writeoff_account_in_use', 'Bill write-offs already use this account, so it cannot be changed or switched off.');
+    tx(() => {
+      db.prepare('UPDATE company_settings SET bill_writeoff_account_id = ?, bill_writeoff_prefix = ?, updated_at = ? WHERE id = 1').run(accountId, v.prefix, now());
+      // logged under its own name: a change to the company settings record would make an open Settings screen think someone else edited it
+      log('bill_writeoff_settings', '1', 'set_bill_writeoff', { accountId, prefix: v.prefix });
+    });
+    return getBillWriteOffSettings();
+  }
+  function writeOffProblem(billId: string, amount: bigint, date: string): ApiError | null {
+    const b = db.prepare('SELECT CAST(x.balance AS TEXT) AS balance, bl.bill_date FROM bill_balances x JOIN bills bl ON bl.id = x.bill_id WHERE x.bill_id = ?').get(billId) as Row | undefined;
+    if (!b) return refuse(422, 'bill_not_open', 'Only a posted bill can be written off.');
+    if (amount > big(b.balance)) return refuse(422, 'amount_too_large', `The bill only has ${cn(b.balance)} left to pay.`, [{ path: 'amount', message: `At most ${cn(b.balance)}` }]);
+    if (date < b.bill_date) return refuse(422, 'date_before_document', `A write-off cannot be dated before the bill (${b.bill_date}).`, [{ path: 'date', message: 'Before the bill date' }]);
+    return null;
+  }
+  /** Take what is left of a bill out of payables because it is no longer owed (forgiven or lapsed): debit accounts payable, credit the chosen income account. */
+  function writeOffBill(billId: string, input: unknown) {
+    requirePerm('sales.write');
+    const st = getSettings();
+    const w = validate(writeOffInput(st.amountDecimals), input);
+    const amount = parseAmount(w.amount);
+    const incomeId = writeOffSettingsRow().acc as string | null;
+    if (!incomeId) throw refuse(409, 'writeoff_account_missing', 'Choose the income account for written-off bills in the settings first.');
+    const problem = writeOffProblem(billId, amount, w.date);
+    if (problem) throw problem;
+    requireOpenPeriod(w.date);
+    const bill = db.prepare('SELECT number FROM bills WHERE id = ?').get(billId) as Row;
+    return tx(() => {
+      const id = randomUUID();
+      const number = nextNumber('bill_write_offs');
+      const text = `${label('bill_write_off', number)} · ${label('bill', Number(bill.number))}`;
+      const entryId = createSystemEntry({ date: w.date, memo: text, source: 'bill_write_off', lines: [
+        { accountId: st.payablesAccountId, debit: amount, credit: 0n, memo: text }, { accountId: incomeId, debit: 0n, credit: amount, memo: text }] });
+      db.prepare(`INSERT INTO bill_write_offs(id, number, bill_id, date, amount, reason, status, entry_id, created_by, created_at) VALUES (?,?,?,?,?,?, 'posted', ?, ?, ?)`)
+        .run(id, number, billId, w.date, amount, w.reason, entryId, actor(), now());
+      log('bill_write_offs', id, 'create', { number, amount: w.amount });
+      return getDoc('bill', billId);
+    });
+  }
+
   // ================================================================= aging
   /** What we owe, by how late. As of today, or as of an earlier date (what the books said on that day: documents dated after it do not
    *  exist yet, and a void counts only from the date of its own entry). The totals tie to the ledger on that date and the report shows the proof. */
@@ -684,7 +761,8 @@ export function createPayables(ctx: PayablesCtx) {
       ? db.prepare(`SELECT vendor_id, name, due_date, CAST(balance AS TEXT) AS balance FROM (
           SELECT b.vendor_id, v.name, b.due_date, b.total
             - COALESCE((SELECT SUM(a.amount) FROM bill_applications a WHERE a.bill_id = b.id AND a.date <= @d AND (a.status = 'active' OR ${live('a')})
-                AND (a.kind <> 'payment' OR EXISTS (SELECT 1 FROM bill_payments p WHERE p.id = a.source_id AND p.status IN ('posted','voided') AND p.date <= @d AND ${live('p')}))), 0) AS balance
+                AND (a.kind <> 'payment' OR EXISTS (SELECT 1 FROM bill_payments p WHERE p.id = a.source_id AND p.status IN ('posted','voided') AND p.date <= @d AND ${live('p')}))), 0)
+            - COALESCE((SELECT SUM(w.amount) FROM bill_write_offs w WHERE w.bill_id = b.id AND w.date <= @d AND ${live('w')}), 0) AS balance
           FROM bills b JOIN vendors v ON v.id = b.vendor_id
           WHERE b.status IN ('posted','voided') AND b.bill_date <= @d AND ${live('b')}) WHERE balance > 0`).all({ d: at } as any)
       : db.prepare('SELECT b.vendor_id, v.name, b.due_date, CAST(x.balance AS TEXT) AS balance FROM bills b JOIN bill_balances x ON x.bill_id = b.id JOIN vendors v ON v.id = b.vendor_id WHERE x.balance > 0').all()) as Row[];
@@ -751,29 +829,30 @@ export function createPayables(ctx: PayablesCtx) {
       `Unapplied payments ${agg.reconciliation.prepayments}, ledger ${agg.reconciliation.prepaymentsLedger}`);
 
     const gaps: string[] = [];
-    for (const t of ['bills', 'vendor_credits', 'bill_payments', 'vendor_refunds']) {
+    for (const t of ['bills', 'vendor_credits', 'bill_payments', 'vendor_refunds', 'bill_write_offs']) {
       const r = db.prepare(`SELECT COUNT(number) AS n, MIN(number) AS lo, MAX(number) AS hi FROM ${t} WHERE number IS NOT NULL`).get() as Row;
       if (Number(r.n) > 0 && (Number(r.lo) !== 1 || Number(r.hi) !== Number(r.n))) gaps.push(`${t} (${r.n} numbered, ${r.lo} to ${r.hi})`);
     }
-    add('purchase_numbers', 'Bill, vendor credit, bill payment and vendor refund numbers have no gaps', gaps.length === 0, gaps.length ? `Gaps in: ${gaps.join(', ')}` : 'All sequences are complete');
+    add('purchase_numbers', 'Bill, vendor credit, bill payment, vendor refund and bill write-off numbers have no gaps', gaps.length === 0, gaps.length ? `Gaps in: ${gaps.join(', ')}` : 'All sequences are complete');
 
     const wrong = Number((db.prepare(
       `SELECT (SELECT COUNT(*) FROM bills x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'bill')
             + (SELECT COUNT(*) FROM vendor_credits x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'vendor_credit')
             + (SELECT COUNT(*) FROM bill_payments x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'bill_payment')
             + (SELECT COUNT(*) FROM vendor_refunds x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'vendor_refund')
+            + (SELECT COUNT(*) FROM bill_write_offs x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'bill_write_off')
             + (SELECT COUNT(*) FROM bill_applications x JOIN journal_entries e ON e.id = x.entry_id WHERE e.source <> 'prepayment_application') AS n`).get() as Row).n);
     const orphans = db.prepare(
-      `SELECT e.number FROM journal_entries e WHERE e.status = 'posted' AND e.reversal_of IS NULL AND e.source IN ('bill','bill_payment','vendor_credit','prepayment_application','vendor_refund') AND
+      `SELECT e.number FROM journal_entries e WHERE e.status = 'posted' AND e.reversal_of IS NULL AND e.source IN ('bill','bill_payment','vendor_credit','prepayment_application','vendor_refund','bill_write_off') AND
         (SELECT COUNT(*) FROM bills WHERE entry_id = e.id) + (SELECT COUNT(*) FROM vendor_credits WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_payments WHERE entry_id = e.id)
-        + (SELECT COUNT(*) FROM vendor_refunds WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE entry_id = e.id) <> 1`).all() as Row[];
+        + (SELECT COUNT(*) FROM vendor_refunds WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_write_offs WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE entry_id = e.id) <> 1`).all() as Row[];
     const control = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off','bill','bill_payment','vendor_credit','prepayment_application','vendor_refund')`).all(st.payablesAccountId, st.prepaymentsAccountId) as Row[];
+       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off','bill','bill_payment','vendor_credit','prepayment_application','vendor_refund','bill_write_off')`).all(st.payablesAccountId, st.prepaymentsAccountId) as Row[];
     const crossed = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
        WHERE e.status = 'posted' AND ((l.account_id IN (?, ?) AND e.source IN ('invoice','payment','credit_memo','deposit_application','refund','write_off'))
-          OR (l.account_id IN (?, ?) AND e.source IN ('bill','bill_payment','vendor_credit','prepayment_application','vendor_refund')))`).all(st.payablesAccountId, st.prepaymentsAccountId, st.receivablesAccountId, st.depositsAccountId) as Row[];
+          OR (l.account_id IN (?, ?) AND e.source IN ('bill','bill_payment','vendor_credit','prepayment_application','vendor_refund','bill_write_off')))`).all(st.payablesAccountId, st.prepaymentsAccountId, st.receivablesAccountId, st.depositsAccountId) as Row[];
     const probs = [wrong > 0 ? `${wrong} document(s) point at an entry of the wrong kind` : '', orphans.length ? `entries without exactly one document: ${orphans.map((r) => r.number).join(', ')}` : '',
       control.length ? `other entries touch payables or prepayments: ${control.map((r) => r.number).join(', ')}` : '', crossed.length ? `sales and purchase accounts mixed in entries: ${crossed.map((r) => r.number).join(', ')}` : ''].filter(Boolean);
     add('purchase_entries', 'Every purchase document and its journal entry belong together, and only documents touch payables and prepayments', probs.length === 0, probs.length ? probs.join('; ') : 'Documents and entries match one to one');
@@ -831,7 +910,7 @@ export function createPayables(ctx: PayablesCtx) {
     listVendorCredits: (q?: { status?: string; vendorId?: string }) => listDocs('vendor_credit', q) as VendorCreditItem[],
     previewBillPayment: previewPayment, suggestBillAllocations: suggestAllocations, recordBillPayment: recordPayment, getBillPayment: getPayment, listBillPayments: listPayments,
     purchaseApplyOptions: applyOptions, applyPurchaseCredit: applyCredit, checkPurchaseUnapply: checkUnapply, unapplyPurchase: unapply, createVendorRefund: createRefund,
-    checkPurchaseVoid: checkVoid, voidPurchase: voidDocument,
+    checkPurchaseVoid: checkVoid, voidPurchase: voidDocument, writeOffBill, getBillWriteOffSettings, setBillWriteOffSettings,
     vendorCredits, openBills, apAging,
   };
   return { api, addChecks };

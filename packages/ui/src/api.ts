@@ -153,7 +153,7 @@ export type Settings = {
   invoicePrefix: string; paymentPrefix: string; creditMemoPrefix: string; refundPrefix: string; writeoffPrefix: string; defaultTermsDays: number;
   salesAccountsLocked?: boolean;
   payablesAccountId: string; prepaymentsAccountId: string;
-  billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string;
+  billPrefix: string; billPaymentPrefix: string; vendorCreditPrefix: string; vendorRefundPrefix: string; billWriteoffPrefix?: string; billWriteoffAccountId?: string;
   payablesAccountsLocked?: boolean;
 };
 export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; taxCategory: string | null; isControl: boolean };
@@ -293,8 +293,8 @@ export type Bill = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
   rev?: number;
   id: string; kind: 'bill'; number: number | null; label: string; vendorId: string; vendorName: string; date: string; billDate: string; dueDate: string; vendorRef: string; memo: string;
-  status: string; displayStatus: string; total: string; applied: string; balance: string; daysOverdue: number; amountDecimals: number; voidReason: string | null;
-  lines?: PurchaseLine[]; applications?: PurchaseApplication[];
+  status: string; displayStatus: string; total: string; applied: string; writtenOff?: string; balance: string; daysOverdue: number; amountDecimals: number; voidReason: string | null;
+  lines?: PurchaseLine[]; applications?: PurchaseApplication[]; writeOffs?: WriteOff[];
 };
 export type VendorCredit = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */

@@ -36,7 +36,7 @@ const CONTROL_SQL = `SELECT receivables_account_id AS id FROM company_settings U
   UNION ALL SELECT payables_account_id FROM company_settings UNION ALL SELECT prepayments_account_id FROM company_settings`;
 
 /** Entries whose revenue and expense the cash basis replaces with payment-time recognition. */
-const ACCRUAL_DOC_SOURCES = ['invoice', 'credit_memo', 'bill', 'vendor_credit', 'write_off'];
+const ACCRUAL_DOC_SOURCES = ['invoice', 'credit_memo', 'bill', 'vendor_credit', 'write_off', 'bill_write_off'];
 /** One ? for each value, so a list of values is bound, never written into the SQL text. */
 const marks = (xs: readonly string[]) => xs.map(() => '?').join(',');
 
