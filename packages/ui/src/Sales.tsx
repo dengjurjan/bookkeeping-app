@@ -189,6 +189,7 @@ function CustomerView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab:
         {c && !c.hasDocuments && <button data-icon="trash" title="Delete" aria-label="Delete" className="btn danger" disabled={!can} onClick={async () => { if (await confirmBox(`Delete ${c.name}?`)) void act(() => api('DELETE', `/api/customers/${id}`), onBack); }}>Delete</button>}
         {c && !c.archived && <button data-icon="archive" aria-label="Archive" className="btn" disabled={!can || archiveCheck.data?.ok === false} title={archiveCheck.data?.ok === false ? archiveCheck.data.message : ''} onClick={() => act(() => api('POST', `/api/customers/${id}/archive`))}>Archive</button>}
         {c?.archived && <button data-icon="restore" title="Restore" aria-label="Restore" className="btn" disabled={!can} onClick={() => act(() => api('POST', `/api/customers/${id}/unarchive`))}>Restore</button>}
+        {c && <StatementButton customerId={id} name={c.name} fmt={fmt} />}
         {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('creditmemos', { newFor: id })}>New credit memo</button>}
         {c && <button className="btn" disabled={!can || c.archived} onClick={() => go('payments', { newFor: id })}>Record payment</button>}
         {c && <AddBtn noun="Invoice" disabled={!can || c.archived} onClick={() => go('invoices', { newFor: id })} />}
@@ -512,6 +513,55 @@ function VoidModal({ base, id, label, onDone, onClose }: { base: string; id: str
           <button type="submit" form={fid} className="btn danger" disabled={blocked}>Void {label}</button>
         </ModalActions>
       </form>
+    </Modal>
+  );
+}
+
+type StatementData = { asOf: string; items: { invoiceId: string; label: string; issueDate: string; dueDate: string; total: string; balance: string; daysLate: number }[];
+  owed: string; creditMemoCredit: string; unappliedPayments: string; amountDue: string; agrees: boolean };
+
+/** A customer's statement as of a day: what is open, what is taken off, what is due; the PDF is the same figures from the engine. */
+function StatementButton({ customerId, name, fmt }: { customerId: string; name: string; fmt: Fmt }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="btn" onClick={() => setOpen(true)}>Statement</button>
+      {open && <StatementModal customerId={customerId} name={name} fmt={fmt} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+function StatementModal({ customerId, name, fmt, onClose }: { customerId: string; name: string; fmt: Fmt; onClose: () => void }) {
+  const [asOf, setAsOf] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const q = asOf ? `?asOf=${asOf}` : '';
+  const st = useGet<StatementData>(`/api/customers/${customerId}/statement${q}`);
+  const d = st.data;
+  const credit = !!d && d.amountDue.startsWith('-'); // the engine says which way it is; the screen only words it
+  return (
+    <Modal title={`Statement for ${name}`} onClose={onClose} wide>
+      <Err msg={error ?? st.error} />
+      <label className="f">As of</label>
+      <DateInput aria-label="Statement as of date" value={asOf ?? d?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} />
+      {d && (
+        <div className="scrolltable" style={{ marginTop: 10 }}>
+          <table>
+            <thead><tr><th>Invoice</th><th>Issued</th><th>Due</th><th className="num">Amount</th><th className="num">Days late</th><th className="num">Balance</th></tr></thead>
+            <tbody>
+              {d.items.length === 0 && <tr><td colSpan={6} className="muted">No open invoices on this day.</td></tr>}
+              {d.items.map((r) => <tr key={r.invoiceId}><td>{r.label}</td><td>{fd(r.issueDate)}</td><td>{fd(r.dueDate)}</td><td className="num">{fmt(r.total)}</td><td className="num">{r.daysLate || ''}</td><td className="num">{fmt(r.balance)}</td></tr>)}
+              <tr><td colSpan={5}>Open invoices</td><td className="num">{fmt(d.owed)}</td></tr>
+              {d.creditMemoCredit !== '0' && <tr><td colSpan={5}>Less credit memos not used</td><td className="num">{fmt(d.creditMemoCredit)}</td></tr>}
+              {d.unappliedPayments !== '0' && <tr><td colSpan={5}>Less payments not applied</td><td className="num">{fmt(d.unappliedPayments)}</td></tr>}
+              <tr><td colSpan={5}><b>{credit ? 'Credit in the customer\'s favour' : 'Amount due'}</b></td><td className="num"><b>{fmt(credit ? d.amountDue.slice(1) : d.amountDue)}</b></td></tr>
+            </tbody>
+          </table>
+          {!d.agrees && <div className="banner warn">The invoices listed do not add up to the aging report. Run Check my books.</div>}
+        </div>
+      )}
+      <ModalActions>
+        <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+        <button className="btn primary" disabled={!d} onClick={() => openFile(`/api/customers/${customerId}/statement/pdf${q}`).catch((e) => fail(e, setError))}>Download PDF</button>
+      </ModalActions>
     </Modal>
   );
 }

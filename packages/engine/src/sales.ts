@@ -828,6 +828,21 @@ export function createSales(ctx: SalesCtx) {
   }
 
   // ================================================================= aging
+  /** Every invoice with something still owed on a day, with what is owed. Shared by the aging report and the customer statements, so the two cannot disagree. */
+  function openInvoiceRows(at: string, past: boolean): Row[] {
+    // "not voided by then": never voided, or voided by an entry dated after the as-of date
+    const live = (a: string) => `(${a}.void_entry_id IS NULL OR (SELECT e.date FROM journal_entries e WHERE e.id = ${a}.void_entry_id) > @d)`;
+    return (past
+      ? db.prepare(`SELECT id, number, customer_id, name, issue_date, due_date, CAST(total AS TEXT) AS total, CAST(balance AS TEXT) AS balance FROM (
+          SELECT i.id, i.number, i.customer_id, c.name, i.issue_date, i.due_date, i.total, i.total
+            - COALESCE((SELECT SUM(a.amount) FROM applications a WHERE a.invoice_id = i.id AND a.date <= @d AND (a.status = 'active' OR ${live('a')})
+                AND (a.kind <> 'payment' OR EXISTS (SELECT 1 FROM payments p WHERE p.id = a.source_id AND p.status IN ('posted','voided') AND p.date <= @d AND ${live('p')}))), 0)
+            - COALESCE((SELECT SUM(w.amount) FROM write_offs w WHERE w.invoice_id = i.id AND w.date <= @d AND ${live('w')}), 0) AS balance
+          FROM invoices i JOIN customers c ON c.id = i.customer_id
+          WHERE i.status IN ('posted','voided') AND i.issue_date <= @d AND ${live('i')}) WHERE balance > 0`).all({ d: at } as any)
+      : db.prepare('SELECT i.id, i.number, i.customer_id, c.name, i.issue_date, i.due_date, CAST(i.total AS TEXT) AS total, CAST(b.balance AS TEXT) AS balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id JOIN customers c ON c.id = i.customer_id WHERE b.balance > 0').all()) as Row[];
+  }
+
   /** Who owes what, by how late. As of today, or as of an earlier date (what the books said on that day: documents dated after it do not
    *  exist yet, and a void counts only from the date of its own entry). The totals tie to the ledger on that date, and the report shows the proof. */
   function arAging(asOfDate?: string) {
@@ -841,15 +856,7 @@ export function createSales(ctx: SalesCtx) {
     const rows = new Map<string, { customerId: string; customerName: string; b: Record<B, bigint> }>();
     // "not voided by then": never voided, or voided by an entry dated after the as-of date
     const live = (a: string) => `(${a}.void_entry_id IS NULL OR (SELECT e.date FROM journal_entries e WHERE e.id = ${a}.void_entry_id) > @d)`;
-    const invoiceRows = (past
-      ? db.prepare(`SELECT customer_id, name, due_date, CAST(balance AS TEXT) AS balance FROM (
-          SELECT i.customer_id, c.name, i.due_date, i.total
-            - COALESCE((SELECT SUM(a.amount) FROM applications a WHERE a.invoice_id = i.id AND a.date <= @d AND (a.status = 'active' OR ${live('a')})
-                AND (a.kind <> 'payment' OR EXISTS (SELECT 1 FROM payments p WHERE p.id = a.source_id AND p.status IN ('posted','voided') AND p.date <= @d AND ${live('p')}))), 0)
-            - COALESCE((SELECT SUM(w.amount) FROM write_offs w WHERE w.invoice_id = i.id AND w.date <= @d AND ${live('w')}), 0) AS balance
-          FROM invoices i JOIN customers c ON c.id = i.customer_id
-          WHERE i.status IN ('posted','voided') AND i.issue_date <= @d AND ${live('i')}) WHERE balance > 0`).all({ d: at } as any)
-      : db.prepare('SELECT i.customer_id, c.name, i.due_date, CAST(b.balance AS TEXT) AS balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id JOIN customers c ON c.id = i.customer_id WHERE b.balance > 0').all()) as Row[];
+    const invoiceRows = openInvoiceRows(at, past);
     let overdueCount = 0; // documents past their due date on the as-of date
     for (const r of invoiceRows) {
       if (daysBetween(r.due_date, at) > 0) overdueCount++;
@@ -903,6 +910,42 @@ export function createSales(ctx: SalesCtx) {
         receivablesAgrees: invoicesTotal - creditTotal === arLedger, unappliedPayments: toCanonical(sum('unappliedPayments')),
         depositsLedger: toCanonical(depLedger), depositsAgree: sum('unappliedPayments') === depLedger,
       },
+    };
+  }
+
+  // ================================================================= customer statements
+  /** What one customer owes on a day, invoice by invoice. The invoices come from the same rows as the aging report and the totals from the aging
+   *  report's own customer line, so a statement can never disagree with it. Credit memos not yet used and payments not yet applied come off the
+   *  total. A statement is as of today or an earlier day. */
+  function customerStatement(customerId: string, asOfDate?: string) {
+    const c = requireCustomer(customerId);
+    const ag = arAging(asOfDate);
+    const at = ag.asOf;
+    const past = at !== today();
+    const line = ag.customers.find((x) => x.customerId === customerId);
+    const zero = '0';
+    const items = openInvoiceRows(at, past).filter((r) => r.customer_id === customerId)
+      .sort((a, b) => String(a.issue_date).localeCompare(String(b.issue_date)) || Number(a.number) - Number(b.number))
+      .map((r) => ({ invoiceId: r.id as string, label: label('invoice', Number(r.number)), issueDate: r.issue_date as string, dueDate: r.due_date as string, total: toCanonical(big(r.total)), balance: toCanonical(big(r.balance)), daysLate: Math.max(0, daysBetween(r.due_date, at)) }));
+    const owed = parseAmount(line?.owed ?? zero), credit = parseAmount(line?.creditMemoCredit ?? zero), unapplied = parseAmount(line?.unappliedPayments ?? zero);
+    const itemsTotal = items.reduce((a, r) => a + parseAmount(r.balance), 0n);
+    return {
+      asOf: at,
+      customer: { id: c.id as string, name: c.name as string, address: c.address as string, email: c.email as string, taxId: c.tax_id as string },
+      items,
+      buckets: { current: line?.current ?? zero, days1to30: line?.days1to30 ?? zero, days31to60: line?.days31to60 ?? zero, days61to90: line?.days61to90 ?? zero, over90: line?.over90 ?? zero },
+      owed: toCanonical(owed), creditMemoCredit: toCanonical(credit), unappliedPayments: toCanonical(unapplied),
+      amountDue: toCanonical(owed - credit - unapplied),
+      agrees: itemsTotal === owed,
+    };
+  }
+
+  function customerStatementPdfData(customerId: string, asOfDate?: string) {
+    const st = getSettings() as SalesSettings & { numberFormat: 'us' | 'eu' | 'plain'; dateFormat: string; name: string; currency: string };
+    return {
+      company: { name: st.name, currency: st.currency },
+      statement: customerStatement(customerId, asOfDate),
+      format: { amountDecimals: st.amountDecimals, unitDecimals: st.unitDecimals, numberFormat: st.numberFormat, dateFormat: st.dateFormat },
     };
   }
 
@@ -1023,7 +1066,7 @@ export function createSales(ctx: SalesCtx) {
     applyOptions, applyCredit, checkUnapply, unapply, createRefund, writeOffInvoice,
     checkVoid, voidDocument,
     customerCredits, openInvoices,
-    arAging,
+    arAging, customerStatement, customerStatementPdfData,
   };
   return { api, addChecks };
 }

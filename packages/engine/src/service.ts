@@ -1952,6 +1952,7 @@ export function createService(
     ...logo.api,
     ...allowance.api,
     invoicePdfData: (id: string) => ({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() }),
+    customerStatementPdfData: (id: string, asOf?: string) => ({ ...sales.api.customerStatementPdfData(id, asOf), logo: logo.forPdf() }),
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,

@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ApiError, type Service } from './service.ts';
 import { createWorkspace, type Workspace } from './workspace.ts';
-import { renderInvoicePdf, type InvoicePdfData } from './pdf.ts';
+import { renderInvoicePdf, renderStatementPdf, type InvoicePdfData, type StatementPdfData } from './pdf.ts';
 import { renderReportPdf, renderReportXlsx, type ReportDoc } from './report-export.ts';
 import { zip as zipFiles } from './dataio.ts';
 import type { VoidKind } from './sales.ts';
@@ -106,6 +106,7 @@ type LogEntry = {
 };
 type Binary = { binary: Buffer; filename: string; contentType?: string; download?: boolean };
 type PdfJob = { renderPdf: InvoicePdfData; filename: string };
+type StatementJob = { renderStatement: StatementPdfData; filename: string };
 type ReportPdfJob = { renderReportPdf: ReportDoc; filename: string };
 type SessionUser = NonNullable<ReturnType<Service['autoSignInUser']>>;
 
@@ -743,6 +744,11 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (method === 'POST' && (m = at(`/api/customers/${ID}/(archive|unarchive)`))) return service.setCustomerArchived(m[1], m[2] === 'archive');
     if (method === 'GET' && (m = at(`/api/customers/${ID}/archive-check`))) { const p = service.customerArchiveProblem(m[1]); return p ? { ok: false, message: p } : { ok: true }; }
+    if (method === 'GET' && (m = at(`/api/customers/${ID}/statement`))) return service.customerStatement(m[1], query.get('asOf') || undefined);
+    if (method === 'GET' && (m = at(`/api/customers/${ID}/statement/pdf`))) {
+      const data = service.customerStatementPdfData(m[1], query.get('asOf') || undefined);
+      return { renderStatement: data, filename: `Statement-${data.statement.customer.name}-${data.statement.asOf}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_') } satisfies StatementJob;
+    }
     if (method === 'GET' && (m = at(`/api/customers/${ID}/credits`))) return service.customerCredits(m[1]);
     if (method === 'GET' && path === '/api/tax-rates') return service.listTaxRates();
     if (method === 'POST' && path === '/api/tax-rates') return service.createTaxRate(body);
@@ -1065,6 +1071,9 @@ export function createApp(workspace: Workspace, opts: {
           else if (out && typeof out === 'object' && 'renderReportPdf' in (out as object)) {
             const job = out as ReportPdfJob;
             binary = { binary: await renderReportPdf(job.renderReportPdf), filename: job.filename, contentType: 'application/pdf' };
+          } else if (out && typeof out === 'object' && 'renderStatement' in (out as object)) {
+            const job = out as StatementJob;
+            binary = { binary: await renderStatementPdf(job.renderStatement), filename: job.filename, contentType: 'application/pdf' };
           } else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;
             binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };

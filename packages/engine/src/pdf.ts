@@ -118,3 +118,97 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   doc.end();
   return done;
 }
+
+export type StatementPdfData = {
+  company: { name: string; currency: string };
+  statement: {
+    asOf: string;
+    customer: { name: string; address: string; email: string; taxId: string };
+    items: { label: string; issueDate: string; dueDate: string; total: string; balance: string; daysLate: number }[];
+    buckets: { current: string; days1to30: string; days31to60: string; days61to90: string; over90: string };
+    owed: string; creditMemoCredit: string; unappliedPayments: string; amountDue: string;
+  };
+  format: { amountDecimals: number; unitDecimals: number; numberFormat: NumberStyle; dateFormat: string };
+  logo?: Buffer | null;
+};
+
+/** A customer statement: what the customer owes on a day, invoice by invoice, then what is not yet used, then what is due. */
+export function renderStatementPdf(data: StatementPdfData, opts: { compress?: boolean } = {}): Promise<Buffer> {
+  const { company, statement: st, format } = data;
+  const money = (v: string) => formatAmount(v, format.amountDecimals, format.numberFormat);
+  const date = (d: string) => formatDate(d, format.dateFormat);
+  const doc = new PDFDocument({
+    size: 'LETTER', margin: 50, compress: opts.compress ?? true,
+    info: { Title: `Statement ${st.customer.name}`, Author: company.name, Subject: `Statement for ${st.customer.name} as of ${st.asOf}` },
+  });
+  const F = useBodyFonts(doc);
+  const chunks: Buffer[] = [];
+  doc.on('data', (c: Buffer) => chunks.push(c));
+  const done = new Promise<Buffer>((resolve, reject) => { doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject); });
+  const left = 50, right = doc.page.width - 50;
+  let nameY = 50;
+  if (data.logo) { try { doc.image(data.logo, left, 42, { fit: [170, 50] }); nameY = 98; } catch { /* a picture that cannot be drawn never stops the statement */ } }
+  doc.font(F.bold).fontSize(20).text(company.name, left, nameY, { width: 300 });
+  doc.font(F.bold).fontSize(24).text('STATEMENT', 330, 50, { width: right - 330, align: 'right' });
+  doc.font(F.regular).fontSize(10).fillColor('#444').text(`As of ${date(st.asOf)}`, 330, 80, { width: right - 330, align: 'right' });
+  doc.fillColor('#000').font(F.bold).fontSize(10).text('TO', left, 150);
+  doc.font(F.regular).fontSize(11).text(st.customer.name, left, 166);
+  doc.fontSize(10).fillColor('#444');
+  if (st.customer.address) doc.text(st.customer.address, left, doc.y, { width: 260 });
+  if (st.customer.email) doc.text(st.customer.email, left, doc.y);
+  if (st.customer.taxId) doc.text(`Tax ID ${st.customer.taxId}`, left, doc.y);
+
+  let y = Math.max(doc.y + 24, 230);
+  const cols = { inv: left, issued: 150, due: 225, total: 300, late: 380, bal: 430 };
+  const header = () => {
+    doc.fillColor('#000').font(F.bold).fontSize(9);
+    doc.text('INVOICE', cols.inv, y, { width: 95 });
+    doc.text('ISSUED', cols.issued, y, { width: 70 });
+    doc.text('DUE', cols.due, y, { width: 70 });
+    doc.text('AMOUNT', cols.total, y, { width: 70, align: 'right' });
+    doc.text('DAYS LATE', cols.late, y, { width: 45, align: 'right' });
+    doc.text('BALANCE', cols.bal, y, { width: right - cols.bal, align: 'right' });
+    doc.moveTo(left, y + 14).lineTo(right, y + 14).strokeColor('#999').stroke();
+    y += 22;
+  };
+  header();
+  doc.font(F.regular).fontSize(10).fillColor('#000');
+  if (st.items.length === 0) { doc.text('No open invoices.', left, y); y += 18; }
+  for (const r of st.items) {
+    if (y > doc.page.height - 230) { doc.addPage(); y = 50; header(); doc.font(F.regular).fontSize(10); }
+    doc.text(r.label, cols.inv, y, { width: 95 });
+    doc.text(date(r.issueDate), cols.issued, y, { width: 70 });
+    doc.text(date(r.dueDate), cols.due, y, { width: 70 });
+    doc.text(money(r.total), cols.total, y, { width: 70, align: 'right' });
+    doc.text(r.daysLate > 0 ? String(r.daysLate) : '', cols.late, y, { width: 45, align: 'right' });
+    doc.text(money(r.balance), cols.bal, y, { width: right - cols.bal, align: 'right' });
+    y += 18;
+  }
+  if (y > doc.page.height - 230) { doc.addPage(); y = 50; }
+  y += 8;
+  doc.moveTo(300, y).lineTo(right, y).strokeColor('#999').stroke();
+  y += 8;
+  const row = (name: string, value: string, bold = false) => {
+    doc.font(bold ? F.bold : F.regular).fontSize(bold ? 12 : 10).fillColor('#000');
+    doc.text(name, 260, y, { width: 170 });
+    doc.text(value, 430, y, { width: right - 430, align: 'right' });
+    y += bold ? 20 : 15;
+  };
+  row('Open invoices', money(st.owed));
+  if (st.creditMemoCredit !== '0') row('Less credit memos not used', money(st.creditMemoCredit));
+  if (st.unappliedPayments !== '0') row('Less payments not applied', money(st.unappliedPayments));
+  const due = parseAmount(st.amountDue);
+  row(due < 0n ? `Credit in your favour (${company.currency})` : `Amount due (${company.currency})`, money(due < 0n ? toCanonical(-due) : st.amountDue), true);
+  // how late it is
+  y += 12;
+  if (y > doc.page.height - 120) { doc.addPage(); y = 50; }
+  doc.font(F.bold).fontSize(9).fillColor('#000');
+  const labels: [keyof StatementPdfData['statement']['buckets'], string][] = [['current', 'NOT YET DUE'], ['days1to30', '1-30 LATE'], ['days31to60', '31-60'], ['days61to90', '61-90'], ['over90', 'OVER 90']];
+  const w = (right - left) / 5;
+  labels.forEach(([, l], i) => doc.text(l, left + i * w, y, { width: w - 6, align: 'right' }));
+  y += 14;
+  doc.font(F.regular).fontSize(10);
+  labels.forEach(([k], i) => doc.text(money(st.buckets[k]), left + i * w, y, { width: w - 6, align: 'right' }));
+  doc.end();
+  return done;
+}
