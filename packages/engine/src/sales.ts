@@ -64,8 +64,8 @@ export type VoidKind = keyof typeof VOIDABLE;
 
 const MONEY = (c: string) => `CAST(${c} AS TEXT) AS ${c}`;
 const DOC_COLS: Record<DocKind, string> = {
-  invoice: `id, number, customer_id, issue_date, due_date, reference, memo, status, amount_decimals, tax_rounding, ${MONEY('subtotal')}, ${MONEY('tax_total')}, ${MONEY('total')}, entry_id, void_entry_id, created_at, posted_at, voided_at, void_reason`,
-  credit_memo: `id, number, customer_id, date, related_invoice_id, reference, memo, status, amount_decimals, tax_rounding, ${MONEY('subtotal')}, ${MONEY('tax_total')}, ${MONEY('total')}, entry_id, void_entry_id, created_at, posted_at, voided_at, void_reason`,
+  invoice: `id, number, customer_id, issue_date, due_date, reference, memo, status, amount_decimals, tax_rounding, prices_include_tax, ${MONEY('subtotal')}, ${MONEY('tax_total')}, ${MONEY('total')}, entry_id, void_entry_id, created_at, posted_at, voided_at, void_reason`,
+  credit_memo: `id, number, customer_id, date, related_invoice_id, reference, memo, status, amount_decimals, tax_rounding, prices_include_tax, ${MONEY('subtotal')}, ${MONEY('tax_total')}, ${MONEY('total')}, entry_id, void_entry_id, created_at, posted_at, voided_at, void_reason`,
 };
 
 export function createSales(ctx: SalesCtx) {
@@ -230,10 +230,10 @@ export function createSales(ctx: SalesCtx) {
 
   // ================================================================= invoice and credit memo drafts
   type LineIn = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId?: string | null; discountPercent?: string };
-  type Header = { customerId: string; date: string; dueDate?: string; relatedInvoiceId?: string | null; reference: string; memo: string };
+  type Header = { customerId: string; date: string; dueDate?: string; relatedInvoiceId?: string | null; reference: string; memo: string; pricesIncludeTax: boolean };
 
   /** Turns typed lines into exact amounts. All the arithmetic lives in the shared document math. */
-  function buildLines(inputs: LineIn[], st: SalesSettings) {
+  function buildLines(inputs: LineIn[], st: SalesSettings, inclusive: boolean) {
     const issues: Issue[] = [];
     const prepared = inputs.map((l, i) => {
       const acc = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(l.revenueAccountId) as Row | undefined;
@@ -247,7 +247,7 @@ export function createSales(ctx: SalesCtx) {
       return { ...l, taxRateId, ratePpm, discountPpm: parsePercentToPpm(l.discountPercent || '0'), qty: parseAmount(l.quantity), price: parseAmount(l.unitPrice) };
     });
     if (issues.length) throw refuse(422, 'validation_failed', 'Some fields are not valid', issues);
-    const calc = computeDocument(prepared.map((p) => ({ quantity: p.qty, unitPrice: p.price, taxRateId: p.taxRateId, ratePpm: p.ratePpm, discountPpm: p.discountPpm })), st.amountDecimals, st.taxRounding);
+    const calc = computeDocument(prepared.map((p) => ({ quantity: p.qty, unitPrice: p.price, taxRateId: p.taxRateId, ratePpm: p.ratePpm, discountPpm: p.discountPpm })), st.amountDecimals, st.taxRounding, inclusive);
     return { prepared, calc };
   }
 
@@ -255,10 +255,10 @@ export function createSales(ctx: SalesCtx) {
     const st = getSettings();
     if (kind === 'invoice') {
       const d = validate(invoiceInput(st.unitDecimals), input);
-      return { st, header: { customerId: d.customerId, date: d.issueDate, dueDate: d.dueDate, reference: d.reference, memo: d.memo } as Header, lines: d.lines as LineIn[] };
+      return { st, header: { customerId: d.customerId, date: d.issueDate, dueDate: d.dueDate, reference: d.reference, memo: d.memo, pricesIncludeTax: d.pricesIncludeTax } as Header, lines: d.lines as LineIn[] };
     }
     const d = validate(creditMemoInput(st.unitDecimals), input);
-    return { st, header: { customerId: d.customerId, date: d.date, relatedInvoiceId: d.relatedInvoiceId ?? null, reference: '', memo: d.memo } as Header, lines: d.lines as LineIn[] };
+    return { st, header: { customerId: d.customerId, date: d.date, relatedInvoiceId: d.relatedInvoiceId ?? null, reference: '', memo: d.memo, pricesIncludeTax: d.pricesIncludeTax } as Header, lines: d.lines as LineIn[] };
   }
 
   /** Shows the engine's exact figures while the user is still typing. Never saves anything. */
@@ -271,7 +271,7 @@ export function createSales(ctx: SalesCtx) {
     try {
       const d = parseDoc(kind, input);
       activeCustomer(d.header.customerId);
-      const { calc } = buildLines(d.lines, st);
+      const { calc } = buildLines(d.lines, st, d.header.pricesIncludeTax);
       const cust = requireCustomer(d.header.customerId);
       return {
         valid: true, issues: [] as Issue[], lines: calc.lines.map((l) => ({ net: toCanonical(l.net), tax: toCanonical(l.tax), amount: toCanonical(l.net + l.tax) })),
@@ -289,7 +289,7 @@ export function createSales(ctx: SalesCtx) {
     const c = docOf(kind);
     const d = parseDoc(kind, input);
     const cust = activeCustomer(d.header.customerId);
-    const built = buildLines(d.lines, d.st);
+    const built = buildLines(d.lines, d.st, d.header.pricesIncludeTax);
     const due = kind === 'invoice' ? (d.header.dueDate ?? addDays(d.header.date, Number(cust.terms_days))) : null;
     if (kind === 'invoice' && due! < d.header.date) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'dueDate', message: 'The due date cannot be before the invoice date' }]);
     if (kind === 'credit_memo' && d.header.relatedInvoiceId) {
@@ -307,19 +307,19 @@ export function createSales(ctx: SalesCtx) {
       const { calc, prepared } = built;
       if (!id) {
         if (kind === 'invoice')
-          db.prepare(`INSERT INTO invoices(id, customer_id, issue_date, due_date, reference, memo, status, amount_decimals, tax_rounding, subtotal, tax_total, total, created_by, created_at)
-                      VALUES (?,?,?,?,?,?, 'draft', ?,?,?,?,?,?,?)`).run(docId, d.header.customerId, d.header.date, due, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, calc.subtotal, calc.taxTotal, calc.total, actor(), now());
+          db.prepare(`INSERT INTO invoices(id, customer_id, issue_date, due_date, reference, memo, status, amount_decimals, tax_rounding, prices_include_tax, subtotal, tax_total, total, created_by, created_at)
+                      VALUES (?,?,?,?,?,?, 'draft', ?,?,?,?,?,?,?,?)`).run(docId, d.header.customerId, d.header.date, due, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, d.header.pricesIncludeTax ? 1 : 0, calc.subtotal, calc.taxTotal, calc.total, actor(), now());
         else
-          db.prepare(`INSERT INTO credit_memos(id, customer_id, date, related_invoice_id, reference, memo, status, amount_decimals, tax_rounding, subtotal, tax_total, total, created_by, created_at)
-                      VALUES (?,?,?,?,?,?, 'draft', ?,?,?,?,?,?,?)`).run(docId, d.header.customerId, d.header.date, d.header.relatedInvoiceId ?? null, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, calc.subtotal, calc.taxTotal, calc.total, actor(), now());
+          db.prepare(`INSERT INTO credit_memos(id, customer_id, date, related_invoice_id, reference, memo, status, amount_decimals, tax_rounding, prices_include_tax, subtotal, tax_total, total, created_by, created_at)
+                      VALUES (?,?,?,?,?,?, 'draft', ?,?,?,?,?,?,?,?)`).run(docId, d.header.customerId, d.header.date, d.header.relatedInvoiceId ?? null, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, d.header.pricesIncludeTax ? 1 : 0, calc.subtotal, calc.taxTotal, calc.total, actor(), now());
       } else {
         db.prepare(`DELETE FROM ${c.lines} WHERE ${c.fk} = ?`).run(docId);
         if (kind === 'invoice')
-          db.prepare('UPDATE invoices SET customer_id=?, issue_date=?, due_date=?, reference=?, memo=?, amount_decimals=?, tax_rounding=?, subtotal=?, tax_total=?, total=? WHERE id=?')
-            .run(d.header.customerId, d.header.date, due, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, calc.subtotal, calc.taxTotal, calc.total, docId);
+          db.prepare('UPDATE invoices SET customer_id=?, issue_date=?, due_date=?, reference=?, memo=?, amount_decimals=?, tax_rounding=?, prices_include_tax=?, subtotal=?, tax_total=?, total=? WHERE id=?')
+            .run(d.header.customerId, d.header.date, due, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, d.header.pricesIncludeTax ? 1 : 0, calc.subtotal, calc.taxTotal, calc.total, docId);
         else
-          db.prepare('UPDATE credit_memos SET customer_id=?, date=?, related_invoice_id=?, reference=?, memo=?, amount_decimals=?, tax_rounding=?, subtotal=?, tax_total=?, total=? WHERE id=?')
-            .run(d.header.customerId, d.header.date, d.header.relatedInvoiceId ?? null, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, calc.subtotal, calc.taxTotal, calc.total, docId);
+          db.prepare('UPDATE credit_memos SET customer_id=?, date=?, related_invoice_id=?, reference=?, memo=?, amount_decimals=?, tax_rounding=?, prices_include_tax=?, subtotal=?, tax_total=?, total=? WHERE id=?')
+            .run(d.header.customerId, d.header.date, d.header.relatedInvoiceId ?? null, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, d.header.pricesIncludeTax ? 1 : 0, calc.subtotal, calc.taxTotal, calc.total, docId);
       }
       const ins = db.prepare(`INSERT INTO ${c.lines}(id, ${c.fk}, line_no, description, quantity, unit_price, revenue_account_id, tax_rate_id, tax_rate_ppm, discount_ppm, net, tax) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
       prepared.forEach((p, i) => ins.run(randomUUID(), docId, i + 1, p.description, p.qty, p.price, p.revenueAccountId, p.taxRateId, p.ratePpm, p.discountPpm, calc.lines[i].net, calc.lines[i].tax));
@@ -370,7 +370,7 @@ export function createSales(ctx: SalesCtx) {
       id: r.id as string, kind, number: r.number === null ? null : Number(r.number), label: label(kind, r.number === null ? null : Number(r.number)),
       customerId: r.customer_id as string, customerName: cust.name as string, date, reference: r.reference as string, memo: r.memo as string,
       status: r.status as string, subtotal: cn(r.subtotal), taxTotal: cn(r.tax_total), total: cn(r.total),
-      amountDecimals: Number(r.amount_decimals), taxRounding: r.tax_rounding as string, entryId: (r.entry_id ?? null) as string | null,
+      amountDecimals: Number(r.amount_decimals), taxRounding: r.tax_rounding as string, pricesIncludeTax: Number(r.prices_include_tax) === 1, entryId: (r.entry_id ?? null) as string | null,
       voidEntryId: (r.void_entry_id ?? null) as string | null, postedAt: (r.posted_at ?? null) as string | null, voidedAt: (r.voided_at ?? null) as string | null,
       voidReason: (r.void_reason ?? null) as string | null,
     };
@@ -459,7 +459,7 @@ export function createSales(ctx: SalesCtx) {
   function recompute(kind: DocKind, id: string, header: Row) {
     const c = docOf(kind);
     const lines = db.prepare(`SELECT CAST(quantity AS TEXT) AS q, CAST(unit_price AS TEXT) AS p, tax_rate_id, tax_rate_ppm, discount_ppm, revenue_account_id, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM ${c.lines} WHERE ${c.fk} = ? ORDER BY line_no`).all(id) as Row[];
-    const calc = computeDocument(lines.map((l) => ({ quantity: big(l.q), unitPrice: big(l.p), taxRateId: l.tax_rate_id ?? null, ratePpm: BigInt(l.tax_rate_ppm), discountPpm: BigInt(l.discount_ppm) })), Number(header.amount_decimals), header.tax_rounding);
+    const calc = computeDocument(lines.map((l) => ({ quantity: big(l.q), unitPrice: big(l.p), taxRateId: l.tax_rate_id ?? null, ratePpm: BigInt(l.tax_rate_ppm), discountPpm: BigInt(l.discount_ppm) })), Number(header.amount_decimals), header.tax_rounding, Number(header.prices_include_tax) === 1);
     const same = lines.every((l, i) => calc.lines[i].net === big(l.net) && calc.lines[i].tax === big(l.tax))
       && calc.subtotal === big(header.subtotal) && calc.taxTotal === big(header.tax_total) && calc.total === big(header.total);
     return { calc, lines, same };
@@ -1032,7 +1032,7 @@ export function createSales(ctx: SalesCtx) {
       company: { name: st.name, currency: st.currency },
       customer: { name: c.name as string, address: c.address as string, email: c.email as string, taxId: c.tax_id as string },
       invoice: {
-        label: i.label, status: i.status, issueDate: i.issueDate, dueDate: i.dueDate, reference: i.reference, memo: i.memo,
+        label: i.label, status: i.status, issueDate: i.issueDate, dueDate: i.dueDate, reference: i.reference, memo: i.memo, pricesIncludeTax: i.pricesIncludeTax,
         subtotal: i.subtotal, taxTotal: i.taxTotal, total: i.total, applied: i.applied, writtenOff: i.writtenOff, balance: i.balance,
         lines: i.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPercent: l.discountPercent, taxName: l.taxName, taxPercent: l.taxPercent, net: l.net, tax: l.tax })),
       },

@@ -346,6 +346,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   const [related, setRelated] = useState((kind === 'credit_memo' && doc?.relatedInvoiceId) || '');
   const [reference, setReference] = useState(doc?.reference ?? '');
   const [memo, setMemo] = useState(doc?.memo ?? '');
+  const [inclusive, setInclusive] = useState(doc?.pricesIncludeTax ?? false);
   const [lines, setLines] = useState<EditLine[]>(
     doc?.lines?.length ? doc.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId ?? '', discountPercent: l.discountPercent && l.discountPercent !== '0' ? l.discountPercent : '' })) : [blank()],
   );
@@ -356,9 +357,9 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   const customerInvoices = useGet<Invoice[]>(kind === 'credit_memo' && customerId ? `/api/invoices?customerId=${customerId}&status=all` : null);
 
   const body = useMemo(() => ({
-    customerId, ...(kind === 'invoice' ? { issueDate: date, dueDate: dueDate || undefined, reference } : { date, relatedInvoiceId: related || null }), memo,
+    customerId, ...(kind === 'invoice' ? { issueDate: date, dueDate: dueDate || undefined, reference } : { date, relatedInvoiceId: related || null }), memo, pricesIncludeTax: inclusive,
     lines: lines.map((l) => ({ description: l.description, quantity: l.quantity.trim() || '0', unitPrice: l.unitPrice.trim() || '0', revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId || null, discountPercent: l.discountPercent.trim() || '0' })),
-  }), [customerId, date, dueDate, related, reference, memo, lines, kind]);
+  }), [customerId, date, dueDate, related, reference, memo, inclusive, lines, kind]);
 
   useEffect(() => { setIssues([]); setError(null); }, [body]);
   useEffect(() => {
@@ -427,6 +428,9 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
           : <div><label className="f">Related invoice (optional)</label>
               <Combobox value={related} disabled={!can || !customerId} onChange={(v) => setRelated(v)}><option value="">None</option>{inv.map((i) => <option key={i.id} value={i.id}>{i.label} · {fmt(i.total)}</option>)}</Combobox></div>}
         <div><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} disabled={!can} maxLength={500} onChange={(e) => setMemo(e.target.value)} /></div>
+        <label className="row" style={{ alignItems: 'center', gap: 8 }} title="Tick this when the prices you type already contain the tax. The tax is worked out from each price and shown separately; the total is exactly what you type.">
+          <input type="checkbox" aria-label="Prices include tax" checked={inclusive} disabled={!can} onChange={(e) => setInclusive(e.target.checked)} />Prices include tax
+        </label>
       </div></div>
       <div className="card">
         <table>
@@ -732,12 +736,13 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
       <Err msg={error} />
       {doc.status === 'voided' && <div className="banner warn">This {NOUN[kind]} was voided{doc.voidReason ? `: ${doc.voidReason}` : ''}. It stays on record and its number is not reused.</div>}
       {doc.memo && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{doc.memo}</div>}
+      {doc.pricesIncludeTax && <p className="muted">Prices include tax: each amount below is what was charged for the line, and the tax is shown in the totals.</p>}
       <div className="card">
         <table>
           <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Account</th><th>Tax</th><th className="num">Discount</th><th className="num">Amount</th></tr></thead>
           <tbody>{(doc.lines ?? []).map((l) => (
             <tr key={l.lineNo}><td>{l.description}</td><td className="num">{l.quantity}</td><td className="num">{fmt(l.unitPrice)}</td><td className="muted">{l.accountCode} · {l.accountName}</td>
-              <td className="muted">{l.taxName ? `${l.taxName} (${l.taxPercent}%)` : ''}</td><td className="num">{l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : ''}</td><td className="num">{fmt(l.net)}</td></tr>))}
+              <td className="muted">{l.taxName ? `${l.taxName} (${l.taxPercent}%)` : ''}</td><td className="num">{l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : ''}</td><td className="num">{fmt(doc.pricesIncludeTax ? l.amount : l.net)}</td></tr>))}
           </tbody>
         </table>
         <div className="totals"><span>Subtotal<b>{fmt(doc.subtotal)}</b></span><span>Tax<b>{fmt(doc.taxTotal)}</b></span><span>Total<b>{fmt(doc.total)}</b></span></div>

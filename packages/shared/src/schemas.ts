@@ -312,6 +312,8 @@ export function invoiceInput(unitDecimals: number) {
     dueDate: isoDate.optional(),
     reference: text(60).default(''),
     memo: multiline(500).default(''),
+    /** true: each price already holds its tax, and the tax is carved out of it; false (the usual): tax is added on top */
+    pricesIncludeTax: z.boolean().default(false),
     lines: z.array(docLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
   });
 }
@@ -323,6 +325,7 @@ export function creditMemoInput(unitDecimals: number) {
     date: isoDate,
     relatedInvoiceId: z.string().min(1).max(64).nullable().optional(),
     memo: multiline(500).default(''),
+    pricesIncludeTax: z.boolean().default(false),
     lines: z.array(docLineInput(unitDecimals)).min(1, 'Add at least one line').max(200, 'At most 200 lines'),
   });
 }

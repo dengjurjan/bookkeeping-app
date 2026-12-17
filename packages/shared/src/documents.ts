@@ -8,28 +8,39 @@ export type DocLineResult = { net: bigint; tax: bigint };
 export type DocTotals = { lines: DocLineResult[]; subtotal: bigint; taxTotal: bigint; total: bigint };
 
 /**
- * line net  = quantity x unit price x (1 - discount), rounded once to the company's decimal places
- * tax       = 'line': each line's tax is rounded on its own
- *             'document': tax is worked out once per tax rate on the sum of that rate's lines, rounded once,
- *                         then shared back to the lines so the parts always add up to the whole
+ * line amount = quantity x unit price x (1 - discount), rounded once to the company's decimal places
+ *
+ * Prices without tax (the usual case): that amount is the line's net, and tax is added on top.
+ *   tax = 'line': each line's tax is rounded on its own
+ *         'document': tax is worked out once per tax rate on the sum of that rate's lines, rounded once,
+ *                     then shared back to the lines so the parts always add up to the whole
+ *
+ * Prices with tax inside (`inclusive`): that amount is what the customer pays for the line, so the document total is exactly
+ * what was typed. The tax is carved out of it: amount - amount / (1 + rate), rounded once (per line, or per tax rate for 'document'
+ * and shared back), and the net is what is left. A line with no tax rate has no tax inside it.
  */
-export function computeDocument(inputs: DocLineInput[], places: number, method: TaxMethod): DocTotals {
-  const nets = inputs.map((l) => scaleRound(l.quantity * l.unitPrice * (1_000_000n - (l.discountPpm ?? 0n)), 1_000_000_000_000n, places));
+export function computeDocument(inputs: DocLineInput[], places: number, method: TaxMethod, inclusive = false): DocTotals {
+  const amounts = inputs.map((l) => scaleRound(l.quantity * l.unitPrice * (1_000_000n - (l.discountPpm ?? 0n)), 1_000_000_000_000n, places));
   const taxes: bigint[] = inputs.map(() => 0n);
+  /** the tax on a base amount: added on top, or carved out of an amount that already holds it */
+  const taxOf = (base: bigint, ratePpm: bigint) => inclusive
+    ? base - scaleRound(base * 1_000_000n, 1_000_000n + ratePpm, places)
+    : scaleRound(base * ratePpm, 1_000_000n, places);
 
   if (method === 'line') {
-    inputs.forEach((l, i) => { taxes[i] = l.taxRateId ? scaleRound(nets[i] * l.ratePpm, 1_000_000n, places) : 0n; });
+    inputs.forEach((l, i) => { taxes[i] = l.taxRateId ? taxOf(amounts[i], l.ratePpm) : 0n; });
   } else {
     const groups = new Map<string, number[]>();
     inputs.forEach((l, i) => { if (l.taxRateId) groups.set(l.taxRateId, [...(groups.get(l.taxRateId) ?? []), i]); });
     for (const idx of groups.values()) {
-      const groupNet = idx.reduce((a, i) => a + nets[i], 0n);
-      const groupTax = scaleRound(groupNet * inputs[idx[0]].ratePpm, 1_000_000n, places);
-      if (groupTax === 0n || groupNet === 0n) continue;
-      const parts = allocate(groupTax, idx.map((i) => nets[i]), places);
+      const groupBase = idx.reduce((a, i) => a + amounts[i], 0n);
+      const groupTax = taxOf(groupBase, inputs[idx[0]].ratePpm);
+      if (groupTax === 0n || groupBase === 0n) continue;
+      const parts = allocate(groupTax, idx.map((i) => amounts[i]), places);
       idx.forEach((i, k) => { taxes[i] = parts[k]; });
     }
   }
+  const nets = amounts.map((a, i) => (inclusive ? a - taxes[i] : a));
   const subtotal = nets.reduce((a, b) => a + b, 0n);
   const taxTotal = taxes.reduce((a, b) => a + b, 0n);
   return { lines: nets.map((net, i) => ({ net, tax: taxes[i] })), subtotal, taxTotal, total: subtotal + taxTotal };

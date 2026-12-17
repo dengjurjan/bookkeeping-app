@@ -230,16 +230,16 @@ export function createDataIo(ctx: DataIoCtx) {
   function docDataset(head: string, lines: string, fk: string, party: string, partyFk: string, dateCol: string, acctCol: string, prefixKey: string, hasTax: boolean): Dataset {
     const cols: Col[] = [{ key: 'label', label: 'number' }, { key: 'party', label: party === 'customers' ? 'customer' : 'vendor' }, { key: 'date', label: 'date' }, { key: 'due', label: 'due_date' }, { key: 'status', label: 'status' },
       { key: 'ref', label: 'reference' }, { key: 'line', label: 'line', num: true }, { key: 'description', label: 'description' }, { key: 'quantity', label: 'quantity', num: true }, { key: 'unit_price', label: 'unit_price', num: true }, ...(hasTax ? [{ key: 'discount', label: 'discount_percent', num: true }] : []),
-      { key: 'account', label: 'account_code' }, { key: 'net', label: 'line_amount', num: true }, ...(hasTax ? [{ key: 'tax', label: 'line_tax', num: true }, { key: 'rate', label: 'tax_rate' }] : []), { key: 'total', label: 'document_total', num: true }];
+      { key: 'account', label: 'account_code' }, { key: 'net', label: 'line_amount', num: true }, ...(hasTax ? [{ key: 'tax', label: 'line_tax', num: true }, { key: 'rate', label: 'tax_rate' }, { key: 'incl', label: 'prices_include_tax' }] : []), { key: 'total', label: 'document_total', num: true }];
     const hasDue = head === 'invoices' || head === 'bills';
     const refCol = head === 'invoices' || head === 'credit_memos' ? 'reference' : 'vendor_ref';
     return {
       cols,
       rows: () => (db.prepare(`SELECT h.number, p.name AS party, h.${dateCol} AS date, ${hasDue ? 'h.due_date' : "''"} AS due, h.status, h.${refCol} AS ref, l.line_no AS line, l.description,
-          ${micro('l.quantity')} AS quantity, ${micro('l.unit_price')} AS unit_price, a.code AS account, ${micro('l.net')} AS net, ${hasTax ? `l.discount_ppm AS discount_ppm, ${micro('l.tax')} AS tax, COALESCE((SELECT name FROM tax_rates WHERE id = l.tax_rate_id), '') AS rate,` : ''} ${micro('h.total')} AS total
+          ${micro('l.quantity')} AS quantity, ${micro('l.unit_price')} AS unit_price, a.code AS account, ${micro('l.net')} AS net, ${hasTax ? `l.discount_ppm AS discount_ppm, ${micro('l.tax')} AS tax, COALESCE((SELECT name FROM tax_rates WHERE id = l.tax_rate_id), '') AS rate, h.prices_include_tax AS incl,` : ''} ${micro('h.total')} AS total
         FROM ${head} h JOIN ${party} p ON p.id = h.${partyFk} JOIN ${lines} l ON l.${fk} = h.id JOIN accounts a ON a.id = l.${acctCol} ORDER BY h.${dateCol}, COALESCE(h.number, 1e18), h.created_at, l.line_no`).all() as Row[])
         .map((r) => ({ ...r, label: label(String(ctx.getSettings()[prefixKey]), r.number === null ? null : Number(r.number)), quantity: unitText(r.quantity), unit_price: unitText(r.unit_price), discount: r.discount_ppm === undefined ? undefined : formatPpmAsPercent(BigInt(r.discount_ppm)),
-          net: money(r.net), tax: r.tax === undefined ? undefined : money(r.tax), total: money(r.total) })),
+          net: money(r.net), tax: r.tax === undefined ? undefined : money(r.tax), incl: r.incl === undefined ? undefined : (Number(r.incl) === 1 ? 'yes' : 'no'), total: money(r.total) })),
     };
   }
   const unitText = (v: unknown) => { const n = BigInt(String(v)); const w = n / 1_000_000n; const f = (n % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, ''); return `${w}${f ? '.' + f : ''}`; };

@@ -9,6 +9,8 @@ export type InvoicePdfData = {
   customer: { name: string; address: string; email: string; taxId: string };
   invoice: {
     label: string; status: string; issueDate: string; dueDate: string; reference: string; memo: string;
+    /** true: each unit price holds its tax, so the amount column shows what is paid for the line and the tax is shown as included */
+    pricesIncludeTax?: boolean;
     subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string; balance: string;
     lines: { description: string; quantity: string; unitPrice: string; discountPercent?: string; taxName: string | null; taxPercent: string | null; net: string; tax: string }[];
   };
@@ -56,6 +58,8 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   if (customer.email) doc.text(customer.email, left, doc.y);
   if (customer.taxId) doc.text(`Tax ID ${customer.taxId}`, left, doc.y);
 
+  if (inv.pricesIncludeTax) doc.font(F.regular).fontSize(9).fillColor('#444').text('Prices include tax', 350, 128, { width: right - 350, align: 'right' });
+
   // lines table
   let y = Math.max(doc.y + 24, 230);
   const discounted = inv.lines.some((l) => l.discountPercent && l.discountPercent !== '0');
@@ -82,7 +86,7 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     doc.text(unit(l.unitPrice), cols.price, y, { width: 60, align: 'right' });
     if (discounted) doc.text(l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : '', cols.disc, y, { width: 50, align: 'right' });
     doc.text(l.taxPercent ? `${l.taxPercent}%` : '', cols.tax, y, { width: 50, align: 'right' });
-    doc.text(money(l.net), cols.amt, y, { width: right - cols.amt, align: 'right' });
+    doc.text(money(inv.pricesIncludeTax ? toCanonical(parseAmount(l.net) + parseAmount(l.tax)) : l.net), cols.amt, y, { width: right - cols.amt, align: 'right' });
     y += Math.max(h, 12) + 6;
   }
 
@@ -97,7 +101,7 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     doc.text(value, 430, y, { width: right - 430, align: 'right' });
     y += bold ? 20 : 15;
   };
-  row('Subtotal', money(inv.subtotal));
+  if (!inv.pricesIncludeTax) row('Subtotal', money(inv.subtotal));
   // tax per rate, added up exactly (never with floating point)
   const taxes = new Map<string, bigint>();
   for (const l of inv.lines) {
@@ -105,8 +109,9 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
     const k = `${l.taxName} (${l.taxPercent}%)`;
     taxes.set(k, (taxes.get(k) ?? 0n) + parseAmount(l.tax));
   }
-  if (taxes.size === 0) row('Tax', money(inv.taxTotal));
-  else for (const [name, v] of taxes) row(name, money(toCanonical(v)));
+  const included = inv.pricesIncludeTax ? 'Includes ' : '';
+  if (taxes.size === 0) { if (!inv.pricesIncludeTax || parseAmount(inv.taxTotal) !== 0n) row(`${included}Tax`, money(inv.taxTotal)); }
+  else for (const [name, v] of taxes) row(`${included}${name}`, money(toCanonical(v)));
   row('Total', money(inv.total), true);
   if (inv.applied !== '0' || inv.writtenOff !== '0') {
     row('Paid and credited', money(inv.applied));

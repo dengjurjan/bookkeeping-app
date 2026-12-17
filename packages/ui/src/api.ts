@@ -220,14 +220,14 @@ export type Invoice = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
   rev?: number;
   id: string; kind: 'invoice'; number: number | null; label: string; customerId: string; customerName: string; date: string; issueDate: string; dueDate: string;
-  reference: string; memo: string; status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string;
+  reference: string; memo: string; /** each price holds its tax (the tax is carved out of it) */ pricesIncludeTax?: boolean; status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string;
   balance: string; daysOverdue: number; entryId: string | null; voidEntryId: string | null; voidReason: string | null;
   lines?: DocLine[]; applications?: Application[]; writeOffs?: WriteOff[];
 };
 export type CreditMemo = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
   rev?: number;
-  id: string; kind: 'credit_memo'; number: number | null; label: string; customerId: string; customerName: string; date: string; reference: string; memo: string;
+  id: string; kind: 'credit_memo'; number: number | null; label: string; customerId: string; customerName: string; date: string; reference: string; memo: string; pricesIncludeTax?: boolean;
   status: string; displayStatus: string; subtotal: string; taxTotal: string; total: string; applied: string; refunded: string; remainder: string;
   relatedInvoiceId: string | null; entryId: string | null; voidReason: string | null;
   lines?: DocLine[]; applications?: Application[]; refunds?: RefundRow[];
