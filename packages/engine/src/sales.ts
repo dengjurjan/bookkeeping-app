@@ -159,7 +159,7 @@ export function createSales(ctx: SalesCtx) {
   function deleteCustomer(id: string) {
     requirePerm('sales.write');
     const c = requireCustomer(id);
-    const used = db.prepare('SELECT (SELECT COUNT(*) FROM invoices WHERE customer_id = @i) + (SELECT COUNT(*) FROM credit_memos WHERE customer_id = @i) + (SELECT COUNT(*) FROM payments WHERE customer_id = @i) + (SELECT COUNT(*) FROM refunds WHERE customer_id = @i) AS n').get({ i: id } as any) as Row;
+    const used = db.prepare('SELECT (SELECT COUNT(*) FROM invoices WHERE customer_id = @i) + (SELECT COUNT(*) FROM credit_memos WHERE customer_id = @i) + (SELECT COUNT(*) FROM payments WHERE customer_id = @i) + (SELECT COUNT(*) FROM refunds WHERE customer_id = @i) + (SELECT COUNT(*) FROM document_emails WHERE customer_id = @i) AS n').get({ i: id } as any) as Row;
     if (Number(used.n) > 0) throw refuse(409, 'has_history', `${c.name} has documents. Archive the customer instead of deleting.`);
     tx(() => { db.prepare('DELETE FROM customers WHERE id = ?').run(id); log('customers', id, 'delete', { name: c.name }); });
     return { deleted: true };

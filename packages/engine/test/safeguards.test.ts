@@ -369,6 +369,7 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   'f636f86873cbe08d716869fb666840288e2a61b8a382382b54a792a0a0d1bf09', // 43: the allowance for doubtful accounts
   '07b91b6d16bb70108c1d01697a0d76c03877db67432760d085b4097d4fbda5f3', // 44: line discounts
   'dfb63158e46950f31705d6ea0956896d28d93b60baf30c176cfdfc2206b495ee', // 45: tax-inclusive prices
+  '6833cf9c5bd15a7778f8e3ce526fe3a905bd6cadcde84bd057a3f87e5498052d', // 46: draft emails of invoices and statements
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

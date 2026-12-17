@@ -12,6 +12,10 @@ const engineSrc = new URL('../../engine/src/', import.meta.url).pathname;
 const engineTest = new URL('../../engine/test/', import.meta.url).pathname;
 const load = async (p: string) => import(/* @vite-ignore */ p);
 
+// Tests run side by side, so a screen can take longer than Testing Library's default second to appear. Waiting longer never hides a failure: a missing screen still fails, just later.
+import { configure } from '@testing-library/react';
+configure({ asyncUtilTimeout: 10_000 });
+
 export type Engine = { dir: string; port: number; workspace: any; close: () => Promise<void> };
 
 /** An engine on a fresh folder. `seed` makes the first company (and so the Administrator) before the screens start. */

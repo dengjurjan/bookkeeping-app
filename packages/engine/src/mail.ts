@@ -1522,10 +1522,42 @@ export function createMail(ctx: MailCtx) {
     return { documents, mailboxes, captures, filings, overdue: overdueCount };
   }
 
+  // ---------------------------------------------------------------- draft emails for invoices and statements (MI-97)
+  // Books never sends mail. It saves a draft with the PDF attached in the mailbox's Drafts folder; a person opens it and presses Send. Full access only, by the
+  // person who looks after the mailbox or an owner. A record is written once Microsoft has accepted the draft (document_emails, never changed).
+  const MAX_DRAFT_FILE = 3 * 1024 * 1024; // what Microsoft takes inside one request; a bigger file would need an upload session, which is not used
+  const draftIssue = (path: string, message: string) => new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path, message }]);
+  type DraftLink = { kind: 'invoice'; invoiceId: string; customerId: string } | { kind: 'statement'; customerId: string; asOf: string };
+  async function saveDocumentDraft(mailboxId: string, input: { to: unknown; subject: unknown; body: unknown; fileName: string; bytes: Buffer; link: DraftLink }) {
+    const u = requireConnecting();
+    const m = ownMailbox(u, mailboxId);
+    const to = typeof input.to === 'string' ? input.to.trim().toLowerCase() : '';
+    if (to.length < 3 || to.length > 254 || !/^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(to) || !/@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(to) || /\.\./.test(to)) throw draftIssue('to', 'Write one email address, like name@company.com');
+    const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
+    if (subject.length < 1 || subject.length > 300 || /[\u0000-\u001f\u007f]/.test(subject)) throw draftIssue('subject', 'A subject of 1 to 300 characters, on one line');
+    const body = typeof input.body === 'string' ? input.body : '';
+    if (body.length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)) throw draftIssue('body', 'A message of up to 5,000 characters');
+    if (m.status !== 'approved') throw new ApiError(409, 'not_approved', 'This mailbox is not approved, so a draft cannot be saved in it.');
+    if (m.access !== 'full' || m.signed_in_access !== 'full') throw new ApiError(409, 'read_only', 'This mailbox was connected read only, so Books will not write to it. Sign in again with full access to save drafts.');
+    if (input.bytes.length > MAX_DRAFT_FILE) throw new ApiError(413, 'too_large', 'The PDF is larger than 3 MB, too big to attach to a draft.');
+    tx(() => auditOwnerRead(u, m, 'document_draft', { kind: input.link.kind }));
+    const token = await accessToken(m.id as string);
+    if (!token) throw new ApiError(409, 'sign_in_needed', 'This mailbox needs to be signed in again.');
+    let made: { id: string };
+    try { made = await graph.createDraft(token, { to, subject, body, fileName: input.fileName, contentType: 'application/pdf', bytes: input.bytes }); } catch (e) { return graphProblem(e); }
+    const id = randomUUID();
+    tx(() => {
+      db.prepare('INSERT INTO document_emails(id, mailbox_id, actor_id, kind, invoice_id, customer_id, as_of, recipient, subject, provider_message_id, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, m.id, u.id, input.link.kind, input.link.kind === 'invoice' ? input.link.invoiceId : null, input.link.customerId, input.link.kind === 'statement' ? input.link.asOf : null, to, subject, made.id, now());
+      log('mailboxes', m.id as string, 'document_draft_saved', { id, kind: input.link.kind, mailbox: m.address }, u.id); // by name: the request's user is no longer set after the waits above
+    });
+    return { id, mailboxId: m.id as string, mailbox: m.address as string, to, subject };
+  }
+
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
     recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, cleanupOptions, planCleanup, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
   };
-  return { api, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
+  return { api, saveDocumentDraft, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

@@ -1,5 +1,7 @@
 // Talking to a mailbox through Microsoft Graph (PLAN.md 15.2, MI-13, MI-17 to MI-22). Reading is the default. The only things written are the Books folders
 // under the Inbox (created if missing) and moving one email between folders; nothing is sent, deleted, marked read or flagged (MI-20).
+// One more thing is written (MI-97): a DRAFT email with a file attached, saved in the mailbox's Drafts folder for a person to review and send themselves.
+// Nothing here has a send call: Microsoft's send endpoints are never used, and the permission asked for (Mail.ReadWrite) does not need them.
 // It holds no tokens and no state. The engine passes in an access token for one call and keeps the sync cursor itself.
 // `fetch` is passed in so tests can stand in for Microsoft, and no test ever reaches the network.
 
@@ -57,7 +59,12 @@ export class GraphError extends Error {
   }
 }
 
+/** A draft email Books made for a person to send: where it goes, what it says, and one file. */
+export type DraftEmail = { to: string; subject: string; body: string; fileName: string; contentType: string; bytes: Buffer };
+
 export type GraphClient = {
+  /** Saves a draft in the mailbox's Drafts folder with one file attached. Needs full access. It is never sent: a person opens it and presses Send. Returns the draft's id. */
+  createDraft(accessToken: string, draft: DraftEmail): Promise<{ id: string }>;
   /** One page of the Inbox's changes. `link` is the next or delta link Microsoft gave before; null starts from `since` (a day, YYYY-MM-DD). */
   inboxPage(accessToken: string, link: string | null, since: string): Promise<DeltaPage>;
   attachments(accessToken: string, messageId: string): Promise<GraphAttachment[]>;
@@ -193,6 +200,14 @@ export function createGraphClient(opts: { fetch?: typeof fetch } = {}): GraphCli
     async renameFolder(accessToken, folderId, name) {
       const res = await call(accessToken, `${GRAPH}/v1.0/me/mailFolders/${encodeURIComponent(folderId)}`, { method: 'PATCH', body: { displayName: name } });
       try { await res.body?.cancel(); } catch { /* the answer is not needed */ }
+    },
+    async createDraft(accessToken, d) {
+      const body = await json(await call(accessToken, `${GRAPH}/v1.0/me/messages`, { method: 'POST', body: {
+        subject: d.subject, body: { contentType: 'text', content: d.body }, toRecipients: [{ emailAddress: { address: d.to } }],
+        attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name: d.fileName, contentType: d.contentType, contentBytes: d.bytes.toString('base64') }],
+      } }));
+      const id = str(body.id, 512); if (!id) throw new GraphError('failed');
+      return { id };
     },
     async moveMessage(accessToken, messageId, destinationId) {
       const res = await call(accessToken, `${GRAPH}/v1.0/me/messages/${encodeURIComponent(messageId)}/move`, { method: 'POST', body: { destinationId } });

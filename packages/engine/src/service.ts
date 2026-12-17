@@ -9,6 +9,7 @@ import { createTax, taxReportCsv } from './tax.ts';
 import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
 import { createLogo } from './logo.ts';
+import { renderInvoicePdf, renderStatementPdf } from './pdf.ts';
 import { createAllowance } from './allowance.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
@@ -1953,6 +1954,46 @@ export function createService(
     ...allowance.api,
     invoicePdfData: (id: string) => ({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() }),
     customerStatementPdfData: (id: string, asOf?: string) => ({ ...sales.api.customerStatementPdfData(id, asOf), logo: logo.forPdf() }),
+    /**
+     * What the "Email" dialog starts from (MI-97): the customer's address on file, a subject and a message to edit, and the mailboxes Books may save a draft in
+     * (approved with full access, looked after by this person or, for an owner, any). Books never sends: it saves a draft for a person to send.
+     */
+    emailDraftOptions: (kind: 'invoice' | 'statement', id: string, asOf?: string) => {
+      requirePerm('sales.write');
+      const company = String(getSettings().name);
+      let customerId: string; let subject: string; let body: string;
+      if (kind === 'invoice') {
+        const i = sales.api.getInvoice(id);
+        if (i.status !== 'posted') throw new ApiError(409, 'not_posted', 'Only a posted invoice can be emailed.');
+        customerId = i.customerId;
+        subject = `Invoice ${i.label} from ${company}`;
+        body = `Hello,\n\nPlease find invoice ${i.label} attached. The amount due is ${i.balance} and it is due on ${i.dueDate}.\n\nThank you,\n${company}`;
+      } else {
+        const s = sales.api.customerStatement(id, asOf);
+        customerId = id;
+        subject = `Statement from ${company} as of ${s.asOf}`;
+        body = `Hello,\n\nPlease find your statement as of ${s.asOf} attached. The amount due is ${s.amountDue}.\n\nThank you,\n${company}`;
+      }
+      const c = sales.api.getCustomer(customerId);
+      let mailboxes: { id: string; address: string; displayName: string }[] = [];
+      try { mailboxes = (mail.api.listMailboxes() as any[]).filter((m) => m.status === 'approved' && m.access === 'full' && !m.needsSignIn).map((m) => ({ id: m.id, address: m.address, displayName: m.displayName })); } catch { /* this person may not look after a mailbox */ }
+      return { to: String(c.email ?? ''), subject, body, mailboxes };
+    },
+    emailInvoiceDraft: async (id: string, input: any) => {
+      requirePerm('sales.write');
+      const i = sales.api.getInvoice(id);
+      if (i.status !== 'posted') throw new ApiError(409, 'not_posted', 'Only a posted invoice can be emailed.');
+      const who = actor(); // the rendering waits, and the request's user is only set while the call is running
+      const bytes = await renderInvoicePdf({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() } as any);
+      return as(who, () => mail.saveDocumentDraft(String(input?.mailboxId ?? ''), { to: input?.to, subject: input?.subject, body: input?.body, fileName: `${i.label}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_'), bytes, link: { kind: 'invoice', invoiceId: id, customerId: i.customerId } }));
+    },
+    emailStatementDraft: async (customerId: string, input: any) => {
+      requirePerm('sales.write');
+      const data = { ...sales.api.customerStatementPdfData(customerId, input?.asOf || undefined), logo: logo.forPdf() };
+      const who = actor();
+      const bytes = await renderStatementPdf(data as any);
+      return as(who, () => mail.saveDocumentDraft(String(input?.mailboxId ?? ''), { to: input?.to, subject: input?.subject, body: input?.body, fileName: `Statement-${data.statement.customer.name}-${data.statement.asOf}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_'), bytes, link: { kind: 'statement', customerId, asOf: data.statement.asOf } }));
+    },
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,

@@ -749,6 +749,10 @@ export function createApp(workspace: Workspace, opts: {
       const data = service.customerStatementPdfData(m[1], query.get('asOf') || undefined);
       return { renderStatement: data, filename: `Statement-${data.statement.customer.name}-${data.statement.asOf}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_') } satisfies StatementJob;
     }
+    if (method === 'GET' && (m = at(`/api/customers/${ID}/statement/email-draft`))) return service.emailDraftOptions('statement', m[1], query.get('asOf') || undefined);
+    if (method === 'POST' && (m = at(`/api/customers/${ID}/statement/email-draft`))) return service.emailStatementDraft(m[1], body);
+    if (method === 'GET' && (m = at(`/api/invoices/${ID}/email-draft`))) return service.emailDraftOptions('invoice', m[1]);
+    if (method === 'POST' && (m = at(`/api/invoices/${ID}/email-draft`))) return service.emailInvoiceDraft(m[1], body);
     if (method === 'GET' && (m = at(`/api/customers/${ID}/credits`))) return service.customerCredits(m[1]);
     if (method === 'GET' && path === '/api/tax-rates') return service.listTaxRates();
     if (method === 'POST' && path === '/api/tax-rates') return service.createTaxRate(body);

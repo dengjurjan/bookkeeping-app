@@ -73,7 +73,7 @@ export function fakeGraph() {
     /** The Inbox leaves out nothing for the day asked; set to true to prove the program's own guard also holds. */
     ignoreSince: false,
     /** Every call, in order, with the token it was made with. */
-    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move' | 'all_folders' | 'list' | 'get' | 'create_folder' | 'rename'; token: string; link?: string | null; since?: string; messageId?: string }[],
+    calls: [] as { what: 'page' | 'attachments' | 'bytes' | 'folders' | 'create' | 'move' | 'all_folders' | 'list' | 'get' | 'create_folder' | 'rename' | 'draft'; token: string; link?: string | null; since?: string; messageId?: string }[],
     /** Fails the next N page calls (or all, when -1) with this error. */
     failPages: null as { error: GraphError; times: number } | null,
     failAttachmentsFor: new Map<string, GraphError>(),
@@ -89,6 +89,9 @@ export function fakeGraph() {
     moves: [] as { messageId: string; to: string }[],
     /** Fails moves of these emails with this error, this many times (-1: always). */
     failMove: new Map<string, { error: GraphError; times: number }>(),
+    /** Drafts saved with createDraft, exactly as handed over. */
+    drafts: [] as { token: string; id: string; to: string; subject: string; body: string; fileName: string; contentType: string; bytes: Buffer }[],
+    failDraft: null as { error: GraphError; times: number } | null,
     failFolders: null as { error: GraphError; times: number } | null,
     failCreate: null as { error: GraphError; times: number } | null,
     /** Where an email is, in words: Inbox, a Books folder name, or the id. */
@@ -145,6 +148,13 @@ export function fakeGraph() {
       const id = `folder-${f.folders.size + 1}-${name.replace(/\W/g, '')}`;
       f.folders.set(id, name);
       return { id, name };
+    },
+    async createDraft(accessToken, d) {
+      f.calls.push({ what: 'draft', token: accessToken });
+      if (f.failDraft && f.failDraft.times !== 0) { if (f.failDraft.times > 0) f.failDraft.times--; throw f.failDraft.error; }
+      const id = `draft-${f.drafts.length + 1}`;
+      f.drafts.push({ token: accessToken, id, ...d });
+      return { id };
     },
     async moveMessage(accessToken, messageId, destinationId) {
       f.calls.push({ what: 'move', token: accessToken, messageId });

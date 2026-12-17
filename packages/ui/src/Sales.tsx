@@ -536,9 +536,66 @@ function StatementButton({ customerId, name, fmt }: { customerId: string; name: 
     </>
   );
 }
+type EmailOptions = { to: string; subject: string; body: string; mailboxes: { id: string; address: string; displayName: string }[] };
+/**
+ * "Email": saves a DRAFT in a connected mailbox with the PDF attached. Books never sends; a person opens the draft in their mail program, reads it and presses Send.
+ * The words and the address are the engine's starting point and can be changed here.
+ */
+function EmailDraftModal({ base, onClose }: { base: string; onClose: () => void }) {
+  const fid = useId();
+  const opts = useGet<EmailOptions>(base);
+  const [mailboxId, setMailboxId] = useState('');
+  const [to, setTo] = useState<string | null>(null);
+  const [subject, setSubject] = useState<string | null>(null);
+  const [body, setBody] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<{ mailbox: string; to: string } | null>(null);
+  const o = opts.data;
+  const box = mailboxId || (o?.mailboxes.length === 1 ? o.mailboxes[0].id : '');
+  const vTo = to ?? o?.to ?? ''; const vSubject = subject ?? o?.subject ?? ''; const vBody = body ?? o?.body ?? '';
+  const ready = !!o && !!box && !!vTo.trim() && !!vSubject.trim() && !busy;
+  const submit = async () => {
+    setBusy(true); setError(null); setIssues([]);
+    try { const r = await api<{ mailbox: string; to: string }>('POST', base.replace(/\?.*$/, ''), { mailboxId: box, to: vTo, subject: vSubject, body: vBody, ...(base.includes('asOf=') ? { asOf: new URLSearchParams(base.split('?')[1]).get('asOf') } : {}) }); setMade(r); } catch (e) { fail(e, setError, setIssues); }
+    setBusy(false);
+  };
+  return (
+    <Modal title="Email as a draft" onClose={onClose} dismissible={false}>
+      {made ? (
+        <>
+          <p>A draft to <b>{made.to}</b> is saved in <b>{made.mailbox}</b>, with the PDF attached. Open it in your mail program, read it, and press Send there. Books has not sent anything.</p>
+          <ModalActions><span className="spacer" /><button type="button" className="btn primary" onClick={onClose}>Done</button></ModalActions>
+        </>
+      ) : (
+        <form id={fid} onSubmit={(e) => { e.preventDefault(); if (ready) void submit(); }}>
+          <Err msg={error ?? opts.error} />
+          <p className="muted" style={{ marginTop: 0 }}>Books saves a draft with the PDF attached. It never sends it: you open the draft and press Send yourself.</p>
+          {o && o.mailboxes.length === 0 && <div className="banner warn">No mailbox is ready. A draft needs a mailbox connected with full access (Administration, Mail), looked after by you or an owner.</div>}
+          <label className="f">Save the draft in</label>
+          <Combobox ariaLabel="Mailbox" width="100%" value={box} onChange={(v) => setMailboxId(v)} options={(o?.mailboxes ?? []).map((m) => ({ value: m.id, label: m.address }))} />
+          <label className="f" style={{ marginTop: 10 }}>To</label>
+          <Field bare error={issueAt(issues, 'to')}><input aria-label="To" style={{ width: '100%' }} value={vTo} onChange={(e) => setTo(e.target.value)} /></Field>
+          <label className="f" style={{ marginTop: 10 }}>Subject</label>
+          <Field bare error={issueAt(issues, 'subject')}><input aria-label="Subject" style={{ width: '100%' }} maxLength={300} value={vSubject} onChange={(e) => setSubject(e.target.value)} /></Field>
+          <label className="f" style={{ marginTop: 10 }}>Message</label>
+          <Field bare error={issueAt(issues, 'body')}><textarea aria-label="Message" rows={6} style={{ width: '100%' }} maxLength={5000} value={vBody} onChange={(e) => setBody(e.target.value)} /></Field>
+          <ModalActions>
+            <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+            <button type="submit" form={fid} className="btn primary" disabled={!ready}>Save draft email</button>
+          </ModalActions>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
 function StatementModal({ customerId, name, fmt, onClose }: { customerId: string; name: string; fmt: Fmt; onClose: () => void }) {
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const [emailing, setEmailing] = useState(false);
+  const canWrite = useCan()('sales.write');
   const q = asOf ? `?asOf=${asOf}` : '';
   const st = useGet<StatementData>(`/api/customers/${customerId}/statement${q}`);
   const d = st.data;
@@ -566,8 +623,10 @@ function StatementModal({ customerId, name, fmt, onClose }: { customerId: string
       )}
       <ModalActions>
         <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
+        <button className="btn" disabled={!d || !canWrite} onClick={() => setEmailing(true)}>Email…</button>
         <button className="btn primary" disabled={!d} onClick={() => openFile(`/api/customers/${customerId}/statement/pdf${q}`).catch((e) => fail(e, setError))}>Download PDF</button>
       </ModalActions>
+      {emailing && <EmailDraftModal base={`/api/customers/${customerId}/statement/email-draft${q}`} onClose={() => setEmailing(false)} />}
     </Modal>
   );
 }
@@ -726,11 +785,16 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
   const can = useCan()('sales.write');
   const base = BASE[kind];
   const [error, setError] = useState<string | null>(null);
+  const [emailing, setEmailing] = useState(false);
   const posted = doc.status === 'posted';
   const act = async (fn: () => Promise<unknown>) => { setError(null); try { await fn(); reload(); } catch (e) { fail(e, setError); } };
   return (
     <>
-      {kind === 'invoice' && <SlideoutActions><button className="btn" onClick={() => openFile(`/api/invoices/${doc.id}/pdf`).catch((e) => fail(e, setError))}>PDF</button></SlideoutActions>}
+      {kind === 'invoice' && <SlideoutActions>
+        <button className="btn" onClick={() => openFile(`/api/invoices/${doc.id}/pdf`).catch((e) => fail(e, setError))}>PDF</button>
+        {doc.status === 'posted' && <button className="btn" disabled={!can} onClick={() => setEmailing(true)}>Email…</button>}
+      </SlideoutActions>}
+      {emailing && <EmailDraftModal base={`/api/invoices/${doc.id}/email-draft`} onClose={() => setEmailing(false)} />}
       <div hidden={tab === 'files'}>
       <p className="sub">{doc.label} · <a href="#customer" onClick={(e) => { e.preventDefault(); go('customers', { customerId: doc.customerId }); }}>{doc.customerName}</a> · {kind === 'invoice' ? `issued ${fd(doc.issueDate)}, due ${fd(doc.dueDate)}` : fd(doc.date)}{doc.reference ? ` · ref ${doc.reference}` : ''}</p>
       <Err msg={error} />
