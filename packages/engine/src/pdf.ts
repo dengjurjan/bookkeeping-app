@@ -10,7 +10,7 @@ export type InvoicePdfData = {
   invoice: {
     label: string; status: string; issueDate: string; dueDate: string; reference: string; memo: string;
     subtotal: string; taxTotal: string; total: string; applied: string; writtenOff: string; balance: string;
-    lines: { description: string; quantity: string; unitPrice: string; taxName: string | null; taxPercent: string | null; net: string; tax: string }[];
+    lines: { description: string; quantity: string; unitPrice: string; discountPercent?: string; taxName: string | null; taxPercent: string | null; net: string; tax: string }[];
   };
   format: { amountDecimals: number; unitDecimals: number; numberFormat: NumberStyle; dateFormat: string };
   /** The company logo (PNG or JPEG bytes), drawn above the company name when there is one. */
@@ -58,12 +58,15 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
 
   // lines table
   let y = Math.max(doc.y + 24, 230);
-  const cols = { desc: left, qty: 300, price: 360, tax: 430, amt: 490 };
+  const discounted = inv.lines.some((l) => l.discountPercent && l.discountPercent !== '0');
+  const cols = discounted ? { desc: left, qty: 270, price: 320, disc: 385, tax: 440, amt: 495 } : { desc: left, qty: 300, price: 360, disc: 0, tax: 430, amt: 490 };
+  const descW = discounted ? 210 : 240;
   const header = () => {
     doc.fillColor('#000').font(F.bold).fontSize(9);
-    doc.text('DESCRIPTION', cols.desc, y, { width: 240 });
-    doc.text('QTY', cols.qty, y, { width: 50, align: 'right' });
+    doc.text('DESCRIPTION', cols.desc, y, { width: descW });
+    doc.text('QTY', cols.qty, y, { width: 45, align: 'right' });
     doc.text('UNIT PRICE', cols.price, y, { width: 60, align: 'right' });
+    if (discounted) doc.text('DISC', cols.disc, y, { width: 50, align: 'right' });
     doc.text('TAX', cols.tax, y, { width: 50, align: 'right' });
     doc.text('AMOUNT', cols.amt, y, { width: right - cols.amt, align: 'right' });
     doc.moveTo(left, y + 14).lineTo(right, y + 14).strokeColor('#999').stroke();
@@ -72,11 +75,12 @@ export function renderInvoicePdf(data: InvoicePdfData, opts: { compress?: boolea
   header();
   doc.font(F.regular).fontSize(10).fillColor('#000');
   for (const l of inv.lines) {
-    const h = doc.heightOfString(l.description, { width: 240 });
+    const h = doc.heightOfString(l.description, { width: descW });
     if (y + h > doc.page.height - 190) { doc.addPage(); y = 50; header(); doc.font(F.regular).fontSize(10); }
-    doc.text(l.description, cols.desc, y, { width: 240 });
-    doc.text(unit(l.quantity), cols.qty, y, { width: 50, align: 'right' });
+    doc.text(l.description, cols.desc, y, { width: descW });
+    doc.text(unit(l.quantity), cols.qty, y, { width: 45, align: 'right' });
     doc.text(unit(l.unitPrice), cols.price, y, { width: 60, align: 'right' });
+    if (discounted) doc.text(l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : '', cols.disc, y, { width: 50, align: 'right' });
     doc.text(l.taxPercent ? `${l.taxPercent}%` : '', cols.tax, y, { width: 50, align: 'right' });
     doc.text(money(l.net), cols.amt, y, { width: right - cols.amt, align: 'right' });
     y += Math.max(h, 12) + 6;

@@ -229,7 +229,7 @@ export function createSales(ctx: SalesCtx) {
   }
 
   // ================================================================= invoice and credit memo drafts
-  type LineIn = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId?: string | null };
+  type LineIn = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId?: string | null; discountPercent?: string };
   type Header = { customerId: string; date: string; dueDate?: string; relatedInvoiceId?: string | null; reference: string; memo: string };
 
   /** Turns typed lines into exact amounts. All the arithmetic lives in the shared document math. */
@@ -244,10 +244,10 @@ export function createSales(ctx: SalesCtx) {
         const r = db.prepare('SELECT rate_ppm, archived FROM tax_rates WHERE id = ?').get(taxRateId) as Row | undefined;
         if (!r || r.archived === 1) issues.push({ path: `lines.${i}.taxRateId`, message: 'Choose an active tax rate' }); else ratePpm = BigInt(r.rate_ppm);
       }
-      return { ...l, taxRateId, ratePpm, qty: parseAmount(l.quantity), price: parseAmount(l.unitPrice) };
+      return { ...l, taxRateId, ratePpm, discountPpm: parsePercentToPpm(l.discountPercent || '0'), qty: parseAmount(l.quantity), price: parseAmount(l.unitPrice) };
     });
     if (issues.length) throw refuse(422, 'validation_failed', 'Some fields are not valid', issues);
-    const calc = computeDocument(prepared.map((p) => ({ quantity: p.qty, unitPrice: p.price, taxRateId: p.taxRateId, ratePpm: p.ratePpm })), st.amountDecimals, st.taxRounding);
+    const calc = computeDocument(prepared.map((p) => ({ quantity: p.qty, unitPrice: p.price, taxRateId: p.taxRateId, ratePpm: p.ratePpm, discountPpm: p.discountPpm })), st.amountDecimals, st.taxRounding);
     return { prepared, calc };
   }
 
@@ -321,8 +321,8 @@ export function createSales(ctx: SalesCtx) {
           db.prepare('UPDATE credit_memos SET customer_id=?, date=?, related_invoice_id=?, reference=?, memo=?, amount_decimals=?, tax_rounding=?, subtotal=?, tax_total=?, total=? WHERE id=?')
             .run(d.header.customerId, d.header.date, d.header.relatedInvoiceId ?? null, d.header.reference, d.header.memo, d.st.amountDecimals, d.st.taxRounding, calc.subtotal, calc.taxTotal, calc.total, docId);
       }
-      const ins = db.prepare(`INSERT INTO ${c.lines}(id, ${c.fk}, line_no, description, quantity, unit_price, revenue_account_id, tax_rate_id, tax_rate_ppm, net, tax) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-      prepared.forEach((p, i) => ins.run(randomUUID(), docId, i + 1, p.description, p.qty, p.price, p.revenueAccountId, p.taxRateId, p.ratePpm, calc.lines[i].net, calc.lines[i].tax));
+      const ins = db.prepare(`INSERT INTO ${c.lines}(id, ${c.fk}, line_no, description, quantity, unit_price, revenue_account_id, tax_rate_id, tax_rate_ppm, discount_ppm, net, tax) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+      prepared.forEach((p, i) => ins.run(randomUUID(), docId, i + 1, p.description, p.qty, p.price, p.revenueAccountId, p.taxRateId, p.ratePpm, p.discountPpm, calc.lines[i].net, calc.lines[i].tax));
       log(c.table, docId, id ? 'update_draft' : 'create_draft', { customerId: d.header.customerId, total: toCanonical(calc.total) });
       return getDoc(kind, docId);
     });
@@ -343,12 +343,13 @@ export function createSales(ctx: SalesCtx) {
     const c = docOf(kind);
     return (db.prepare(
       `SELECT l.line_no, l.description, CAST(l.quantity AS TEXT) AS quantity, CAST(l.unit_price AS TEXT) AS unit_price, l.revenue_account_id,
-              a.code AS account_code, a.name AS account_name, l.tax_rate_id, l.tax_rate_ppm, t.name AS tax_name, CAST(l.net AS TEXT) AS net, CAST(l.tax AS TEXT) AS tax
+              a.code AS account_code, a.name AS account_name, l.tax_rate_id, l.tax_rate_ppm, l.discount_ppm, t.name AS tax_name, CAST(l.net AS TEXT) AS net, CAST(l.tax AS TEXT) AS tax
        FROM ${c.lines} l JOIN accounts a ON a.id = l.revenue_account_id LEFT JOIN tax_rates t ON t.id = l.tax_rate_id
        WHERE l.${c.fk} = ? ORDER BY l.line_no`).all(id) as Row[]).map((l) => ({
       lineNo: Number(l.line_no), description: l.description as string, quantity: cn(l.quantity), unitPrice: cn(l.unit_price),
       revenueAccountId: l.revenue_account_id as string, accountCode: l.account_code as string, accountName: l.account_name as string,
       taxRateId: (l.tax_rate_id ?? null) as string | null, taxName: (l.tax_name ?? null) as string | null, taxPercent: l.tax_rate_id ? formatPpmAsPercent(BigInt(l.tax_rate_ppm)) : null,
+      discountPercent: formatPpmAsPercent(BigInt(l.discount_ppm)),
       net: cn(l.net), tax: cn(l.tax), amount: toCanonical(big(l.net) + big(l.tax)),
     }));
   }
@@ -457,8 +458,8 @@ export function createSales(ctx: SalesCtx) {
   /** Re-works a stored document from its own lines. Used before posting and by the health check. */
   function recompute(kind: DocKind, id: string, header: Row) {
     const c = docOf(kind);
-    const lines = db.prepare(`SELECT CAST(quantity AS TEXT) AS q, CAST(unit_price AS TEXT) AS p, tax_rate_id, tax_rate_ppm, revenue_account_id, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM ${c.lines} WHERE ${c.fk} = ? ORDER BY line_no`).all(id) as Row[];
-    const calc = computeDocument(lines.map((l) => ({ quantity: big(l.q), unitPrice: big(l.p), taxRateId: l.tax_rate_id ?? null, ratePpm: BigInt(l.tax_rate_ppm) })), Number(header.amount_decimals), header.tax_rounding);
+    const lines = db.prepare(`SELECT CAST(quantity AS TEXT) AS q, CAST(unit_price AS TEXT) AS p, tax_rate_id, tax_rate_ppm, discount_ppm, revenue_account_id, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM ${c.lines} WHERE ${c.fk} = ? ORDER BY line_no`).all(id) as Row[];
+    const calc = computeDocument(lines.map((l) => ({ quantity: big(l.q), unitPrice: big(l.p), taxRateId: l.tax_rate_id ?? null, ratePpm: BigInt(l.tax_rate_ppm), discountPpm: BigInt(l.discount_ppm) })), Number(header.amount_decimals), header.tax_rounding);
     const same = lines.every((l, i) => calc.lines[i].net === big(l.net) && calc.lines[i].tax === big(l.tax))
       && calc.subtotal === big(header.subtotal) && calc.taxTotal === big(header.tax_total) && calc.total === big(header.total);
     return { calc, lines, same };
@@ -1033,7 +1034,7 @@ export function createSales(ctx: SalesCtx) {
       invoice: {
         label: i.label, status: i.status, issueDate: i.issueDate, dueDate: i.dueDate, reference: i.reference, memo: i.memo,
         subtotal: i.subtotal, taxTotal: i.taxTotal, total: i.total, applied: i.applied, writtenOff: i.writtenOff, balance: i.balance,
-        lines: i.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, taxName: l.taxName, taxPercent: l.taxPercent, net: l.net, tax: l.tax })),
+        lines: i.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, discountPercent: l.discountPercent, taxName: l.taxName, taxPercent: l.taxPercent, net: l.net, tax: l.tax })),
       },
       format: { amountDecimals: st.amountDecimals, unitDecimals: st.unitDecimals, numberFormat: st.numberFormat, dateFormat: st.dateFormat },
     };

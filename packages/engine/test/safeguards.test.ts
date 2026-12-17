@@ -367,6 +367,7 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   '5bc01a996f782f57e06aeba1585286e0ac3c2bc5c0ea7ae7052bef31b10b04ee', // 41: the company logo
   '5847af269d8d8167df03c08b0fbb7f96a8225c29ba5d185df47725b4c54d057b', // 42: bank statements may come from an OFX file
   'f636f86873cbe08d716869fb666840288e2a61b8a382382b54a792a0a0d1bf09', // 43: the allowance for doubtful accounts
+  '07b91b6d16bb70108c1d01697a0d76c03877db67432760d085b4097d4fbda5f3', // 44: line discounts
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

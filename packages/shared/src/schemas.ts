@@ -300,6 +300,8 @@ export function docLineInput(unitDecimals: number) {
     unitPrice: unitField(unitDecimals, { allowZero: true, label: 'Unit price' }),
     revenueAccountId: z.string().min(1, 'Choose a revenue account').max(64),
     taxRateId: z.string().min(1).max(64).nullable().optional(),
+    /** a percentage taken off the line, 0 to 100 with up to 4 decimals; none means no discount */
+    discountPercent: z.string().trim().regex(/^\d{1,3}(\.\d{1,4})?$/, 'A percentage from 0 to 100, up to 4 decimals').refine((v) => Number(v) <= 100, 'A percentage from 0 to 100').optional(),
   });
 }
 

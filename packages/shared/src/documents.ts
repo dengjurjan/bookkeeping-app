@@ -3,18 +3,18 @@
 import { allocate, scaleRound } from './money.ts';
 
 export type TaxMethod = 'line' | 'document';
-export type DocLineInput = { quantity: bigint; unitPrice: bigint; taxRateId: string | null; ratePpm: bigint };
+export type DocLineInput = { quantity: bigint; unitPrice: bigint; taxRateId: string | null; ratePpm: bigint; /** parts per million taken off the line (0 to 1,000,000); none when left out */ discountPpm?: bigint };
 export type DocLineResult = { net: bigint; tax: bigint };
 export type DocTotals = { lines: DocLineResult[]; subtotal: bigint; taxTotal: bigint; total: bigint };
 
 /**
- * line net  = quantity x unit price, rounded to the company's decimal places
+ * line net  = quantity x unit price x (1 - discount), rounded once to the company's decimal places
  * tax       = 'line': each line's tax is rounded on its own
  *             'document': tax is worked out once per tax rate on the sum of that rate's lines, rounded once,
  *                         then shared back to the lines so the parts always add up to the whole
  */
 export function computeDocument(inputs: DocLineInput[], places: number, method: TaxMethod): DocTotals {
-  const nets = inputs.map((l) => scaleRound(l.quantity * l.unitPrice, 1_000_000n, places));
+  const nets = inputs.map((l) => scaleRound(l.quantity * l.unitPrice * (1_000_000n - (l.discountPpm ?? 0n)), 1_000_000_000_000n, places));
   const taxes: bigint[] = inputs.map(() => 0n);
 
   if (method === 'line') {

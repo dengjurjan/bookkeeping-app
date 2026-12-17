@@ -208,7 +208,7 @@ export type Customer = {
 export type TaxRate = { id: string; name: string; ratePercent: string; accountId: string; accountCode: string; accountName: string; archived: boolean; used: boolean };
 export type DocLine = {
   lineNo: number; description: string; quantity: string; unitPrice: string; revenueAccountId: string; accountCode: string; accountName: string;
-  taxRateId: string | null; taxName: string | null; taxPercent: string | null; net: string; tax: string; amount: string;
+  taxRateId: string | null; taxName: string | null; taxPercent: string | null; discountPercent: string; net: string; tax: string; amount: string;
 };
 export type Application = {
   id: string; kind: string; sourceId: string; amount: string; date: string; counted: boolean; status: string; sourceLabel: string;

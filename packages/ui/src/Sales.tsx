@@ -328,7 +328,7 @@ function DocView(p: { onChanged?: () => void; tab: string; kind: Kind; id: strin
   return <><WorkingHere record={open} /><DocDetail {...p} doc={doc.data!} reload={() => { doc.reload(); p.onChanged?.(); }} /></>;
 }
 
-type EditLine = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId: string };
+type EditLine = { description: string; quantity: string; unitPrice: string; revenueAccountId: string; taxRateId: string; discountPercent: string };
 
 function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, onBack, onOpen, onLoadTheirs }: {
   onLoadTheirs?: () => void;
@@ -339,7 +339,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   const customers = useGet<Customer[]>('/api/customers');
   const taxRates = useGet<TaxRate[]>('/api/tax-rates');
   const revenue = useMemo(() => accounts.filter((a) => a.type === 'revenue' && !a.archived), [accounts]);
-  const blank = (): EditLine => ({ description: '', quantity: '1', unitPrice: '', revenueAccountId: revenue[0]?.id ?? '', taxRateId: '' });
+  const blank = (): EditLine => ({ description: '', quantity: '1', unitPrice: '', revenueAccountId: revenue[0]?.id ?? '', taxRateId: '', discountPercent: '' });
   const [customerId, setCustomerId] = useState(doc?.customerId ?? prefillCustomer ?? '');
   const [date, setDate] = useState(doc?.date ?? todayIso());
   const [dueDate, setDueDate] = useState(kind === 'invoice' ? doc?.dueDate ?? '' : '');
@@ -347,7 +347,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   const [reference, setReference] = useState(doc?.reference ?? '');
   const [memo, setMemo] = useState(doc?.memo ?? '');
   const [lines, setLines] = useState<EditLine[]>(
-    doc?.lines?.length ? doc.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId ?? '' })) : [blank()],
+    doc?.lines?.length ? doc.lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId ?? '', discountPercent: l.discountPercent && l.discountPercent !== '0' ? l.discountPercent : '' })) : [blank()],
   );
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -357,7 +357,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
 
   const body = useMemo(() => ({
     customerId, ...(kind === 'invoice' ? { issueDate: date, dueDate: dueDate || undefined, reference } : { date, relatedInvoiceId: related || null }), memo,
-    lines: lines.map((l) => ({ description: l.description, quantity: l.quantity.trim() || '0', unitPrice: l.unitPrice.trim() || '0', revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId || null })),
+    lines: lines.map((l) => ({ description: l.description, quantity: l.quantity.trim() || '0', unitPrice: l.unitPrice.trim() || '0', revenueAccountId: l.revenueAccountId, taxRateId: l.taxRateId || null, discountPercent: l.discountPercent.trim() || '0' })),
   }), [customerId, date, dueDate, related, reference, memo, lines, kind]);
 
   useEffect(() => { setIssues([]); setError(null); }, [body]);
@@ -383,6 +383,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
         else if (c === 2) l.unitPrice = pastedNumber(v);
         else if (c === 3) { const a = revenue.find((x) => x.code === v || x.name.toLowerCase() === v.toLowerCase()); if (a) l.revenueAccountId = a.id; }
         else if (c === 4) { const t = (taxRates.data ?? []).find((x) => !x.archived && x.name.toLowerCase() === v.toLowerCase()); l.taxRateId = t?.id ?? ''; }
+        else if (c === 5) l.discountPercent = pastedNumber(v.replace(/%$/, ''));
       });
       out[at] = l;
     });
@@ -429,7 +430,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
       </div></div>
       <div className="card">
         <table>
-          <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Revenue account</th><th>Tax</th><th className="num">Amount</th><th /></tr></thead>
+          <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Revenue account</th><th>Tax</th><th className="num">Discount %</th><th className="num">Amount</th><th /></tr></thead>
           <tbody onKeyDown={(e) => { if (can) gridEnter(e, () => setLines((ls) => [...ls, blank()])); }} onPaste={(e) => { if (can) gridPaste(e, pasteLines); }}>{lines.map((l, i) => (
             <tr key={i}>
               <td><Field bare error={issueAt(merged, `lines.${i}.description`)}><input placeholder="Description" style={{ width: '100%', minWidth: 140 }} value={l.description} disabled={!can} onChange={(e) => setLine(i, { description: e.target.value })} /></Field></td>
@@ -439,6 +440,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
                 <option value="">Choose…</option>{revenue.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></Field></td>
               <td><Combobox value={l.taxRateId} disabled={!can} onChange={(v) => setLine(i, { taxRateId: v })}>
                 <option value="">No tax</option>{(taxRates.data ?? []).filter((t) => !t.archived || t.id === l.taxRateId).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.ratePercent}%)</option>)}</Combobox></td>
+              <td className="num"><Field bare error={issueAt(merged, `lines.${i}.discountPercent`)}><input placeholder="0" aria-label={`Discount percent, line ${i + 1}`} className="amt" style={{ width: 70 }} inputMode="decimal" value={l.discountPercent} disabled={!can} onChange={(e) => setLine(i, { discountPercent: e.target.value })} /></Field></td>
               <td className="num">{preview?.valid ? fmt(preview.lines[i]?.amount ?? '0') : <span className="muted">—</span>}</td>
               <td>{can && lines.length > 1 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
@@ -732,10 +734,10 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
       {doc.memo && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{doc.memo}</div>}
       <div className="card">
         <table>
-          <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Account</th><th>Tax</th><th className="num">Amount</th></tr></thead>
+          <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Account</th><th>Tax</th><th className="num">Discount</th><th className="num">Amount</th></tr></thead>
           <tbody>{(doc.lines ?? []).map((l) => (
             <tr key={l.lineNo}><td>{l.description}</td><td className="num">{l.quantity}</td><td className="num">{fmt(l.unitPrice)}</td><td className="muted">{l.accountCode} · {l.accountName}</td>
-              <td className="muted">{l.taxName ? `${l.taxName} (${l.taxPercent}%)` : ''}</td><td className="num">{fmt(l.net)}</td></tr>))}
+              <td className="muted">{l.taxName ? `${l.taxName} (${l.taxPercent}%)` : ''}</td><td className="num">{l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : ''}</td><td className="num">{fmt(l.net)}</td></tr>))}
           </tbody>
         </table>
         <div className="totals"><span>Subtotal<b>{fmt(doc.subtotal)}</b></span><span>Tax<b>{fmt(doc.taxTotal)}</b></span><span>Total<b>{fmt(doc.total)}</b></span></div>

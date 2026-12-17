@@ -777,7 +777,7 @@ test('nothing can be slipped past the checks by editing a draft afterwards', () 
   assert.throws(() => db.prepare('UPDATE invoice_lines SET revenue_account_id = ? WHERE invoice_id = ?').run(acct('6000'), d.id), /revenue account/);
   assert.throws(() => db.prepare('UPDATE invoice_lines SET tax_rate_ppm = 5 WHERE invoice_id = ?').run(d.id), /does not match its tax rate/);
   assert.throws(() => db.prepare("UPDATE invoice_lines SET description = '' WHERE invoice_id = ?").run(d.id), /description/);
-  assert.throws(() => db.prepare("UPDATE invoice_lines SET net = 2000000000000000000 WHERE invoice_id = ?").run(d.id), /too large|CHECK/);
+  assert.throws(() => db.prepare("UPDATE invoice_lines SET net = 2000000000000000000 WHERE invoice_id = ?").run(d.id), /too large|CHECK|cannot be worth more/);
   // and a draft payment cannot be edited into something invalid either
   const i = invoice('50');
   void pay; void i;
