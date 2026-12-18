@@ -6,6 +6,7 @@
 //  - the vendor's own bill number (vendor_ref) is kept, and the same one cannot be entered twice
 //  - lines post to expense or asset accounts (equipment, prepaid expenses, inventory), never to a controlled account
 //  - there is no tax on bills in this version: tax paid on a purchase is part of what the line cost
+import { accrualOnly } from './basis.ts';
 import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
@@ -419,6 +420,10 @@ export function createPayables(ctx: PayablesCtx) {
     if (!isoDate.safeParse(date).success) return refuse(422, 'validation_failed', 'Invalid date', [{ path: 'date', message: 'Use a real date written YYYY-MM-DD' }]);
     if (date < (r[v.dateCol] as string)) return refuse(422, 'date_before_document', `A void cannot be dated before the ${v.label} (${r[v.dateCol]}).`);
     if (ctx.isPeriodClosed(date)) return refuse(422, 'period_closed', `Period ${date.slice(0, 7)} is closed. Void it on a date in an open period, or reopen that period.`);
+    if (kind === 'bill') {
+      const part = db.prepare("SELECT c.number FROM control_clearing_documents d JOIN control_clearings c ON c.id = d.clearing_id WHERE d.doc_id = ? AND c.status = 'posted'").get(id) as Row | undefined;
+      if (part) return refuse(409, 'part_of_clearing', `This bill was made by clearing a hand-posted balance (${formatDocNumber('CLR-', Number(part.number))}). Void that clearing instead: it voids its bills together.`);
+    }
     const n = (sql: string) => Number((db.prepare(sql).get(id) as Row).n);
     if (kind === 'bill' && n('SELECT COUNT(*) AS n FROM counted_bill_applications WHERE bill_id = ?') > 0)
       return refuse(409, 'has_applications', 'Payments or credits have been applied to this bill. Void or unapply those first.');
@@ -454,10 +459,12 @@ export function createPayables(ctx: PayablesCtx) {
 
   // ================================================================= bill payments
   function assetAccount(id: string, path: string, what: string) {
-    const a = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(id) as Row | undefined;
+    const a = db.prepare('SELECT code, name, type, archived, cash_flow FROM accounts WHERE id = ?').get(id) as Row | undefined;
     const st = getSettings();
     if (!a || a.type !== 'asset' || a.archived === 1 || id === st.receivablesAccountId || id === st.prepaymentsAccountId)
       throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path, message: `${what} must be an active bank or cash account` }]);
+    if (a.cash_flow !== 'cash')
+      throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path, message: `${what} must be a bank or cash account. ${a.code} ${a.name} is not marked as one: open Accounts and set its cash flow to cash, or choose another account` }]);
   }
   function previewPayment(input: unknown) {
     const st = getSettings();
@@ -746,7 +753,8 @@ export function createPayables(ctx: PayablesCtx) {
   // ================================================================= aging
   /** What we owe, by how late. As of today, or as of an earlier date (what the books said on that day: documents dated after it do not
    *  exist yet, and a void counts only from the date of its own entry). The totals tie to the ledger on that date and the report shows the proof. */
-  function apAging(asOfDate?: string) {
+  function apAging(asOfDate?: string, basis?: unknown) {
+    accrualOnly(basis, 'payables aging');
     if (asOfDate && !isoDate.safeParse(asOfDate).success) throw refuse(422, 'validation_failed', 'Invalid date', [{ path: 'asOf', message: 'Use a real date written YYYY-MM-DD' }]);
     const t = today();
     const at = asOfDate && asOfDate < t ? asOfDate : t;
@@ -848,7 +856,10 @@ export function createPayables(ctx: PayablesCtx) {
         + (SELECT COUNT(*) FROM vendor_refunds WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_write_offs WHERE entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE entry_id = e.id) <> 1`).all() as Row[];
     const control = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off','bill','bill_payment','vendor_credit','prepayment_application','vendor_refund','bill_write_off')`).all(st.payablesAccountId, st.prepaymentsAccountId) as Row[];
+       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off','bill','bill_payment','vendor_credit','prepayment_application','vendor_refund','bill_write_off','control_clearing')
+         AND NOT (e.source IN ('manual','reversal') AND NOT EXISTS (SELECT 1 FROM journal_lines l2 WHERE l2.entry_id = e.id AND l2.account_id IN (?, ?)
+           AND NOT EXISTS (SELECT 1 FROM control_clearing_lines x JOIN control_clearings c ON c.id = x.clearing_id AND c.status = 'posted' WHERE x.line_id = l2.id)
+           AND NOT EXISTS (SELECT 1 FROM control_clearings c WHERE c.status = 'posted' AND c.mode = 'residual' AND c.side = 'payable' AND c.date >= e.date AND l2.account_id = ?)))`).all(st.payablesAccountId, st.prepaymentsAccountId, st.payablesAccountId, st.prepaymentsAccountId, st.payablesAccountId) as Row[];
     const crossed = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
        WHERE e.status = 'posted' AND ((l.account_id IN (?, ?) AND e.source IN ('invoice','payment','credit_memo','deposit_application','refund','write_off'))

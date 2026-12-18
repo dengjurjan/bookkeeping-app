@@ -1,5 +1,6 @@
 // Sales screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { HandPostedPanel } from './HandPosted.tsx';
 import { AddBtn } from './AddBtn.tsx';
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
@@ -12,13 +13,13 @@ import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ConflictNotice, WorkingHere, isConflict, useLiveTick } from './Live.tsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  api, ApiFailure, openFile,
+  api, ApiFailure, openFile, bankAccounts, NO_BANK_HINT,
   type Account, type ApplyOptions, type Aging, type CheckResult, type CreditMemo, type Customer, type CustomerDetail, type DocPreview, type Invoice, type Issue,
   type Payment, type PaymentPreview, type Settings, type TaxRate,
 } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
-import { Attachments } from './Productivity.tsx';
+import { Attachments, CreateFilesField, FilesNotAttached, useCreateFiles } from './Productivity.tsx';
 import { AllowancePanel } from './Allowance.tsx';
 import { gridEnter, gridPaste, pastedNumber } from './grid.ts';
 
@@ -40,6 +41,8 @@ export function useGet<T>(path: string | null) {
   }, [path, tick, liveTick]);
   return { data, error, reload: () => setTick((t) => t + 1) };
 }
+/** Said on a report that has no cash basis: it is the books on the accrual basis, and a request for the cash basis is refused. */
+export const AccrualOnly = ({ why }: { why: string }) => <span className="chip posted" title={`${why} There is no cash-basis version of this report.`}>Accrual basis only</span>;
 export const Err = ({ msg, issues }: { msg: string | null; issues?: Issue[] }) =>
   <Notify kind="err" message={msg} issues={issues?.filter((i) => !i.path.startsWith('lines.'))} />;
 export function fail(e: unknown, set: (m: string) => void, setIssues?: (i: Issue[]) => void) {
@@ -396,10 +399,12 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   // somebody else's change is refused instead of replacing it.
   const rev = useRef(doc?.rev ?? 0);
   const [conflict, setConflict] = useState<string | null>(null);
+  const cf = useCreateFiles(kind);
   const save = async (andPost: boolean) => {
     setBusy(true); setError(null); setIssues([]); setConflict(null);
     try {
       const saved = doc ? await api<{ id: string; rev: number }>('PUT', `/api/${base}/${doc.id}`, { ...body, baseRev: rev.current }) : await api<{ id: string }>('POST', `/api/${base}`, body);
+      if (!doc && !await cf.afterSave(saved.id, andPost)) return; // saved, but a file did not go: the dialog says so and keeps the draft
       if (andPost) await api('POST', `/api/${base}/${saved.id}/post`);
       onOpen(saved.id);
     } catch (e) { if (isConflict(e)) setConflict(e.message); else fail(e, setError, setIssues); } finally { setBusy(false); }
@@ -408,6 +413,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
   const merged = [...issues, ...(preview?.issues ?? [])];
   const inv = (customerInvoices.data ?? []).filter((i) => i.status === 'posted');
 
+  if (cf.kept) return <FilesNotAttached cf={cf} noun={NOUN[kind]} onOpen={onOpen} finish={async (id, andPost) => { if (andPost) await api('POST', `/api/${base}/${id}/post`); onOpen(id); }} />;
   return (
     <div className={!doc ? 'docform' : undefined} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !postBlock && can) { e.preventDefault(); void save(true); } }}>
       <div hidden={tab === 'files'}>
@@ -456,6 +462,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
             : <span className="muted">{customerId ? `Complete the lines to see totals${preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}` : 'Choose a customer to begin'}</span>}
         </div>
       </div>
+      {!doc && can && <CreateFilesField cf={cf} />}
       {!doc ? (
         <ModalActions>
           <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" disabled={busy} onClick={onBack}>Cancel</button><span className="spacer" />
@@ -696,7 +703,7 @@ function RefundButton(p: RefundSource) {
 
 function RefundModal({ customerId, sourceKind, sourceId, remainder, accounts, settings, onDone, onClose }: RefundSource & { onClose: () => void }) {
   const fid = useId();
-  const banks = accounts.filter((a) => a.type === 'asset' && !a.archived && a.id !== settings.receivablesAccountId);
+  const banks = bankAccounts(accounts, settings.receivablesAccountId);
   const [amount, setAmount] = useState(remainder);
   const [accountId, setAccountId] = useState(banks[0]?.id ?? '');
   const [method, setMethod] = useState('check');
@@ -721,6 +728,7 @@ function RefundModal({ customerId, sourceKind, sourceId, remainder, accounts, se
         </div>
         <label className="f" style={{ marginTop: 10 }}>Paid from</label>
         <Combobox style={{ width: '100%' }} value={accountId} onChange={(v) => setAccountId(v)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox>
+        {banks.length === 0 && <p className="muted" role="note">{NO_BANK_HINT}</p>}
         <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>
           <div><label className="f">Method</label><Combobox value={method} onChange={(v) => setMethod(v)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</Combobox></div>
           <div style={{ flex: 1 }}><label className="f">Reference</label><input placeholder="Reference" style={{ width: '100%' }} value={reference} onChange={(e) => setReference(e.target.value)} /></div>
@@ -908,7 +916,7 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
 function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt: Fmt; accounts: Account[]; settings: Settings; prefill?: any; onBack: () => void; onOpen: (id: string) => void }) {
   const can = useCan()('sales.write');
   const customers = useGet<Customer[]>('/api/customers');
-  const banks = accounts.filter((a) => a.type === 'asset' && !a.archived && a.id !== settings.receivablesAccountId);
+  const banks = bankAccounts(accounts, settings.receivablesAccountId);
   const [customerId, setCustomerId] = useState<string>(prefill?.newFor ?? '');
   const [date, setDate] = useState(todayIso());
   const [method, setMethod] = useState('check');
@@ -935,7 +943,7 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
   }, [body, customerId]);
   const merged = [...issues, ...(preview?.issues ?? [])];
   const allocIdx = (invoiceId: string) => body.allocations.findIndex((a) => a.invoiceId === invoiceId); // matches the order the engine reports problems in
-  const block = !customerId ? 'Choose a customer' : !preview ? 'Checking…' : !preview.valid ? (preview.issues[0]?.message ?? 'Complete the form first') : null;
+  const block = !customerId ? 'Choose a customer' : !accountId ? 'Choose a bank or cash account' : !preview ? 'Checking…' : !preview.valid ? (preview.issues[0]?.message ?? 'Complete the form first') : null;
   return (
     <div className="docform">
       <p className="sub">Tick off the invoices this payment covers. Whatever is left over stays as credit for the customer.</p>
@@ -949,7 +957,7 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
           <div><label className="f">Amount received</label><Field bare error={issueAt(merged, 'amount')}><input placeholder="0.00" className="amt" inputMode="decimal" value={amount} disabled={!can} onChange={(e) => setAmount(e.target.value)} /></Field></div>
           <div><label className="f">Date</label><Field bare error={issueAt(merged, 'date')}><DateInput value={date} disabled={!can} onChange={(e) => setDate(e.target.value)} /></Field></div>
         </div>
-        <div><label className="f">Deposited into</label><Combobox value={accountId} disabled={!can} onChange={(v) => setAccountId(v)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox></div>
+        <div><label className="f">Deposited into</label><Combobox value={accountId} disabled={!can} onChange={(v) => setAccountId(v)}>{banks.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Combobox>{banks.length === 0 && <p className="muted" role="note">{NO_BANK_HINT}</p>}</div>
         <div className="row"><div><label className="f">Method</label><Combobox value={method} disabled={!can} onChange={(v) => setMethod(v)}>{['cash', 'check', 'card', 'transfer', 'other'].map((m) => <option key={m}>{m}</option>)}</Combobox></div>
           <div><label className="f">Reference (check number…)</label><input placeholder="Reference" value={reference} disabled={!can} onChange={(e) => setReference(e.target.value)} /></div></div>
         <div><label className="f">Memo</label><input placeholder="Memo (optional)" style={{ width: '100%' }} value={memo} disabled={!can} onChange={(e) => setMemo(e.target.value)} /></div>
@@ -984,7 +992,7 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
 function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { onChanged?: () => void; tab: string; id: string; fmt: Fmt; go: Go; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const pay = useGet<Payment>(`/api/payments/${id}`);
-  const refresh = () => { refresh(); onChanged?.(); }; // the screen's own copy and the list beside it
+  const refresh = () => { pay.reload(); onChanged?.(); }; // the screen's own copy and the list beside it
   const [error, setError] = useState<string | null>(null);
   const p = pay.data;
   if (!p) return pay.error ? <Err msg={pay.error} /> : <span className="muted">Loading…</span>;
@@ -1003,9 +1011,9 @@ function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { on
       {(p.applications ?? []).length > 0 && (
         <div className="card"><b>Applied to</b>
           <table style={{ marginTop: 6 }}><tbody>{(p.applications ?? []).map((a) => (
-            <tr key={a.id} className="click"><td onClick={() => go('invoices', { id: a.invoiceId })}>{a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {fd(a.date)}</td>
+            <tr key={a.id} className="click" onClick={() => go('invoices', { id: a.invoiceId })}><td>{a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {fd(a.date)}</td>
               <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
-              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</td></tr>))}
+              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={async (ev) => { ev.stopPropagation(); const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</td></tr>))}
           </tbody></table>
         </div>
       )}
@@ -1084,7 +1092,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
   const cols: [keyof Aging['totals'], string][] = [['current', 'Not yet due'], ['days1to30', '1–30 days late'], ['days31to60', '31–60'], ['days61to90', '61–90'], ['over90', 'Over 90']];
   return (
     <FitCard>
-      <div className="row"><b>Receivables aging</b><label className="muted">as of <DateInput aria-label="Aging as of date" value={asOf ?? a.data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>{asOf && <button className="btn" onClick={() => setAsOf(undefined)}>Today</button>}<span className="spacer" /><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={a.reload}>Refresh</button></div>
+      <div className="row"><b>Receivables aging</b><AccrualOnly why="It shows what customers owe today." /><label className="muted">as of <DateInput aria-label="Aging as of date" value={asOf ?? a.data?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>{asOf && <button className="btn" onClick={() => setAsOf(undefined)}>Today</button>}<span className="spacer" /><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={a.reload}>Refresh</button></div>
       <Err msg={a.error} />
       {a.data && (
         <div className="scrolltable">
@@ -1106,6 +1114,7 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
               <tr><td>Customer deposits in the ledger</td><td className="num">{fmt(a.data.reconciliation.depositsLedger)} {a.data.reconciliation.depositsAgree ? <span className="chip posted">agrees</span> : <span className="chip rev">does not agree</span>}</td></tr>
             </tbody></table>
           </div>
+          {!asOf && <HandPostedPanel side="receivable" fmt={fmt} onChanged={a.reload} />}
           {!asOf && <AllowancePanel fmt={fmt} />}
         </div>
       )}

@@ -1,6 +1,7 @@
 // The dashboard: the figures a person wants to see the moment they sign in. It adds no accounting of its own. Every number comes
 // from the same functions the reports use (income statement, ledger balances, aging), so the dashboard can never disagree with them;
 // the tests pin that.
+import { accrualOnly } from './basis.ts';
 import type { Db } from './db.ts';
 import { parseAmount, toCanonical } from '../../shared/src/index.ts';
 import { ApiError } from './errors.ts';
@@ -21,6 +22,7 @@ export type DashboardCtx = {
   period: (key: PeriodKey) => { from: string; to: string };
   recurringDue: () => number;
   bankUndecided: () => number;
+  bankReversed: () => number;
 };
 
 export const PERIODS = ['this_month', 'this_quarter', 'this_year', 'last_month', 'last_quarter', 'last_year'] as const;
@@ -49,6 +51,7 @@ export function createDashboard(ctx: DashboardCtx) {
 
   function dashboard(input: unknown = {}) {
     requirePerm('read');
+    accrualOnly((input as { basis?: unknown } | null)?.basis, 'dashboard');
     const today = ctx.today();
     const key = (input as { period?: unknown } | null)?.period ?? 'this_year';
     if (typeof key !== 'string' || !(PERIODS as readonly string[]).includes(key))
@@ -85,7 +88,7 @@ export function createDashboard(ctx: DashboardCtx) {
       payables: { owed: ap.owed, overdue: overdue(ap), overdueCount: apAging.overdueCount, aging: aging(ap) },
       yearToDate: { revenue: ytd.totalRevenue, expenses: ytd.totalExpenses, netIncome: ytd.netIncome },
       months,
-      attention: { draftDocuments: drafts, recurringDue: ctx.recurringDue(), bankUndecided: ctx.bankUndecided() },
+      attention: { draftDocuments: drafts, recurringDue: ctx.recurringDue(), bankUndecided: ctx.bankUndecided(), bankReversed: ctx.bankReversed() },
     };
   }
 

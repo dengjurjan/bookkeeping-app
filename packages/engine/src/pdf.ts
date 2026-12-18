@@ -221,3 +221,99 @@ export function renderStatementPdf(data: StatementPdfData, opts: { compress?: bo
   doc.end();
   return done;
 }
+
+export type CheckPdfData = {
+  company: { name: string; currency: string };
+  check: {
+    number: number; date: string; payee: string; payeeAddress: string;
+    /** the amount as the engine's canonical text; the words are written from the same text by check-words.ts */
+    amount: string; amountInWords: string; memo: string;
+    paymentLabel: string; accountName: string;
+    /** what the check pays, for the stub: one row for each bill, and what is left over as a prepayment */
+    bills: { label: string; vendorRef: string; billDate: string; amount: string }[];
+    prepayment: string | null;
+  };
+  format: { amountDecimals: number; unitDecimals: number; numberFormat: NumberStyle; dateFormat: string };
+};
+
+/**
+ * One check on US letter paper (KP-7): the check in the top third, a stub below it with the bills it pays. The bank's routing and account numbers are
+ * never printed here: the strip along the bottom of the check is left empty for the bank's own printing (or pre-printed stock).
+ */
+export function renderCheckPdf(data: CheckPdfData, opts: { compress?: boolean } = {}): Promise<Buffer> {
+  const { company, check: c, format } = data;
+  const money = (v: string) => formatAmount(v, 2, format.numberFormat);
+  const date = (d: string) => formatDate(d, format.dateFormat);
+  const sym = company.currency === 'USD' ? '$' : `${company.currency} `;
+  const doc = new PDFDocument({
+    size: 'LETTER', margin: 36, compress: opts.compress ?? true,
+    info: { Title: `Check ${c.number}`, Author: company.name, Subject: `Check ${c.number} to ${c.payee}` },
+  });
+  const F = useBodyFonts(doc);
+  const chunks: Buffer[] = [];
+  doc.on('data', (b: Buffer) => chunks.push(b));
+  const done = new Promise<Buffer>((resolve, reject) => { doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject); });
+  const left = 50, right = doc.page.width - 50;
+  const one = (text: string, x: number, y: number, width: number, o: { align?: 'left' | 'right' | 'center' } = {}) => doc.text(text, x, y, { width, lineBreak: false, ellipsis: true, ...o });
+
+  // ---- the check: 3.5 inches from the top of the page
+  doc.fillColor('#000').font(F.bold).fontSize(12);
+  one(company.name, left, 48, 300);
+  doc.font(F.bold).fontSize(12); one(String(c.number), 400, 48, right - 400, { align: 'right' });
+  doc.font(F.regular).fontSize(8).fillColor('#444');
+  one('DATE', 400, 82, 40); doc.fillColor('#000').fontSize(10); one(date(c.date), 440, 80, right - 440, { align: 'right' });
+  doc.moveTo(440, 94).lineTo(right, 94).lineWidth(0.5).strokeColor('#000').stroke();
+
+  doc.font(F.regular).fontSize(7).fillColor('#444');
+  one('PAY TO THE', left, 108, 60); one('ORDER OF', left, 117, 60);
+  doc.fillColor('#000').fontSize(11); one(c.payee, 112, 112, 290);
+  doc.moveTo(112, 126).lineTo(400, 126).stroke();
+  doc.fontSize(9).fillColor('#444'); if (c.payeeAddress) doc.text(c.payeeAddress.split('\n').slice(0, 2).join(', '), 112, 130, { width: 290, lineBreak: false, ellipsis: true });
+  // the numeric amount in a box
+  doc.rect(420, 104, right - 420, 24).lineWidth(0.8).strokeColor('#000').stroke();
+  doc.fillColor('#000').font(F.bold).fontSize(12); one(`${sym}${money(c.amount)}`, 424, 110, right - 428, { align: 'right' });
+  // the amount in words, closed off with dashes so nothing can be added after it
+  doc.font(F.regular).fontSize(10).fillColor('#000');
+  const words = `${c.amountInWords} ${company.currency === 'USD' ? 'dollars' : company.currency}`;
+  one(`${words} ${'-'.repeat(60)}`, left, 156, right - left - 6);
+  doc.moveTo(left, 170).lineTo(right, 170).stroke();
+  // memo and signature
+  doc.fontSize(7).fillColor('#444'); one('MEMO', left, 214, 40);
+  doc.fontSize(9).fillColor('#000'); one(c.memo.replace(/\s+/g, ' ').trim(), left + 36, 211, 230);
+  doc.moveTo(left + 36, 224).lineTo(left + 270, 224).stroke();
+  doc.moveTo(330, 224).lineTo(right, 224).stroke();
+  doc.fontSize(7).fillColor('#444'); one('AUTHORIZED SIGNATURE', 330, 228, right - 330, { align: 'center' });
+  // the strip along the bottom of the check is left empty on purpose (the bank's routing and account numbers)
+  doc.moveTo(36, 252).lineTo(doc.page.width - 36, 252).dash(3, { space: 3 }).lineWidth(0.5).strokeColor('#999').stroke().undash();
+
+  // ---- the stub
+  let y = 268;
+  const stubHead = (cont: boolean) => {
+    doc.fillColor('#000').font(F.bold).fontSize(11);
+    one(`${cont ? 'Check stub (continued)' : 'Check stub'}  ·  No. ${c.number}`, left, y, 330);
+    doc.font(F.regular).fontSize(9).fillColor('#444');
+    one(`${c.paymentLabel}  ·  ${date(c.date)}`, 380, y + 2, right - 380, { align: 'right' });
+    y += 18;
+    doc.fillColor('#000').fontSize(10); one(c.payee, left, y, 330);
+    doc.fontSize(9).fillColor('#444'); one(`Paid from ${c.accountName}`, 380, y + 1, right - 380, { align: 'right' });
+    y += 22;
+    doc.font(F.bold).fontSize(8).fillColor('#000');
+    one('BILL', left, y, 90); one('VENDOR REFERENCE', 150, y, 150); one('BILL DATE', 310, y, 80); one('AMOUNT', 400, y, right - 400, { align: 'right' });
+    doc.moveTo(left, y + 12).lineTo(right, y + 12).lineWidth(0.5).strokeColor('#999').stroke();
+    y += 18;
+    doc.font(F.regular).fontSize(9).fillColor('#000');
+  };
+  stubHead(false);
+  const rows = [...c.bills.map((b) => [b.label, b.vendorRef, date(b.billDate), money(b.amount)]), ...(c.prepayment ? [['Prepayment (not applied to a bill)', '', '', money(c.prepayment)]] : [])];
+  for (const r of rows) {
+    if (y > doc.page.height - 100) { doc.addPage(); y = 50; stubHead(true); }
+    one(r[0], left, y, r[1] || r[2] ? 95 : 250); one(r[1], 150, y, 150); one(r[2], 310, y, 80); one(r[3], 400, y, right - 400, { align: 'right' });
+    y += 15;
+  }
+  if (y > doc.page.height - 100) { doc.addPage(); y = 50; }
+  doc.moveTo(300, y + 2).lineTo(right, y + 2).lineWidth(0.5).strokeColor('#999').stroke();
+  doc.font(F.bold).fontSize(10).fillColor('#000'); one('Total', 300, y + 8, 90); one(`${sym}${money(c.amount)}`, 400, y + 8, right - 400, { align: 'right' });
+  if (c.memo) { doc.font(F.regular).fontSize(9).fillColor('#444'); doc.text(`Memo: ${c.memo}`, left, y + 30, { width: right - left }); }
+  doc.end();
+  return done;
+}

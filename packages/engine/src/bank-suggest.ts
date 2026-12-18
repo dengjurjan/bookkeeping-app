@@ -5,6 +5,9 @@
 //
 // What a proposal is built from, strongest first:
 //   1. a payment or bill payment already in the books with the same account, amount and a nearby date (a match, never an entry)
+//   1b. the person's own matching rules (KP-12): plain "contains", "starts with" or "is exactly" on the description, optionally narrowed by
+//      direction, size and bank account, tried in the order the person put them in; the first that fires wins and the proposal says which. A rule
+//      only ever suggests an account: no regular expression is ever built from what a person typed, and nothing is posted by a rule
 //   2. what the person decided for the same merchant before (their own drafted lines)
 //   3. a transfer between their own accounts, recognised by digits in the description ("ending in 4433") that appear in an account's name or code
 //   4. a plain-words category (fuel, meals, software, ...) found in the description, mapped to an existing account whose name fits,
@@ -17,6 +20,28 @@ export type WaitingLine = { id: string; date: string; description: string; amoun
 export type History = { description: string; accountId: string; /** money came in (true) or went out (false): the same shop is a purchase one way and a refund the other */ inbound: boolean };
 export type Candidate = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string };
 
+/** A person-defined rule, as the engine hands it over: already in the person's order, amounts as the books store them (millionths, a size). */
+export type SuggestRule = {
+  id: string; name: string; matchKind: 'contains' | 'starts_with' | 'equals'; text: string; direction: 'any' | 'in' | 'out';
+  minAmount: bigint | null; maxAmount: bigint | null; bankAccountId: string | null; accountId: string;
+};
+const KIND_WORDS = { contains: 'contains', starts_with: 'starts with', equals: 'is exactly' } as const;
+/** What descriptions and rule texts are compared as: one letter case, one kind of space. Never a pattern. */
+export const normalizeForRule = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+/** Whether a rule fires for a line. Plain string comparison only (includes, startsWith, ===): nothing typed by a person is ever run as a pattern. */
+export function ruleFires(r: SuggestRule, l: { description: string; amount: bigint; accountId: string }, normalizedDescription?: string): boolean {
+  if (r.bankAccountId && r.bankAccountId !== l.accountId) return false;
+  if (r.direction === 'in' && l.amount <= 0n) return false;
+  if (r.direction === 'out' && l.amount >= 0n) return false;
+  const size = l.amount < 0n ? -l.amount : l.amount;
+  if (r.minAmount !== null && size < r.minAmount) return false;
+  if (r.maxAmount !== null && size > r.maxAmount) return false;
+  const d = normalizedDescription ?? normalizeForRule(l.description);
+  const t = normalizeForRule(r.text);
+  if (!t) return false;
+  return r.matchKind === 'equals' ? d === t : r.matchKind === 'starts_with' ? d.startsWith(t) : d.includes(t);
+}
+
 export type Confidence = 'high' | 'medium' | 'low';
 export type NewAccountProposal = { key: string; code: string; name: string; type: 'expense' | 'revenue' | 'asset' | 'liability'; lines: number };
 export type Proposal = {
@@ -27,6 +52,8 @@ export type Proposal = {
   newAccountKey: string | null;
   reason: string;
   confidence: Confidence;
+  /** the person's rule that placed it, if one did */
+  rule: { id: string; name: string } | null;
   /** who proposed it: the plain rules, or Apple's on-device model for a line the rules could not place */
   source: 'rules' | 'apple';
 };
@@ -80,6 +107,8 @@ export type SuggestInput = {
   /** each waiting line's exact matches among posted payments (already computed by the engine) */
   matches: Map<string, Candidate[]>;
   history: History[];
+  /** the person's matching rules, in their order (first that fires wins) */
+  rules?: SuggestRule[];
   /** answers from the on-device model for lines the rules could not place (already checked by ai-suggest) */
   ai?: Map<string, { accountId: string; why: string }>;
 };
@@ -120,7 +149,7 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
   };
 
   const proposals: Proposal[] = lines.map((l): Proposal => {
-    const base = { source: 'rules' as 'rules' | 'apple', lineId: l.id, match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
+    const base = { source: 'rules' as 'rules' | 'apple', lineId: l.id, rule: null as Proposal['rule'], match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
     const own = (id: string) => id !== l.accountId;
 
     // 1. already in the books as a payment: one candidate only, so there is nothing to choose between
@@ -128,6 +157,17 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
     if (cands.length === 1) {
       const c = cands[0]!;
       return { ...base, action: 'match', match: c, reason: `Same amount and account as ${c.kind === 'payment' ? 'payment' : 'bill payment'} #${c.number ?? 'draft'} (${c.party}), within 30 days`, confidence: 'high' };
+    }
+
+    // 1b. the person's own rules, in their order. A rule whose account cannot be used (gone, archived, kept by documents, or the bank account itself) is passed over.
+    const nd = input.rules?.length ? normalizeForRule(l.description) : '';
+    const fired = (input.rules ?? []).filter((r) => ruleFires(r, l, nd) && own(r.accountId) && usable.some((a) => a.id === r.accountId));
+    if (fired.length) {
+      const r = fired[0]!;
+      const a = usable.find((x) => x.id === r.accountId)!;
+      const others = fired.length - 1;
+      return { ...base, rule: { id: r.id, name: r.name }, action: 'entry', accountId: a.id, confidence: 'high',
+        reason: `Your rule “${r.name}” (the description ${KIND_WORDS[r.matchKind]} “${r.text}”) puts it in ${a.code} ${a.name}${others ? `; ${others} other rule${others === 1 ? '' : 's'} also matched, this one comes first in your list` : ''}` };
     }
 
     // 2. the same merchant decided before

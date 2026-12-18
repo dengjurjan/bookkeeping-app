@@ -266,7 +266,9 @@ test('matching: only a posted payment into that account for exactly that amount;
   const { svc, bank, acct, cust } = setup();
   const p1 = svc.recordPayment({ customerId: cust.id, date: '2026-05-04', method: 'check', accountId: bank, amount: '250', allocations: [] });
   const wrong = svc.recordPayment({ customerId: cust.id, date: '2026-05-04', method: 'check', accountId: bank, amount: '251', allocations: [] });
-  const other = svc.recordPayment({ customerId: cust.id, date: '2026-05-04', method: 'check', accountId: acct('1300'), amount: '250', allocations: [] });
+  // a payment into a different bank account (payments go through bank or cash accounts only, KP-7)
+  const savings = svc.createAccount({ code: '1010', name: 'Business Savings', type: 'asset', cashFlow: 'cash' }).id as string;
+  const other = svc.recordPayment({ customerId: cust.id, date: '2026-05-04', method: 'check', accountId: savings, amount: '250', allocations: [] });
   const s = svc.importStatement(stmt(bank));
   const line = svc.listLines({ statementId: s.id }).lines.find((l) => l.amount === '250')!;
   const sug = svc.bankLineSuggestions(line.id);

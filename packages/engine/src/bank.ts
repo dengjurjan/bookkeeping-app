@@ -14,9 +14,9 @@ import { parseCsv } from './dataio.ts';
 import { readOfx, OfxProblem, type OfxStatement } from './bank-ofx.ts';
 import { extractPdfTable, extractPdfTableAsync, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
-import { suggest, type Candidate } from './bank-suggest.ts';
+import { suggest, type Candidate, type SuggestRule } from './bank-suggest.ts';
 import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
-import { bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
+import { bankRuleInput, bankRuleOrderInput, parseAmount, bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'bank.write';
@@ -391,16 +391,20 @@ export function createBank(ctx: BankCtx) {
       (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'new') AS n_new,
       (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'matched') AS n_matched,
       (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'drafted') AS n_drafted,
-      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'ignored') AS n_ignored
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'ignored') AS n_ignored,
+      (SELECT COUNT(*) FROM bank_lines l WHERE l.statement_id = s.id AND l.state = 'drafted' AND EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = l.entry_id)) AS n_reversed
     FROM bank_statements s JOIN accounts a ON a.id = s.account_id LEFT JOIN users u ON u.id = s.created_by`;
+  /** How many bank reconciliations were started from this statement. (A file being upgraded step by step may not have the table yet.) */
+  const reconciledCount = (statementId: string) =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reconciliations'").get() ? Number((db.prepare('SELECT COUNT(*) AS n FROM reconciliations WHERE statement_id = ?').get(statementId) as Row).n) : 0;
   const statementDto = (r: Row) => {
     const side = r.account_type === 'asset' ? 1n : -1n;
     return {
       id: r.id, accountId: r.account_id, account: `${r.account_code} ${r.account_name}`, accountType: r.account_type, source: r.source, filename: r.filename, sha256: r.sha256,
       periodFrom: r.period_from, periodTo: r.period_to, opening: show(num(r.opening) * side), closing: show(num(r.closing) * side),
       lineCount: r.line_count, skippedCount: r.skipped_count, gapReason: r.gap_reason, importedAt: r.created_at, importedBy: r.created_by,
-      counts: { new: r.n_new, matched: r.n_matched, drafted: r.n_drafted, ignored: r.n_ignored },
-      removable: r.n_matched + r.n_drafted + r.n_ignored === 0,
+      counts: { new: r.n_new, matched: r.n_matched, drafted: r.n_drafted, ignored: r.n_ignored, reversed: r.n_reversed },
+      removable: r.n_matched + r.n_drafted + r.n_ignored + reconciledCount(r.id) === 0,
     };
   };
   function listStatements(q: { accountId?: string } = {}) {
@@ -422,20 +426,24 @@ export function createBank(ctx: BankCtx) {
       s.filename AS statement,
       p.number AS payment_number, c.name AS customer, bp.number AS bill_payment_number, v.name AS vendor,
       e.number AS entry_number, e.status AS entry_status,
-      EXISTS (SELECT 1 FROM mail_entry_drafts md WHERE md.entry_id = l.entry_id) AS from_receipt
+      EXISTS (SELECT 1 FROM mail_entry_drafts md WHERE md.entry_id = l.entry_id) AS from_receipt,
+      EXISTS (SELECT 1 FROM journal_entries rv WHERE rv.reversal_of = l.entry_id) AS entry_reversed
     FROM bank_lines l
     JOIN bank_statements s ON s.id = l.statement_id
     LEFT JOIN users u ON u.id = l.decided_by
     LEFT JOIN payments p ON p.id = l.payment_id LEFT JOIN customers c ON c.id = p.customer_id
     LEFT JOIN bill_payments bp ON bp.id = l.bill_payment_id LEFT JOIN vendors v ON v.id = bp.vendor_id
     LEFT JOIN journal_entries e ON e.id = l.entry_id`;
+  const truthy = (v: unknown) => v === 1 || v === 1n;
   const lineDto = (r: Row) => ({
     id: r.id, statementId: r.statement_id, statement: r.statement, accountId: r.account_id, seq: r.seq, date: r.date, description: r.description,
     amount: show(num(r.amount)), balance: r.balance === null ? null : show(num(r.balance)), state: r.state as 'new' | 'matched' | 'drafted' | 'ignored',
     note: r.note, decidedAt: r.decided_at, decidedBy: r.decided_by,
     match: r.payment_id ? { kind: 'payment', id: r.payment_id, number: r.payment_number, party: r.customer }
       : r.bill_payment_id ? { kind: 'bill_payment', id: r.bill_payment_id, number: r.bill_payment_number, party: r.vendor } : null,
-    entry: r.entry_id ? { id: r.entry_id, number: r.entry_number, status: r.entry_status, fromReceipt: r.from_receipt === 1 || r.from_receipt === 1n } : null,
+    entry: r.entry_id ? { id: r.entry_id, number: r.entry_number, status: r.entry_status, fromReceipt: r.from_receipt === 1 || r.from_receipt === 1n, reversed: truthy(r.entry_reversed) } : null,
+    /** what needs a person: a line whose entry was posted and then reversed no longer stands for anything in the books */
+    attention: r.state === 'drafted' && truthy(r.entry_reversed) ? ('entry_reversed' as const) : null,
   });
   function listLines(q: { accountId?: string; statementId?: string; state?: string; limit?: number; offset?: number } = {}) {
     requirePerm('read');
@@ -443,8 +451,11 @@ export function createBank(ctx: BankCtx) {
     const params: unknown[] = [];
     if (q.accountId) { where.push('l.account_id = ?'); params.push(q.accountId); }
     if (q.statementId) { where.push('l.statement_id = ?'); params.push(q.statementId); }
-    if (q.state) {
-      if (!['new', 'matched', 'drafted', 'ignored'].includes(q.state)) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'state', message: 'Must be new, matched, drafted or ignored' }]);
+    if (q.state === 'open') {
+      // what waits for a person: lines nobody decided about, and lines whose entry was reversed
+      where.push("(l.state = 'new' OR (l.state = 'drafted' AND EXISTS (SELECT 1 FROM journal_entries rv WHERE rv.reversal_of = l.entry_id)))");
+    } else if (q.state) {
+      if (!['new', 'matched', 'drafted', 'ignored'].includes(q.state)) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'state', message: 'Must be new, matched, drafted, ignored or open' }]);
       where.push('l.state = ?'); params.push(q.state);
     }
     const w = where.length ? ` WHERE ${where.join(' AND ')}` : '';
@@ -588,6 +599,116 @@ export function createBank(ctx: BankCtx) {
     });
   }
 
+
+  // ================================================================= matching rules (KP-12): the person's own instructions, which only ever suggest
+  const RULE_SQL = `SELECT r.id, r.position, r.name, r.match_kind, r.match_text, r.direction, CAST(r.min_amount AS TEXT) AS min_amount, CAST(r.max_amount AS TEXT) AS max_amount,
+      r.bank_account_id, r.account_id, r.active, r.created_at, r.updated_at,
+      a.code AS a_code, a.name AS a_name, a.archived AS a_archived, b.code AS b_code, b.name AS b_name,
+      (r.account_id IN (SELECT receivables_account_id FROM company_settings UNION SELECT deposits_account_id FROM company_settings UNION SELECT payables_account_id FROM company_settings UNION SELECT prepayments_account_id FROM company_settings)) AS a_control
+    FROM bank_rules r JOIN accounts a ON a.id = r.account_id LEFT JOIN accounts b ON b.id = r.bank_account_id`;
+  const ruleDto = (r: Row) => ({
+    id: r.id as string, position: Number(r.position), name: r.name as string, matchKind: r.match_kind as 'contains' | 'starts_with' | 'equals', text: r.match_text as string,
+    direction: r.direction as 'any' | 'in' | 'out', minAmount: r.min_amount === null ? null : show(num(r.min_amount)), maxAmount: r.max_amount === null ? null : show(num(r.max_amount)),
+    bankAccountId: (r.bank_account_id ?? null) as string | null, bankAccount: r.b_code ? `${r.b_code} ${r.b_name}` : null,
+    accountId: r.account_id as string, account: `${r.a_code} ${r.a_name}`, active: truthy(r.active),
+    /** why the rule cannot suggest right now, in plain words (it is passed over until fixed), or null */
+    problem: truthy(r.a_archived) ? 'Its account is archived, so this rule is passed over. Choose another account.' : truthy(r.a_control) ? 'Its account is kept by sales and purchase documents, so this rule is passed over.' : null,
+  });
+  function listRules() {
+    requirePerm('read');
+    return (db.prepare(`${RULE_SQL} ORDER BY r.position, r.id`).all() as Row[]).map(ruleDto);
+  }
+  /** The rules that can suggest, in the person's order, as the suggester takes them. */
+  function loadRules(): SuggestRule[] {
+    return (db.prepare(`${RULE_SQL} WHERE r.active = 1 ORDER BY r.position, r.id`).all() as Row[]).map((r) => ({
+      id: r.id as string, name: r.name as string, matchKind: r.match_kind as SuggestRule['matchKind'], text: r.match_text as string, direction: r.direction as SuggestRule['direction'],
+      minAmount: r.min_amount === null ? null : num(r.min_amount), maxAmount: r.max_amount === null ? null : num(r.max_amount),
+      bankAccountId: (r.bank_account_id ?? null) as string | null, accountId: r.account_id as string,
+    }));
+  }
+  /** Reads and checks what a person typed for a rule. Everything the database also refuses is said here first, in words. */
+  function checkRule(input: unknown) {
+    const v = ctx.validate(bankRuleInput, input);
+    const bad = (path: string, message: string, code = 'validation_failed') => refuse(422, code, code === 'validation_failed' ? 'Some fields are not valid' : message, [{ path, message }]);
+    const size = (raw: string | null | undefined, path: string): bigint | null => {
+      if (raw === null || raw === undefined || raw.trim() === '') return null;
+      let n: bigint;
+      try { n = parseAmount(raw); } catch { throw bad(path, 'Not an amount'); }
+      if (n < 0n) throw bad(path, 'Use the size of the line without a minus sign; the direction says in or out');
+      if (!isWithinPlaces(n, places())) throw bad(path, `Use at most ${places()} decimal places`);
+      return n;
+    };
+    const min = size(v.minAmount, 'minAmount');
+    const max = size(v.maxAmount, 'maxAmount');
+    if (min !== null && max !== null && min > max) throw bad('maxAmount', 'The largest size is smaller than the smallest');
+    const target = db.prepare('SELECT id, code, name, archived FROM accounts WHERE id = ?').get(v.accountId) as Row | undefined;
+    if (!target) throw bad('accountId', 'That account does not exist');
+    if (target.archived === 1) throw bad('accountId', `${target.code} ${target.name} is archived`);
+    const st = ctx.getSettings();
+    if ([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId].includes(target.id))
+      throw bad('accountId', `${target.code} ${target.name} is kept by sales and purchase documents, not by a rule`, 'control_account');
+    const bankId = v.bankAccountId ?? null;
+    if (bankId) {
+      const b = db.prepare('SELECT type FROM accounts WHERE id = ?').get(bankId) as Row | undefined;
+      if (!b) throw bad('bankAccountId', 'That account does not exist');
+      if (b.type !== 'asset' && b.type !== 'liability') throw bad('bankAccountId', 'Choose a bank, cash or card account (an asset or a liability)');
+    }
+    return { v, min, max, bankId };
+  }
+  const ruleRow = (id: string) => {
+    const r = db.prepare(`${RULE_SQL} WHERE r.id = ?`).get(id) as Row | undefined;
+    if (!r) throw refuse(404, 'not_found', 'Rule not found');
+    return r;
+  };
+  /** Puts every rule in the stated order, 1, 2, 3… with no gaps. Two steps because two rules never share a place, not even for a moment. */
+  const renumber = (ids: string[]) => {
+    db.prepare('UPDATE bank_rules SET position = position + 100000').run();
+    const set = db.prepare('UPDATE bank_rules SET position = ? WHERE id = ?');
+    ids.forEach((id, i) => set.run(i + 1, id));
+  };
+  function createRule(input: unknown) {
+    requirePerm('bank.write');
+    const { v, min, max, bankId } = checkRule(input);
+    return tx(() => {
+      const id = randomUUID();
+      const position = Number((db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM bank_rules').get() as Row).p);
+      db.prepare('INSERT INTO bank_rules(id, position, name, match_kind, match_text, direction, min_amount, max_amount, bank_account_id, account_id, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, position, v.name, v.matchKind, v.text, v.direction, min, max, bankId, v.accountId, v.active ? 1 : 0, ctx.actor(), ctx.now(), ctx.now());
+      ctx.log('bank_rules', id, 'create', { name: v.name, kind: v.matchKind, text: v.text, direction: v.direction, accountId: v.accountId, position });
+      return ruleDto(ruleRow(id));
+    });
+  }
+  function updateRule(id: string, input: unknown) {
+    requirePerm('bank.write');
+    ruleRow(id);
+    const { v, min, max, bankId } = checkRule(input);
+    return tx(() => {
+      db.prepare('UPDATE bank_rules SET name = ?, match_kind = ?, match_text = ?, direction = ?, min_amount = ?, max_amount = ?, bank_account_id = ?, account_id = ?, active = ?, updated_at = ? WHERE id = ?')
+        .run(v.name, v.matchKind, v.text, v.direction, min, max, bankId, v.accountId, v.active ? 1 : 0, ctx.now(), id);
+      ctx.log('bank_rules', id, 'update', { name: v.name, kind: v.matchKind, text: v.text, direction: v.direction, accountId: v.accountId, active: v.active });
+      return ruleDto(ruleRow(id));
+    });
+  }
+  function deleteRule(id: string) {
+    requirePerm('bank.write');
+    const r = ruleRow(id);
+    tx(() => {
+      db.prepare('DELETE FROM bank_rules WHERE id = ?').run(id);
+      renumber((db.prepare('SELECT id FROM bank_rules ORDER BY position, id').all() as Row[]).map((x) => x.id as string));
+      ctx.log('bank_rules', id, 'delete', { name: r.name, text: r.match_text });
+    });
+    return { deleted: true };
+  }
+  function orderRules(input: unknown) {
+    requirePerm('bank.write');
+    const { ids } = ctx.validate(bankRuleOrderInput, input);
+    const have = (db.prepare('SELECT id FROM bank_rules ORDER BY position, id').all() as Row[]).map((x) => x.id as string);
+    if (ids.length !== have.length || new Set(ids).size !== ids.length || !ids.every((i) => have.includes(i)))
+      throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'ids', message: 'Name every rule exactly once' }]);
+    tx(() => { renumber(ids); ctx.log('bank_rules', 'order', 'reorder', { ids }); });
+    return listRules();
+  }
+
   // ================================================================= proposing and applying for many lines at once
   /** Reads everything the proposals are made from. Reads only. */
   function gatherForProposals(input: unknown) {
@@ -610,15 +731,16 @@ export function createBank(ctx: BankCtx) {
     const history = (db.prepare(`SELECT l.description, CAST(l.amount AS TEXT) AS amount, (SELECT jl.account_id FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id != l.account_id LIMIT 1) AS account_id
       FROM bank_lines l WHERE l.state = 'drafted' AND l.entry_id IS NOT NULL`).all() as Row[]).filter((h) => h.account_id).map((h) => ({ description: h.description as string, accountId: h.account_id as string, inbound: num(h.amount) > 0n }));
     // the plain rules first; the lines they could not place are the ones worth putting to Apple's on-device model
-    const first = suggest({ lines, accounts, matches, history });
+    const rules = loadRules();
+    const first = suggest({ lines, accounts, matches, history, rules });
     const unplaced = new Set(first.unplaced);
-    return { lines, accounts, matches, history, ask: lines.filter((l) => unplaced.has(l.id)) };
+    return { lines, accounts, matches, history, rules, ask: lines.filter((l) => unplaced.has(l.id)) };
   }
   type Gathered = ReturnType<typeof gatherForProposals>;
 
   /** The rules run again with whatever the model answered, and the result is shaped for the screen. */
   function finishProposals(g: Gathered, ai: AiOutcome) {
-    const out = suggest({ lines: g.lines, accounts: g.accounts, matches: g.matches, history: g.history, ...(ai.picks.size ? { ai: ai.picks } : {}) });
+    const out = suggest({ lines: g.lines, accounts: g.accounts, matches: g.matches, history: g.history, rules: g.rules, ...(ai.picks.size ? { ai: ai.picks } : {}) });
     const byId = new Map(g.lines.map((l) => [l.id, l]));
     return {
       newAccounts: out.newAccounts,
@@ -714,6 +836,10 @@ export function createBank(ctx: BankCtx) {
       // the entry belongs to the receipt, not to the line: undoing only lets go of it
       return tx(() => { decide(id, { state: 'new' }); ctx.log('bank_lines', id, 'undo', { was: 'linked_receipt', entryId: l.entry_id }); return lineDto(lineRow(id)); });
     }
+    if (l.state === 'drafted' && truthy(l.entry_reversed)) {
+      // the entry was posted and then reversed: the line stands for nothing in the books. A person lets it go; the entry and its reversal stay as they are.
+      return tx(() => { decide(id, { state: 'new' }); ctx.log('bank_lines', id, 'release_reversed', { entryId: l.entry_id, amount: show(num(l.amount)), date: l.date }); return lineDto(lineRow(id)); });
+    }
     if (l.state === 'drafted') {
       if (l.entry_status !== 'draft')
         throw refuse(409, 'entry_posted', 'The entry made from this line is posted and locked. To undo it, reverse that entry in the journal.');
@@ -734,7 +860,7 @@ export function createBank(ctx: BankCtx) {
   function removeStatement(id: string) {
     requirePerm('bank.write');
     const s = getStatement(id);
-    if (!s.removable) throw refuse(409, 'statement_in_use', 'Some lines of this statement were already matched, drafted or ignored. Undo them first.');
+    if (!s.removable) throw refuse(409, 'statement_in_use', 'Some lines of this statement were already matched, drafted or ignored, or a bank reconciliation was started from it. Undo them first.');
     tx(() => {
       db.prepare('DELETE FROM bank_lines WHERE statement_id = ?').run(id);
       db.prepare('DELETE FROM bank_statements WHERE id = ?').run(id);
@@ -746,6 +872,11 @@ export function createBank(ctx: BankCtx) {
   /** How many lines wait for a decision, for the dashboard's attention list. */
   function undecidedCount(): number {
     return Number((db.prepare("SELECT COUNT(*) AS n FROM bank_lines WHERE state = 'new'").get() as Row).n);
+  }
+
+  /** How many lines point at an entry that was posted and then reversed, for the dashboard's attention list. */
+  function reversedCount(): number {
+    return Number((db.prepare("SELECT COUNT(*) AS n FROM bank_lines l WHERE l.state = 'drafted' AND EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = l.entry_id)").get() as Row).n);
   }
 
   // ================================================================= proof (the health check)
@@ -778,9 +909,10 @@ export function createBank(ctx: BankCtx) {
   return {
     api: {
       pdfToRead, readPdfAhead, readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
-      listLines, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+      listLines, listBankRules: listRules, createBankRule: createRule, updateBankRule: updateRule, deleteBankRule: deleteRule, orderBankRules: orderRules, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
     },
     undecidedCount,
+    reversedCount,
     healthProblems,
   };
 }

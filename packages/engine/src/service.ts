@@ -4,10 +4,12 @@ import { ocrStatus } from './ocr.ts';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { EXPECTED_TRIGGERS, schemaProblems, type Db } from './db.ts';
 import { createSales } from './sales.ts';
-import { createReports, defaultCashFlow } from './reports.ts';
+import { createReports, defaultCashFlow, type LedgerAccount } from './reports.ts';
+import { accrualOnly } from './basis.ts';
 import { createTax, taxReportCsv } from './tax.ts';
 import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
+import { createRecurringTimer } from './recurring-timer.ts';
 import { createLogo } from './logo.ts';
 import { renderInvoicePdf, renderStatementPdf } from './pdf.ts';
 import { createAllowance } from './allowance.ts';
@@ -15,10 +17,13 @@ import { createProfile, initialsOf, shownName } from './profile.ts';
 import { createDashboard, type PeriodKey } from './dashboard.ts';
 import { createDataIo } from './dataio.ts';
 import { createBank } from './bank.ts';
+import { createReconcile } from './reconcile.ts';
 import { createBillScan } from './bill-scan.ts';
 import { askCloudDocument } from './ai-document.ts';
 import { askCloudCleanup } from './mail-cleanup.ts';
 import { createPayables } from './payables.ts';
+import { createControlClearing } from './control-clearing.ts';
+import { createChecks } from './checks.ts';
 import { z, type ZodType } from 'zod';
 import {
   accountInput,
@@ -38,6 +43,7 @@ import {
   toCanonical,
   taxCategoryProblem,
   defaultTaxCategory,
+  accentProblem,
   type JournalEntryInput,
 } from '../../shared/src/index.ts';
 
@@ -64,7 +70,7 @@ function validate<T>(schema: ZodType<T>, input: unknown): T {
 
 const SEED_OWNER_ID = 'user-owner';
 /** Journal entry sources that belong to a sales document. They are voided from the document, never reversed by hand. */
-export const DOC_SOURCES = ['invoice', 'payment', 'credit_memo', 'deposit_application', 'refund', 'write_off', 'bill', 'bill_payment', 'vendor_credit', 'prepayment_application', 'vendor_refund', 'bill_write_off'];
+export const DOC_SOURCES = ['invoice', 'payment', 'credit_memo', 'deposit_application', 'refund', 'write_off', 'bill', 'bill_payment', 'vendor_credit', 'prepayment_application', 'vendor_refund', 'bill_write_off', 'control_clearing'];
 
 type Row = Record<string, any>;
 
@@ -149,6 +155,13 @@ export function createService(
     actorId = userId;
     try { return fn(); } finally { actorId = prev; }
   }
+  /** While the engine host itself does work for an owner (the recurring timer), the change log is signed with this name, never with the owner's. */
+  let auditAs: string | null = null;
+  function asSystem<T>(userId: string, label: string, fn: () => T): T {
+    const prev = auditAs;
+    auditAs = label;
+    try { return as(userId, fn); } finally { auditAs = prev; }
+  }
   function requirePerm(p: Perm) {
     const u = db.prepare('SELECT role, active FROM users WHERE id = ?').get(actor()) as Row | undefined;
     if (!u || u.active !== 1 || !(ROLE_PERMS[u.role] ?? []).includes(p))
@@ -182,7 +195,7 @@ export function createService(
   const auditHash = (prev: string, r: { at: string; user_id: string; device_id: string; table_name: string; record_id: string; action: string; detail: string }) =>
     createHash('sha256').update(JSON.stringify([prev, r.at, r.user_id, r.device_id, r.table_name, r.record_id, r.action, r.detail])).digest('hex');
   function log(table: string, recordId: string, action: string, detail: unknown, asUser?: string) {
-    const row = { at: now(), user_id: asUser ?? actor(), device_id: deviceId, table_name: table, record_id: recordId, action, detail: JSON.stringify(detail) };
+    const row = { at: now(), user_id: asUser ?? auditAs ?? actor(), device_id: deviceId, table_name: table, record_id: recordId, action, detail: JSON.stringify(detail) };
     const prev = (db.prepare('SELECT hash FROM change_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1').get() as Row | undefined)?.hash ?? '';
     writesSinceAnchor++;
     db.prepare('INSERT INTO change_log(at, user_id, device_id, table_name, record_id, action, detail, hash) VALUES (?,?,?,?,?,?,?,?)')
@@ -383,6 +396,11 @@ export function createService(
     if (s.appleIntelligence && !before.appleIntelligence && !(opts.appleSupported ?? appleSupported)()) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'appleIntelligence', message: 'Apple Intelligence is only available on a Mac.' }]);
     if (s.appleIntelligence && s.aiRemote !== 'none') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'aiRemote', message: 'Only one AI can be in use: Apple Intelligence or an outside service.' }]);
     if (s.aiRemote !== before.aiRemote || s.aiModel !== before.aiModel) ai.checkChoice(s.aiRemote, s.aiModel); // an outside service needs a key on this computer, an agreement and a model
+    // A brand colour nobody can read (white button text and links under 4.5 to 1) is refused when it is CHANGED to; one saved before this rule does not block other settings, and the screens adjust it.
+    if (s.accentColor.toLowerCase() !== before.accentColor.toLowerCase()) {
+      const why = accentProblem(s.accentColor);
+      if (why) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accentColor', message: why }]);
+    }
     const posted = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted'").get() as Row;
     tx(() => {
       db.prepare(
@@ -719,6 +737,7 @@ export function createService(
     const drafts = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'draft' AND substr(date, 1, 7) = ?").get(key) as Row;
     if (Number(drafts.n) > 0)
       throw new ApiError(422, 'has_drafts', `${drafts.n} draft entr${Number(drafts.n) === 1 ? 'y is' : 'ies are'} dated in ${key}. Post or delete them before closing.`);
+    const unfinished = closeProblem(key); if (unfinished) throw unfinished;
     tx(() => {
       db.prepare(
         `INSERT INTO periods(key, status, closed_at, closed_by) VALUES (?, 'closed', ?, ?)
@@ -758,6 +777,8 @@ export function createService(
     const already = db.prepare('SELECT number FROM journal_entries WHERE reversal_of = ?').get(orig.id) as Row | undefined;
     if (already) return new ApiError(409, 'already_reversed', `Entry ${orig.number} was already reversed by entry ${already.number}`);
     if (orig.reversalOf) return new ApiError(409, 'is_reversal', 'A reversing entry cannot itself be reversed');
+    const cleared = reconcile.reversalProblem(orig.id);
+    if (cleared) return cleared;
     if (!isoDate.safeParse(date).success) return new ApiError(422, 'validation_failed', 'Invalid date', [{ path: 'date', message: 'Use a real date written YYYY-MM-DD' }]);
     if (isPeriodClosed(date)) return new ApiError(422, 'period_closed', `Period ${keyOf(date)} is closed. Post in an open period, or reopen this one first.`);
     if (orig.source !== 'year_end_close') {
@@ -1307,8 +1328,25 @@ export function createService(
 
   // ---------- journal entries made on behalf of sales documents ----------
   type SysLine = { accountId: string; debit: bigint; credit: bigint; memo?: string };
+  /** KP-1b: the database refuses more document entries, and closing a period, while an entry made for a document has no document (migration 53). This says it first, in plain words. */
+  function unfinishedDocumentEntry(): ApiError | null {
+    const r = db.prepare(
+      `SELECT e.number FROM document_entry_tickets t JOIN journal_entries e ON e.id = t.entry_id
+       WHERE t.rowid = (SELECT MAX(rowid) FROM document_entry_tickets) AND t.rowid > (SELECT last_old FROM document_ticket_floor)
+         AND NOT EXISTS (SELECT 1 FROM document_links WHERE entry_id = t.entry_id)`).get() as Row | undefined;
+    return r ? new ApiError(409, 'document_entry_incomplete', `A journal entry${r.number ? ` (number ${r.number})` : ''} made for a document has no document. Nothing more can be made for a document until Check my books has been looked at.`) : null;
+  }
+  function closeProblem(key: string): ApiError | null {
+    const r = db.prepare(
+      `SELECT e.number FROM document_entry_tickets t JOIN journal_entries e ON e.id = t.entry_id
+       WHERE substr(e.date, 1, 7) = ? AND t.rowid > (SELECT last_old FROM document_ticket_floor)
+         AND NOT EXISTS (SELECT 1 FROM document_links WHERE entry_id = t.entry_id) LIMIT 1`).get(key) as Row | undefined;
+    return r ? new ApiError(409, 'document_entry_incomplete', `Period ${key} has a journal entry${r.number ? ` (number ${r.number})` : ''} made for a document that has no document, so it cannot be closed. Run Check my books.`) : null;
+  }
   /** Creates and posts the journal entry behind a document. Only the sales code calls this. */
   function createSystemEntry(p: { date: string; memo: string; source: string; lines: SysLine[]; reversalOf?: string }): string {
+    if (p.reversalOf) { const cleared = reconcile.reversalProblem(p.reversalOf); if (cleared) throw cleared; } // a line of it was cleared against a bank statement
+    const unfinished = unfinishedDocumentEntry(); if (unfinished) throw unfinished;
     const id = randomUUID();
     db.prepare(
       `INSERT INTO journal_entries(id, date, memo, status, reversal_of, source, created_by, device_id, created_at)
@@ -1390,11 +1428,18 @@ export function createService(
     }) as any,
   });
 
+  const recurringTimer = createRecurringTimer({
+    db, tx, validate, log, actor, requirePerm: (p) => requirePerm(p), now,
+    runAsSystem: asSystem, runDue: () => productivity.api.runRecurring() as any,
+  });
+
   const dataio = createDataIo({
     db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any, logoForPdf: () => logo.forPdf(),
     ops: () => ({
       createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
       createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, postEntry, previewEntry,
+      createTaxRate: sales.api.createTaxRate, recordPayment: sales.api.recordPayment, recordBillPayment: payables.api.recordBillPayment,
+      createCreditMemoDraft: sales.api.createCreditMemoDraft, postCreditMemo: sales.api.postCreditMemo, createVendorCreditDraft: payables.api.createVendorCreditDraft, postVendorCredit: payables.api.postVendorCredit,
       trialBalance, incomeStatement, balanceSheet, cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary,
       arAging: sales.api.arAging, apAging: payables.api.apAging,
     }) as any,
@@ -1406,6 +1451,7 @@ export function createService(
     arAging: (asOf) => sales.api.arAging(asOf), apAging: (asOf) => payables.api.apAging(asOf),
     period: (key) => dashboardPeriod(key),
     bankUndecided: () => bank.undecidedCount(),
+    bankReversed: () => bank.reversedCount(),
     recurringDue: () => (productivity.api.listRecurring() as { due: number }[]).reduce((a, t) => a + t.due, 0),
   });
 
@@ -1432,10 +1478,23 @@ export function createService(
     ops: () => ({ createDraft, deleteDraft, createAccount }),
   });
 
+  const reconcile = createReconcile({ db, tx, validate, log, actor, requirePerm, now, today, getSettings });
+
   const payables = createPayables({
     db, tx, validate, log, actor, requirePerm, now, today, getSettings, createSystemEntry, createVoidEntry, requireOpenPeriod, isPeriodClosed,
     createAccount: (i) => createAccount(i) as { id: string },
   });
+
+  const controlClearing = createControlClearing({
+    db, tx, validate, log, actor, requirePerm: (p) => requirePerm(p), now, today, getSettings: () => getSettings() as any, createSystemEntry, createVoidEntry, isPeriodClosed,
+    createAccount: (i) => createAccount(i) as { id: string },
+    ops: () => ({
+      createInvoiceDraft: sales.api.createInvoiceDraft as any, postInvoice: sales.api.postInvoice as any, voidInvoice: (id, i) => sales.api.voidDocument('invoice', id, i),
+      createBillDraft: payables.api.createBillDraft as any, postBill: payables.api.postBill as any, voidBill: (id, i) => payables.api.voidPurchase('bill', id, i),
+    }),
+  });
+
+  const checkPrinting = createChecks({ db, tx, validate, log, actor, requirePerm, now, getSettings, getBillPayment: payables.api.getBillPayment });
 
   // Dropping a vendor's bill: read it, find or make the vendor, make a draft bill, attach the file. It uses the same functions a person's click does.
   const billScan = createBillScan({
@@ -1501,6 +1560,7 @@ export function createService(
 
   function trialBalance(input: unknown = {}) {
     const q = parseQuery(input);
+    accrualOnly(q.basis, 'trial balance');
     const rows = balances({ to: q.asOf, excludeClosing: q.preClosing });
     let td = 0n;
     let tc = 0n;
@@ -1593,8 +1653,48 @@ export function createService(
     };
   }
 
+  /**
+   * The entries behind one account's cash-basis figure (MI-100). Revenue and expense: the entries and payment shares that make up the
+   * cash income statement's figure for the account. Balance sheet accounts: the ledger plus, on a sales tax account, the one line that
+   * takes out the tax on invoices not yet paid. Receivables, the allowance and payables are not on the cash balance sheet, so they have no
+   * cash-basis ledger. Always one account, since a whole cash-basis ledger would not be one the books keep.
+   */
+  type LedgerOut = { basis: 'accrual' | 'cash'; from: string; to: string; accounts: LedgerAccount[] };
+  function cashGeneralLedger(accountId: string | undefined, from: string, to: string): LedgerOut {
+    if (!accountId) throw new ApiError(422, 'validation_failed', 'Choose one account. The cash basis is shown for the entries behind a single figure, not as a whole ledger.', [{ path: 'accountId', message: 'Required with the cash basis' }]);
+    const acc = db.prepare('SELECT type, normal_balance AS normal FROM accounts WHERE id = ?').get(accountId) as Row;
+    if (acc.type === 'revenue' || acc.type === 'expense') return { basis: 'cash', from, to, accounts: [reports.api.cashLedger(accountId, { from, to })] };
+    const dayBefore = (d: string) => new Date(Date.parse(d + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+    const end = reports.api.cashAdjustment(to);
+    if ([end.receivablesId, end.allowanceId, end.payablesId].includes(accountId))
+      throw new ApiError(422, 'validation_failed', 'This account is not on the cash-basis balance sheet: unpaid receivables and unpaid payables are left out until money moves. Choose the accrual basis to see its entries.', [{ path: 'accountId', message: 'Not on the cash basis' }]);
+    const base = generalLedger({ accountId, from, to, preClosing: false }) as LedgerOut;
+    const a = base.accounts[0];
+    // the tax on unpaid invoices the cash basis leaves out of a sales tax (liability) account, as the cash balance sheet does
+    const unpaidAt = (d: string) => (acc.type === 'liability' ? reports.api.cashAdjustment(d).unpaidTax.get(accountId) ?? 0n : 0n);
+    const uTo = unpaidAt(to);
+    const uFrom = unpaidAt(dayBefore(from));
+    const move = uTo - uFrom;
+    const credit = acc.normal === 'credit';
+    // every running balance moves with the opening balance, which the unpaid tax of the day before the start takes down
+    const lines = a.lines.map((l) => ({ ...l, balance: toCanonical(parseAmount(l.balance) - uFrom) }));
+    const open = parseAmount(a.openingBalance) - uFrom;
+    const running = parseAmount(a.closingBalance) - uTo;
+    let td = parseAmount(a.totalDebit);
+    let tc = parseAmount(a.totalCredit);
+    if (move !== 0n) {
+      const fall = move > 0n; // the normal balance goes down by what is still unpaid, up by what has since been paid
+      const amt = fall ? move : -move;
+      const debit = (credit ? fall : !fall) ? amt : 0n;
+      const cr = debit === 0n ? amt : 0n;
+      td += debit; tc += cr;
+      lines.push({ date: to, entryNumber: 0, entryId: null, memo: 'Sales tax on invoices not yet paid, which the cash basis counts only when it is collected', lineMemo: '', source: 'cash_basis_adjustment', debit: toCanonical(debit), credit: toCanonical(cr), balance: toCanonical(running) });
+    }
+    return { basis: 'cash', from, to, accounts: [{ ...a, lines, openingBalance: toCanonical(open), closingBalance: toCanonical(running), activity: toCanonical(running - open), totalDebit: toCanonical(td), totalCredit: toCanonical(tc) }] };
+  }
+
   /** Every posted line of an account in a date range, with opening, running and closing balances. */
-  function generalLedger(input: unknown = {}) {
+  function generalLedger(input: unknown = {}): LedgerOut {
     const q = parseQuery(input);
     const t = today();
     const to = q.to ?? t;
@@ -1603,6 +1703,7 @@ export function createService(
     if (from > to) throw new ApiError(422, 'validation_failed', 'The start date is after the end date', [{ path: 'from', message: 'Must not be after the end date' }]);
     if (q.accountId && !db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(q.accountId))
       throw new ApiError(404, 'not_found', 'Account not found');
+    if (q.basis === 'cash') return cashGeneralLedger(q.accountId, from, to);
     const opening = new Map(balances({ before: from, excludeClosing: noClosing }).map((r) => [r.id, r.balance]));
     const accounts = [];
     for (const a of balances({}).filter((r) => !q.accountId || r.id === q.accountId)) {
@@ -1635,7 +1736,7 @@ export function createService(
         totalDebit: toCanonical(td), totalCredit: toCanonical(tc), closingBalance: toCanonical(running),
       });
     }
-    return { from, to, accounts };
+    return { basis: 'accrual', from, to, accounts };
   }
 
   // ---------- fiscal years ----------
@@ -1732,6 +1833,7 @@ export function createService(
     if (plan.closed) throw new ApiError(409, 'already_closed', `Fiscal year ${plan.label} is already closed`);
     if (plan.blockers.length)
       throw new ApiError(422, 'cannot_close_year', plan.blockers[0].message, plan.blockers.map((b: any) => ({ path: b.code, message: b.message })));
+    const unfinished = closeProblem(plan.lastKey); if (unfinished) throw unfinished;
     tx(() => {
       const lastKey: string = plan.lastKey;
       if (isPeriodClosed(`${lastKey}-01`)) {
@@ -1888,6 +1990,9 @@ export function createService(
 
     sales.addChecks(add);
     payables.addChecks(add);
+    controlClearing.addChecks(add);
+    checkPrinting.addChecks(add);
+    reconcile.addChecks(add);
     reports.addChecks(add);
     productivity.addChecks(add);
     profile.addChecks(add);
@@ -1951,7 +2056,14 @@ export function createService(
     checkBooks,
     ...sales.api,
     ...payables.api,
+    ...controlClearing.api,
+    ...checkPrinting.api,
+    /** Takes (or finds) the check number of a posted bill payment, records the print in the change log, and returns what the check PDF is made from. */
+    printBillPaymentCheck: (id: string, input: unknown) => checkPrinting.print(id, input),
     ...productivity.api,
+    ...recurringTimer.api,
+    /** One look at this company file by the engine host's timer (never reachable from a request). Does nothing while the timer is off. */
+    recurringTimerTick: () => recurringTimer.tick(),
     ...profile.api,
     ...logo.api,
     ...allowance.api,
@@ -2000,6 +2112,7 @@ export function createService(
     ...dashboard.api,
     ...dataio.api,
     ...bank.api,
+    ...reconcile.api,
     ...mail.api,
     /** Posting a bill read from mail: say plainly why it waits for its sender to be confirmed (the database refuses the same thing on its own, for every way of posting). */
     postBill: (id: string) => { requirePerm('sales.write'); mail.refuseUnconfirmedBill(id); return payables.api.postBill(id); },

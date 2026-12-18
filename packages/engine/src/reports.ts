@@ -13,9 +13,15 @@
 //    expense until it is applied to a document. Write-offs have no effect until cash does.
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { allocate, parseAmount, toCanonical } from '../../shared/src/index.ts';
+import { accrualOnly } from './basis.ts';
+import { allocate, formatDocNumber, parseAmount, toCanonical } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
+/** One account's entries as a ledger shows them. Shared by the general ledger and the cash-basis drill-down. */
+export type LedgerAccount = {
+  accountId: string; code: string; name: string; type: string; normalBalance: string; openingBalance: string; closingBalance: string; activity: string; totalDebit: string; totalCredit: string;
+  lines: { date: string; entryNumber: number; entryId: string | null; memo: string; lineMemo: string; source: string; debit: string; credit: string; balance: string }[];
+};
 export type Bal = { id: string; code: string; name: string; type: string; normal: string; archived: boolean; debit: bigint; credit: bigint; balance: bigint };
 type Period = { from: string; to: string };
 
@@ -70,6 +76,7 @@ export function createReports(ctx: ReportsCtx) {
   // ================================================================= cash flow
   type CfLine = { accountId: string | null; code: string; name: string; amount: string; kind: 'net_income' | 'change' };
   function cashFlow(input: unknown = {}) {
+    accrualOnly((input as Row | null)?.basis, 'cash flow statement');
     const { from, to } = period(input);
     const cls = classes();
     const act = balances({ from, to, excludeClosing: true });
@@ -143,6 +150,7 @@ export function createReports(ctx: ReportsCtx) {
 
   // ================================================================= sales tax summary
   function salesTaxSummary(input: unknown = {}) {
+    accrualOnly((input as Row | null)?.basis, 'sales tax summary');
     const { from, to } = period(input);
     type Acc = { sales: bigint; salesTax: bigint; credits: bigint; creditTax: bigint };
     const zero = (): Acc => ({ sales: 0n, salesTax: 0n, credits: 0n, creditTax: 0n });
@@ -205,7 +213,11 @@ export function createReports(ctx: ReportsCtx) {
   }
 
   // ================================================================= cash-basis income statement
-  type Ev = { date: string; delta: bigint };
+  /** One money movement that settles (or takes back) part of a document. The entry and the words are what a drill-down shows. */
+  type Ev = { date: string; delta: bigint; entryId?: string | null; note?: string };
+  /** One share of revenue or expense recognised on the cash basis, with the entry that moved the money. The drill-down lists these. */
+  type TraceRow = { accountId: string; date: string; amount: bigint; entryId: string | null; note: string };
+  type Trace = { rows: TraceRow[]; doc: string };
   type Component = { accountId: string | null; weight: bigint };
 
   /**
@@ -213,7 +225,7 @@ export function createReports(ctx: ReportsCtx) {
    * so that a fully settled document recognises exactly its lines, with no rounding drift.
    */
   type TaxSplit = { into: Map<string, bigint>; accounts: { id: string; weight: bigint }[] };
-  function recognise(components: Component[], total: bigint, events: Ev[], places: number, p: Period, sign: bigint, into: Map<string, bigint>, taxSplit?: TaxSplit) {
+  function recognise(components: Component[], total: bigint, events: Ev[], places: number, p: Period, sign: bigint, into: Map<string, bigint>, taxSplit?: TaxSplit, trace?: Trace) {
     if (components.length === 0 || components.reduce((a, c) => a + c.weight, 0n) === 0n) return;
     const sorted = [...events].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const weights = components.map((c) => c.weight);
@@ -227,7 +239,12 @@ export function createReports(ctx: ReportsCtx) {
       const step = 10n ** BigInt(6 - places);
       const parts = allocate(cum, weights, cum % step === 0n ? places : 6);
       if (ev.date >= p.from && ev.date <= p.to)
-        components.forEach((c, i) => { if (c.accountId) into.set(c.accountId, (into.get(c.accountId) ?? 0n) + sign * (parts[i] - prev[i])); });
+        components.forEach((c, i) => {
+          if (!c.accountId) return;
+          const share = sign * (parts[i] - prev[i]);
+          into.set(c.accountId, (into.get(c.accountId) ?? 0n) + share);
+          if (trace && share !== 0n) trace.rows.push({ accountId: c.accountId, date: ev.date, amount: share, entryId: ev.entryId ?? null, note: `${trace.doc}: ${ev.note ?? ''}` });
+        });
       prev = parts;
       if (ev.date <= p.to) lastTax = parts[parts.length - 1]!;
     }
@@ -246,20 +263,35 @@ export function createReports(ctx: ReportsCtx) {
     return { into, accounts: [...by].map(([id2, weight]) => ({ id: id2, weight })) };
   }
 
-  /** Revenue and expense per account recognised when money moves in the period (and, if asked, the tax collected per tax account). */
-  function recognition(p: Period, taxCollected?: Map<string, bigint>) {
+  /** Revenue and expense per account recognised when money moves in the period (and, if asked, the tax collected per tax account, and each share traced to the entry that moved the money). */
+  function recognition(p: Period, taxCollected?: Map<string, bigint>, rows?: TraceRow[]) {
     const rec = new Map<string, bigint>();
     const places = (n: number) => (Number.isInteger(n) && n >= 0 && n <= 6 ? n : 6);
+    // the words of a drill-down line: document numbers as the company writes them (only looked up when a trace is wanted)
+    const st = rows ? db.prepare('SELECT invoice_prefix, payment_prefix, credit_memo_prefix, refund_prefix, bill_prefix, bill_payment_prefix, vendor_credit_prefix, vendor_refund_prefix FROM company_settings WHERE id = 1').get() as Row : {};
+    const numbers = (sql: string, prefix: string) => { const m = new Map<string, string>(); if (rows) for (const r of db.prepare(sql).all() as Row[]) m.set(r.id as string, formatDocNumber(prefix, r.number === null ? null : Number(r.number))); return m; };
+    const invNo = numbers('SELECT id, number FROM invoices', st.invoice_prefix);
+    const payNo = numbers('SELECT id, number FROM payments', st.payment_prefix);
+    const cmNo = numbers('SELECT id, number FROM credit_memos', st.credit_memo_prefix);
+    const rfdNo = numbers('SELECT id, number FROM refunds', st.refund_prefix);
+    const billNo = numbers('SELECT id, number FROM bills', st.bill_prefix);
+    const bpayNo = numbers('SELECT id, number FROM bill_payments', st.bill_payment_prefix);
+    const vcNo = numbers('SELECT id, number FROM vendor_credits', st.vendor_credit_prefix);
+    const vrfdNo = numbers('SELECT id, number FROM vendor_refunds', st.vendor_refund_prefix);
+    const traceOf = (doc: string | undefined): Trace | undefined => (rows && doc ? { rows, doc } : undefined);
 
     // sales: payments and applied deposits settle an invoice; refunds of a credit memo undo some revenue
-    const payVoid = new Map((db.prepare("SELECT p.id, (SELECT date FROM journal_entries WHERE id = p.void_entry_id) AS d FROM payments p WHERE p.status = 'voided'").all() as Row[]).map((r) => [r.id as string, r.d as string]));
+    const payInfo = new Map((db.prepare("SELECT p.id, p.entry_id AS entry, p.void_entry_id AS void_entry, (SELECT date FROM journal_entries WHERE id = p.void_entry_id) AS d FROM payments p WHERE p.status = 'voided'").all() as Row[]).map((r) => [r.id as string, r]));
+    const payEntry = new Map((db.prepare('SELECT id, entry_id FROM payments').all() as Row[]).map((r) => [r.id as string, r.entry_id as string | null]));
     const invEvents = new Map<string, Ev[]>();
-    for (const a of db.prepare("SELECT invoice_id, kind, source_id, CAST(amount AS TEXT) AS amount, date, status, voided_at FROM applications WHERE kind IN ('payment','deposit')").all() as Row[]) {
+    for (const a of db.prepare("SELECT invoice_id, kind, source_id, CAST(amount AS TEXT) AS amount, date, status, voided_at, entry_id, void_entry_id FROM applications WHERE kind IN ('payment','deposit')").all() as Row[]) {
       const list = invEvents.get(a.invoice_id) ?? [];
       const amt = BigInt(a.amount);
-      list.push({ date: a.date, delta: amt });
-      const undone = a.status === 'voided' ? dateOf(a.voided_at) : payVoid.get(a.source_id) ?? null;
-      if (undone) list.push({ date: undone < a.date ? a.date : undone, delta: -amt });
+      const what = `${a.kind === 'deposit' ? 'deposit from payment' : 'payment'} ${payNo.get(a.source_id) ?? ''}`.trim();
+      list.push({ date: a.date, delta: amt, entryId: a.entry_id ?? payEntry.get(a.source_id) ?? null, note: a.kind === 'deposit' ? `${what} applied` : `${what} received` });
+      const pv = payInfo.get(a.source_id);
+      const undone = a.status === 'voided' ? dateOf(a.voided_at) : (pv?.d as string | undefined) ?? null;
+      if (undone) list.push({ date: undone < a.date ? a.date : undone, delta: -amt, entryId: (a.status === 'voided' ? a.void_entry_id : pv?.void_entry) ?? null, note: `${what} taken back (${a.status === 'voided' ? 'unapplied' : 'payment voided'})` });
       invEvents.set(a.invoice_id, list);
     }
     for (const inv of db.prepare("SELECT id, amount_decimals, CAST(total AS TEXT) AS total FROM invoices WHERE status IN ('posted','voided')").all() as Row[]) {
@@ -267,13 +299,13 @@ export function createReports(ctx: ReportsCtx) {
       if (!ev) continue;
       const lines = db.prepare('SELECT revenue_account_id AS acc, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM invoice_lines WHERE invoice_id = ? ORDER BY line_no').all(inv.id) as Row[];
       const comps: Component[] = [...lines.map((l) => ({ accountId: l.acc as string | null, weight: BigInt(l.net) })), { accountId: null, weight: lines.reduce((a, l) => a + BigInt(l.tax), 0n) }];
-      recognise(comps, BigInt(inv.total), ev, places(Number(inv.amount_decimals)), p, 1n, rec, taxCollected && taxSplitOf('invoice_lines', 'invoice_id', inv.id, taxCollected));
+      recognise(comps, BigInt(inv.total), ev, places(Number(inv.amount_decimals)), p, 1n, rec, taxCollected && taxSplitOf('invoice_lines', 'invoice_id', inv.id, taxCollected), traceOf(`invoice ${invNo.get(inv.id) ?? ''}`));
     }
     const cmEvents = new Map<string, Ev[]>();
-    for (const r of db.prepare(`SELECT source_id, CAST(amount AS TEXT) AS amount, date, status, (SELECT date FROM journal_entries WHERE id = r.void_entry_id) AS void_date FROM refunds r WHERE source_kind = 'credit_memo'`).all() as Row[]) {
+    for (const r of db.prepare(`SELECT id, source_id, CAST(amount AS TEXT) AS amount, date, status, entry_id, void_entry_id, (SELECT date FROM journal_entries WHERE id = r.void_entry_id) AS void_date FROM refunds r WHERE source_kind = 'credit_memo'`).all() as Row[]) {
       const list = cmEvents.get(r.source_id) ?? [];
-      list.push({ date: r.date, delta: BigInt(r.amount) });
-      if (r.status === 'voided' && r.void_date) list.push({ date: r.void_date < r.date ? r.date : r.void_date, delta: -BigInt(r.amount) });
+      list.push({ date: r.date, delta: BigInt(r.amount), entryId: r.entry_id, note: `refund ${rfdNo.get(r.id) ?? ''}`.trim() });
+      if (r.status === 'voided' && r.void_date) list.push({ date: r.void_date < r.date ? r.date : r.void_date, delta: -BigInt(r.amount), entryId: r.void_entry_id, note: `refund ${rfdNo.get(r.id) ?? ''} voided`.trim() });
       cmEvents.set(r.source_id, list);
     }
     for (const cm of db.prepare("SELECT id, amount_decimals, CAST(total AS TEXT) AS total FROM credit_memos WHERE status IN ('posted','voided')").all() as Row[]) {
@@ -281,40 +313,87 @@ export function createReports(ctx: ReportsCtx) {
       if (!ev) continue;
       const lines = db.prepare('SELECT revenue_account_id AS acc, CAST(net AS TEXT) AS net, CAST(tax AS TEXT) AS tax FROM credit_memo_lines WHERE credit_memo_id = ? ORDER BY line_no').all(cm.id) as Row[];
       const comps: Component[] = [...lines.map((l) => ({ accountId: l.acc as string | null, weight: BigInt(l.net) })), { accountId: null, weight: lines.reduce((a, l) => a + BigInt(l.tax), 0n) }];
-      recognise(comps, BigInt(cm.total), ev, places(Number(cm.amount_decimals)), p, -1n, rec, taxCollected && taxSplitOf('credit_memo_lines', 'credit_memo_id', cm.id, taxCollected));
+      recognise(comps, BigInt(cm.total), ev, places(Number(cm.amount_decimals)), p, -1n, rec, taxCollected && taxSplitOf('credit_memo_lines', 'credit_memo_id', cm.id, taxCollected), traceOf(`credit memo ${cmNo.get(cm.id) ?? ''}`));
     }
 
     // purchases: payments and applied prepayments settle a bill; refunds of a vendor credit undo some expense
-    const bpVoid = new Map((db.prepare("SELECT p.id, (SELECT date FROM journal_entries WHERE id = p.void_entry_id) AS d FROM bill_payments p WHERE p.status = 'voided'").all() as Row[]).map((r) => [r.id as string, r.d as string]));
+    const bpInfo = new Map((db.prepare("SELECT p.id, p.entry_id AS entry, p.void_entry_id AS void_entry, (SELECT date FROM journal_entries WHERE id = p.void_entry_id) AS d FROM bill_payments p WHERE p.status = 'voided'").all() as Row[]).map((r) => [r.id as string, r]));
+    const bpEntry = new Map((db.prepare('SELECT id, entry_id FROM bill_payments').all() as Row[]).map((r) => [r.id as string, r.entry_id as string | null]));
     const billEvents = new Map<string, Ev[]>();
-    for (const a of db.prepare("SELECT bill_id, kind, source_id, CAST(amount AS TEXT) AS amount, date, status, voided_at FROM bill_applications WHERE kind IN ('payment','prepayment')").all() as Row[]) {
+    for (const a of db.prepare("SELECT bill_id, kind, source_id, CAST(amount AS TEXT) AS amount, date, status, voided_at, entry_id, void_entry_id FROM bill_applications WHERE kind IN ('payment','prepayment')").all() as Row[]) {
       const list = billEvents.get(a.bill_id) ?? [];
       const amt = BigInt(a.amount);
-      list.push({ date: a.date, delta: amt });
-      const undone = a.status === 'voided' ? dateOf(a.voided_at) : bpVoid.get(a.source_id) ?? null;
-      if (undone) list.push({ date: undone < a.date ? a.date : undone, delta: -amt });
+      const what = `${a.kind === 'prepayment' ? 'prepayment from payment' : 'payment'} ${bpayNo.get(a.source_id) ?? ''}`.trim();
+      list.push({ date: a.date, delta: amt, entryId: a.entry_id ?? bpEntry.get(a.source_id) ?? null, note: a.kind === 'prepayment' ? `${what} applied` : `${what} made` });
+      const pv = bpInfo.get(a.source_id);
+      const undone = a.status === 'voided' ? dateOf(a.voided_at) : (pv?.d as string | undefined) ?? null;
+      if (undone) list.push({ date: undone < a.date ? a.date : undone, delta: -amt, entryId: (a.status === 'voided' ? a.void_entry_id : pv?.void_entry) ?? null, note: `${what} taken back (${a.status === 'voided' ? 'unapplied' : 'payment voided'})` });
       billEvents.set(a.bill_id, list);
     }
     for (const b of db.prepare("SELECT id, amount_decimals, CAST(total AS TEXT) AS total FROM bills WHERE status IN ('posted','voided')").all() as Row[]) {
       const ev = billEvents.get(b.id);
       if (!ev) continue;
       const lines = db.prepare('SELECT account_id AS acc, CAST(net AS TEXT) AS net FROM bill_lines WHERE bill_id = ? ORDER BY line_no').all(b.id) as Row[];
-      recognise(lines.map((l) => ({ accountId: l.acc as string, weight: BigInt(l.net) })), BigInt(b.total), ev, places(Number(b.amount_decimals)), p, 1n, rec);
+      recognise(lines.map((l) => ({ accountId: l.acc as string, weight: BigInt(l.net) })), BigInt(b.total), ev, places(Number(b.amount_decimals)), p, 1n, rec, undefined, traceOf(`bill ${billNo.get(b.id) ?? ''}`));
     }
     const vcEvents = new Map<string, Ev[]>();
-    for (const r of db.prepare("SELECT source_id, CAST(amount AS TEXT) AS amount, date, status, (SELECT date FROM journal_entries WHERE id = r.void_entry_id) AS void_date FROM vendor_refunds r WHERE source_kind = 'vendor_credit'").all() as Row[]) {
+    for (const r of db.prepare("SELECT id, source_id, CAST(amount AS TEXT) AS amount, date, status, entry_id, void_entry_id, (SELECT date FROM journal_entries WHERE id = r.void_entry_id) AS void_date FROM vendor_refunds r WHERE source_kind = 'vendor_credit'").all() as Row[]) {
       const list = vcEvents.get(r.source_id) ?? [];
-      list.push({ date: r.date, delta: BigInt(r.amount) });
-      if (r.status === 'voided' && r.void_date) list.push({ date: r.void_date < r.date ? r.date : r.void_date, delta: -BigInt(r.amount) });
+      list.push({ date: r.date, delta: BigInt(r.amount), entryId: r.entry_id, note: `vendor refund ${vrfdNo.get(r.id) ?? ''}`.trim() });
+      if (r.status === 'voided' && r.void_date) list.push({ date: r.void_date < r.date ? r.date : r.void_date, delta: -BigInt(r.amount), entryId: r.void_entry_id, note: `vendor refund ${vrfdNo.get(r.id) ?? ''} voided`.trim() });
       vcEvents.set(r.source_id, list);
     }
     for (const c of db.prepare("SELECT id, amount_decimals, CAST(total AS TEXT) AS total FROM vendor_credits WHERE status IN ('posted','voided')").all() as Row[]) {
       const ev = vcEvents.get(c.id);
       if (!ev) continue;
       const lines = db.prepare('SELECT account_id AS acc, CAST(net AS TEXT) AS net FROM vendor_credit_lines WHERE vendor_credit_id = ? ORDER BY line_no').all(c.id) as Row[];
-      recognise(lines.map((l) => ({ accountId: l.acc as string, weight: BigInt(l.net) })), BigInt(c.total), ev, places(Number(c.amount_decimals)), p, -1n, rec);
+      recognise(lines.map((l) => ({ accountId: l.acc as string, weight: BigInt(l.net) })), BigInt(c.total), ev, places(Number(c.amount_decimals)), p, -1n, rec, undefined, traceOf(`vendor credit ${vcNo.get(c.id) ?? ''}`));
     }
     return rec;
+  }
+
+  /** The SQL that keeps, out of the posted entries, what the cash basis counts as posted (manual entries and the like): never what payments recognise instead. */
+  const CASH_BASE_FILTER = `AND e.source <> 'year_end_close'
+         AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
+         AND NOT EXISTS (SELECT 1 FROM allowance_adjustments x WHERE x.entry_id = e.id OR x.entry_id = e.reversal_of)`; // the last line: an estimate of bad debts is not a cash event
+
+  /**
+   * The entries behind one revenue or expense account's cash-basis figure: the manual entries and the like that count as posted, and each
+   * share a payment (or a deposit applied, or one taken back) recognised, each with the entry that moved the money. They come to exactly
+   * the figure the cash-basis income statement shows for the account; write-offs are not here because nothing was paid.
+   */
+  function cashLedger(accountId: string, p: Period): LedgerAccount {
+    const acc = db.prepare("SELECT id, code, name, type, normal_balance FROM accounts WHERE id = ? AND type IN ('revenue','expense')").get(accountId) as Row | undefined;
+    if (!acc) throw new ApiError(404, 'not_found', 'Account not found');
+    const credit = acc.normal_balance === 'credit';
+    type Line = { date: string; entryNumber: number; entryId: string | null; memo: string; lineMemo: string; source: string; debit: bigint; credit: bigint };
+    const out: Line[] = [];
+    for (const r of db.prepare(
+      `SELECT e.date, e.number, e.id AS entry_id, e.memo, e.source, l.memo AS line_memo, CAST(l.debit AS TEXT) AS debit, CAST(l.credit AS TEXT) AS credit
+       FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' LEFT JOIN journal_entries o ON o.id = e.reversal_of
+       WHERE l.account_id = ? AND e.date >= ? AND e.date <= ? ${CASH_BASE_FILTER} ORDER BY e.date, e.number, l.line_no`).all(accountId, p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[])
+      out.push({ date: r.date, entryNumber: Number(r.number), entryId: r.entry_id, memo: r.memo, lineMemo: r.line_memo, source: r.source, debit: BigInt(r.debit), credit: BigInt(r.credit) });
+    const rows: TraceRow[] = [];
+    recognition(p, undefined, rows);
+    const numberOf = db.prepare('SELECT number FROM journal_entries WHERE id = ?');
+    for (const t of rows.filter((x) => x.accountId === accountId)) {
+      const n = t.entryId ? (numberOf.get(t.entryId) as Row | undefined)?.number : undefined;
+      out.push({ date: t.date, entryNumber: n === undefined ? 0 : Number(n), entryId: t.entryId, memo: t.note, lineMemo: '', source: 'cash_settlement',
+        // revenue is a credit and expense a debit when positive; a share taken back goes the other way
+        debit: (credit ? t.amount < 0n : t.amount > 0n) ? (t.amount < 0n ? -t.amount : t.amount) : 0n,
+        credit: (credit ? t.amount > 0n : t.amount < 0n) ? (t.amount < 0n ? -t.amount : t.amount) : 0n });
+    }
+    out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.entryNumber - b.entryNumber));
+    let running = 0n; let td = 0n; let tc = 0n;
+    const lines = out.map((l) => {
+      td += l.debit; tc += l.credit;
+      running += credit ? l.credit - l.debit : l.debit - l.credit;
+      return { date: l.date, entryNumber: l.entryNumber, entryId: l.entryId, memo: l.memo, lineMemo: l.lineMemo, source: l.source, debit: toCanonical(l.debit), credit: toCanonical(l.credit), balance: toCanonical(running) };
+    });
+    return {
+      accountId: acc.id as string, code: acc.code as string, name: acc.name as string, type: acc.type as string, normalBalance: acc.normal_balance as string,
+      openingBalance: '0', lines, activity: toCanonical(running), totalDebit: toCanonical(td), totalCredit: toCanonical(tc), closingBalance: toCanonical(running),
+    };
   }
 
   function cashIncome(input: unknown = {}) {
@@ -325,9 +404,7 @@ export function createReports(ctx: ReportsCtx) {
       `SELECT a.id, a.code, a.name, a.type, a.normal_balance, CAST(COALESCE(SUM(l.debit),0) AS TEXT) AS d, CAST(COALESCE(SUM(l.credit),0) AS TEXT) AS c
        FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted' JOIN accounts a ON a.id = l.account_id
        LEFT JOIN journal_entries o ON o.id = e.reversal_of
-       WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? AND e.source <> 'year_end_close'
-         AND NOT (e.source IN (${marks(ACCRUAL_DOC_SOURCES)}) OR (e.source = 'void' AND o.source IN (${marks(ACCRUAL_DOC_SOURCES)})))
-         AND NOT EXISTS (SELECT 1 FROM allowance_adjustments x WHERE x.entry_id = e.id OR x.entry_id = e.reversal_of) -- an estimate of bad debts is not a cash event
+       WHERE a.type IN ('revenue','expense') AND e.date >= ? AND e.date <= ? ${CASH_BASE_FILTER}
        GROUP BY a.id`).all(p.from, p.to, ...ACCRUAL_DOC_SOURCES, ...ACCRUAL_DOC_SOURCES) as Row[];
     const amount = new Map<string, bigint>();
     const meta = new Map<string, { code: string; name: string; type: string }>();
@@ -432,5 +509,5 @@ export function createReports(ctx: ReportsCtx) {
     add('sales_tax_ties', 'Sales tax per rate agrees with the tax accounts', off.length === 0, off.length === 0 ? 'Tax on documents equals the tax accounts.' : `These tax accounts disagree with the documents: ${off.join(', ')}.`);
   }
 
-  return { api: { cashFlow, equityStatement, salesTaxSummary, cashIncome, cashAdjustment, cashFlowProblem }, addChecks };
+  return { api: { cashFlow, equityStatement, salesTaxSummary, cashIncome, cashLedger, cashAdjustment, cashFlowProblem }, addChecks };
 }

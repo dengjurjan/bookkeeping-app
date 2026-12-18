@@ -12,7 +12,7 @@ import { AiSettings } from './AiSettings.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
 import { confirmBox } from './Confirm';
-import { formatAmount, formatCompact, TAX_CATEGORIES, TAX_GROUPS } from '@shared';
+import { formatAmount, formatCompact, TAX_CATEGORIES, TAX_GROUPS, accentProblem, accentOnDark, isHex6 } from '@shared';
 import {
   api, ApiFailure, getToken, setToken, takePendingSignIn, SHOW_DEV_PANEL,
   type Account, type AuditRow, type BalanceSheet, type BookCheck, type CompanyInfo, type DevLog, type Entry, type GeneralLedger, type IncomeStatement, type Issue,
@@ -29,9 +29,9 @@ import { appAdmin } from './appAdmin.ts';
 import { StartLogin } from './Setup.tsx';
 import { AllowanceSetting } from './Allowance.tsx';
 import { BillWriteOffSetting } from './BillWriteOff.tsx';
-import { AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
+import { AccrualOnly, AgingView, Customers, Documents, Payments, TaxRates } from './Sales.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
-import { Attachments, DataScreen, Recurring } from './Productivity.tsx';
+import { Attachments, CreateFilesField, DataScreen, FilesNotAttached, Recurring, useCreateFiles } from './Productivity.tsx';
 import { BankScreen } from './Bank.tsx';
 import { useFit } from './fit.ts';
 import { HealthScreen, useHealth } from './Health.tsx';
@@ -154,12 +154,12 @@ export function App() {
   return (
     <>
       <LinkBanner status={away} />
-      <LiveProvider meId={boot.session.user!.id}><Main key={epoch} session={boot.session} spoke={spoke}
+      <div inert={reauth /* behind the sign-in-again overlay nothing can be reached by keyboard or screen reader */}><LiveProvider meId={boot.session.user!.id}><Main key={epoch} session={boot.session} spoke={spoke}
         onSwitchUser={() => { appAdmin.clear(); setToken(null); forceLogin.current = true; void start(); }}
         onSignedOut={() => { setToken(null); void start(); }}
-        onReboot={() => { forceLogin.current = false; setToken(takePendingSignIn()); appAdmin.allowSilent(); void start(); }} /></LiveProvider>
+        onReboot={() => { forceLogin.current = false; setToken(takePendingSignIn()); appAdmin.allowSilent(); void start(); }} /></LiveProvider></div>
       {reauth && (
-        <div role="dialog" aria-modal="true" aria-label="Sign in again" style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(255,255,255,0.97)', overflow: 'auto' }}>
+        <div role="dialog" aria-modal="true" aria-label="Sign in again" ref={(el) => { if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>('input')?.focus(); }} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'var(--bg)', color: 'var(--ink)', overflow: 'auto' }}>
           <Login companyName={boot.session.companyName} onDone={() => { setReauth(false); toast('You were signed out while the server was away. Anything that was not saved was not kept.', 'warn'); }} onContinueAuto={() => {}} />
         </div>
       )}
@@ -184,11 +184,22 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   const go = useCallback((t: string, p?: unknown) => { setTab(t as Tab); setParams(p ?? null); }, []);
   const [devOpen, setDevOpen] = useState(false); // collapsed until someone opens it
   // The menu can be hidden to give the page the whole width. The choice is a convenience of this device, so it lives in the browser.
-  const [menuOpen, setMenuOpen] = useState(() => { try { return localStorage.getItem('menuOpen') !== 'no'; } catch { return true; } });
-  const setMenu = (open: boolean) => { setMenuOpen(open); try { localStorage.setItem('menuOpen', open ? 'yes' : 'no'); } catch { /* the choice just is not remembered */ } };
+  const [menuPref, setMenuPref] = useState(() => { try { return localStorage.getItem('menuOpen') !== 'no'; } catch { return true; } });
+  const setMenu = (open: boolean) => { setMenuPref(open); try { localStorage.setItem('menuOpen', open ? 'yes' : 'no'); } catch { /* the choice just is not remembered */ } };
+  // On a narrow window (a phone, or a page zoomed to 200% or more on a small screen) the menu stays folded to its icon column whatever was chosen, or it would leave no room
+  // for the page (WCAG 1.4.10, reflow). It opens over the page when pointed at or tabbed into, and the choice for wide windows is kept.
+  const [narrow, setNarrow] = useState(() => !!window.matchMedia?.('(max-width: 760px)')?.matches);
+  useEffect(() => {
+    const q = window.matchMedia?.('(max-width: 760px)');
+    if (!q?.addEventListener) return;
+    const on = () => setNarrow(q.matches);
+    q.addEventListener('change', on);
+    return () => q.removeEventListener('change', on);
+  }, []);
+  const menuOpen = menuPref && !narrow;
   const [appName, setAppName] = useState<AppName>(loadApp);
   const pickApp = (a: AppName) => { setAppName(a); saveApp(a); };
-  const toggleMenu = () => { setPeek(false); setMenu(!menuOpen); };
+  const toggleMenu = () => { if (narrow) { setPeek(!peek); return; } setPeek(false); setMenu(!menuPref); };
   // While the menu is folded to icons, pointing at it (or tabbing into it) opens it over the page for as long as it is needed; choosing a page folds it back.
   const [peek, setPeekNow] = useState(false);
   const peekTimer = useRef<number | undefined>(undefined);
@@ -240,9 +251,21 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   // Branding comes from settings, not from code.
   useEffect(() => {
     if (!settings) return;
-    document.documentElement.style.setProperty('--accent', settings.accentColor);
-    document.documentElement.style.setProperty('--accent-fill', settings.accentColor); // the chosen brand colour is also the primary button's colour
+    // The brand colour is the primary button's fill under white text, and the colour of links and the chosen menu entry. On the light theme it is used as it is
+    // (the engine refuses one that cannot be read). On the dark theme a link in that colour could not be read on the dark card, so the text colour is lightened until it can
+    // (the button keeps the brand colour). A colour saved before the rule that fails on the light theme is darkened the same way, so nothing is ever unreadable.
+    const dark = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const c = settings.accentColor;
+      if (!isHex6(c)) return;
+      const root = document.documentElement.style;
+      root.setProperty('--accent', dark?.matches ? accentOnDark(c) : c);
+      root.setProperty('--accent-fill', c);
+    };
+    apply();
+    dark?.addEventListener?.('change', apply);
     document.title = settings.productName;
+    return () => dark?.removeEventListener?.('change', apply);
   }, [settings]);
 
   const [extraCrumbs, setExtraCrumbs] = useState<ExtraCrumbs | null>(null);
@@ -555,15 +578,18 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
   // The revision this draft had when it was opened here: a save made over someone else's change is refused rather than replacing it.
   const rev = useRef(entry?.rev ?? 0);
   const [conflict, setConflict] = useState<string | null>(null);
+  const cf = useCreateFiles('journal_entry');
   const save = async (andPost: boolean) => {
     setConflict(null);
+    let kept = false;
     const ok = await run(async () => {
       const saved = entry
         ? await api<Entry>('PUT', `/api/entries/${entry.id}`, { ...body, baseRev: rev.current })
         : await api<Entry>('POST', '/api/entries', body);
+      if (!entry && !await cf.afterSave(saved.id, andPost)) { kept = true; return; } // saved, but a file did not go: the dialog says so and keeps the draft
       if (andPost) await api<Entry>('POST', `/api/entries/${saved.id}/post`);
     });
-    if (ok) onClose();
+    if (ok && !kept) onClose();
   };
   const del = async () => { if (entry && await confirmBox('Delete this draft?') && await run(() => api('DELETE', `/api/entries/${entry.id}`))) onClose(); };
   const reverse = async () => {
@@ -604,6 +630,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !locked && !postBlock) { e.preventDefault(); void save(true); }
   };
 
+  if (cf.kept) return <FilesNotAttached cf={cf} noun="journal entry" onOpen={(id) => onOpen(id)} finish={async (id, andPost) => { if (andPost) await api<Entry>('POST', `/api/entries/${id}/post`); onClose(); }} />;
   return (
     <div className="entryeditor" onKeyDown={onKey}>
       {entry && <SlideoutActions>
@@ -678,6 +705,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
             </>) : <span className="muted">Fill in the lines to see totals{preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}</span>}
         </div>
       </div>
+      {!locked && !entry && canWrite && <CreateFilesField cf={cf} />}
       {posted && entry?.reversedBy !== null && entry?.reversedBy !== undefined && <div className="banner warn" style={{ marginTop: 16 }}>This entry was reversed by entry {entry.reversedBy}.</div>}
       </div>
       {correcting && posted && canWrite && entry && !entry.reversalOf && entry.reversedBy === null && (
@@ -883,7 +911,7 @@ const REPORTS: [ReportTab, string][] = REPORT_SECTIONS.flatMap((s) => s.items.ma
 
 /** One report at a time; the menu or the landing page chooses which. */
 /** One account's entries behind a figure on a report, with the figure itself so the entries can prove they add up to it. */
-type LedgerQuery = { accountId: string; from?: string; to?: string; preClosing?: boolean; kind: 'activity' | 'balance'; expected: string };
+type LedgerQuery = { accountId: string; from?: string; to?: string; preClosing?: boolean; basis?: 'cash'; kind: 'activity' | 'balance'; expected: string };
 type LedgerCtx = { open: (entryId: string) => void; selected: string | null };
 type DrillRow = { accountId: string; code: string; name: string; amount: string };
 type Expand = { has: (id: string) => boolean; toggle: (id: string) => void };
@@ -952,7 +980,7 @@ const RowToggle = ({ open, onClick, children }: { open: boolean; onClick: () => 
 
 /** The entries of one account over the dates a report covers, shown inside the report. They come to the figure that was clicked, and the line below says so. */
 function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt: (v: string) => string }) {
-  const { data, error } = useReport<GeneralLedger>('/api/reports/general-ledger' + qs({ accountId: q.accountId, from: q.from, to: q.to, preClosing: q.preClosing ? '1' : undefined }));
+  const { data, error } = useReport<GeneralLedger>('/api/reports/general-ledger' + qs({ accountId: q.accountId, from: q.from, to: q.to, preClosing: q.preClosing ? '1' : undefined, basis: q.basis }));
   const acc = data?.accounts[0];
   if (error) return <Err msg={error} />;
   if (!acc) return <span className="muted">Loading…</span>;
@@ -964,8 +992,8 @@ function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt:
         <tbody>
           {q.kind === 'balance' && <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>}
           {acc.lines.map((l, i) => (
-            <tr key={i} className={'click' + (ledger.ctx.selected === l.entryId ? ' selected' : '')} aria-selected={ledger.ctx.selected === l.entryId} onClick={() => ledger.ctx.open(l.entryId)}>
-              <td>{fd(l.date)}</td><td>{l.entryNumber}</td><td>{l.lineMemo || l.memo}{l.source === 'year_end_close' && <> <span className="chip draft">year-end close</span></>}</td>
+            <tr key={i} className={l.entryId ? 'click' + (ledger.ctx.selected === l.entryId ? ' selected' : '') : undefined} aria-selected={l.entryId ? ledger.ctx.selected === l.entryId : undefined} onClick={l.entryId ? () => ledger.ctx.open(l.entryId!) : undefined}>
+              <td>{fd(l.date)}</td><td>{l.entryNumber || ''}</td><td>{l.lineMemo || l.memo}{l.source === 'year_end_close' && <> <span className="chip draft">year-end close</span></>}{l.source === 'cash_settlement' && <> <span className="chip draft">cash basis</span></>}{l.source === 'cash_basis_adjustment' && <> <span className="chip draft">cash basis</span></>}</td>
               <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
           ))}
           {acc.lines.length === 0 && <tr><td colSpan={6} className="muted">No entries in this period.</td></tr>}
@@ -983,7 +1011,7 @@ const Section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: strin
     <tr><td colSpan={3} style={{ paddingTop: 14 }}><b>{title}</b></td></tr>
     {rows.length === 0 && <tr><td colSpan={3} className="muted">None</td></tr>}
     {rows.map((r) => {
-      const can = !!ledger && r.accountId !== 'unclosed';
+      const can = !!ledger && r.accountId !== 'unclosed' && r.accountId !== 'timing';
       const open = can && ledger!.expand.has(r.accountId);
       return (
         <Fragment key={r.accountId}>
@@ -1001,8 +1029,8 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
   const expand = useExpand();
   const { data, error, refresh } = useReport<IncomeStatement>('/api/reports/income-statement' + qs(r));
   const cash = r.basis === 'cash';
-  // the ledger is kept on the accrual basis, so only accrual figures can be traced into it; closing entries are left out, as the statement leaves them out
-  const ledger: Ledger | undefined = cash || !data ? undefined : { ctx, expand, what: 'income statement', query: (row) => ({ accountId: row.accountId, from: data.from, to: data.to, preClosing: true, kind: 'activity', expected: row.amount }) };
+  // closing entries are left out, as the statement leaves them out; on the cash basis the entries are the ones that count (manual entries and each payment's share), and they come to the figure too
+  const ledger: Ledger | undefined = !data ? undefined : { ctx, expand, what: cash ? 'cash-basis income statement' : 'income statement', query: (row) => ({ accountId: row.accountId, from: data.from, to: data.to, preClosing: true, basis: cash ? 'cash' : undefined, kind: 'activity', expected: row.amount }) };
   return (
     <FitCard>
       <div className="row">
@@ -1043,8 +1071,7 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
   const [cash, setCash] = useState(false);
   const expand = useExpand();
   const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf, basis: cash ? 'cash' : undefined }));
-  // the ledger is kept on the accrual basis, so only accrual figures can be traced into it
-  const ledger: Ledger | undefined = cash ? undefined : data ? { ctx, expand, what: 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, kind: 'balance', expected: row.amount }) } : undefined;
+  const ledger: Ledger | undefined = data ? { ctx, expand, what: cash ? 'cash-basis balance sheet' : 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, basis: cash ? 'cash' : undefined, kind: 'balance', expected: row.amount }) } : undefined;
   return (
     <FitCard>
       <div className="row">
@@ -1079,7 +1106,7 @@ function TrialBalanceView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
   return (
     <FitCard>
       <div className="row">
-        <b>Trial balance</b><span className="spacer" />
+        <b>Trial balance</b><AccrualOnly why="It lists the ledger as posted." /><span className="spacer" />
         <label className="muted"><input type="checkbox" checked={pre} onChange={(e) => setPre(e.target.checked)} /> Before year-end closing</label>
         <label className="muted">As of <DateInput value={asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} /></label>
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
@@ -1108,8 +1135,8 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
   return (
     <FitCard>
       <div className="row">
-        <b>General ledger</b><span className="spacer" />
-        <Combobox value={accountId} onChange={(v) => setAccountId(v)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}{a.archived ? ' (archived)' : ''}</option>)}</Combobox>
+        <b>General ledger</b><AccrualOnly why="The ledger is kept on the accrual basis. On the income statement and balance sheet, the Cash basis tab shows the entries behind each cash-basis figure." /><span className="spacer" />
+        <Combobox value={accountId} ariaLabel="Account" onChange={(v) => setAccountId(v)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}{a.archived ? ' (archived)' : ''}</option>)}</Combobox>
         <label className="muted">From <DateInput value={r.from ?? data?.from ?? ''} onChange={(e) => setR({ ...r, from: e.target.value })} /></label>
         <label className="muted">To <DateInput value={r.to ?? data?.to ?? ''} onChange={(e) => setR({ ...r, to: e.target.value })} /></label>
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
@@ -1317,10 +1344,10 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
           <LogoSetting version={form.logoVersion} canEdit={canEdit} onChanged={(v) => { setForm((f) => ({ ...f, logoVersion: v })); setSaved((f) => ({ ...f, logoVersion: v })); onSaved({ ...saved, logoVersion: v }); }} />
         </SettingRow>
         {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
-        <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor')}>
+        <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor') ?? (isHex6(form.accentColor) ? accentProblem(form.accentColor) ?? undefined : undefined)}>
           <div className="row" style={{ gap: 8 }}>
-            <input type="color" aria-label="Pick the accent color" disabled={!canEdit} value={/^#[0-9a-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#2563eb'} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} />
-            <input placeholder="#2563eb" {...props('accentColor')} style={{ flex: 1, minWidth: 0 }} value={form.accentColor} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => commit('accentColor', 'Accent color')} onKeyDown={enterSaves} />
+            <input type="color" aria-label="Pick the accent color" disabled={!canEdit} value={/^#[0-9a-f]{6}$/i.test(form.accentColor) ? form.accentColor : '#2563eb'} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => { if (!(isHex6(form.accentColor) && accentProblem(form.accentColor))) void commit('accentColor', 'Accent color'); }} />
+            <input placeholder="#2563eb" {...props('accentColor')} className={iss('accentColor') || (isHex6(form.accentColor) && accentProblem(form.accentColor)) ? 'bad' : ''} style={{ flex: 1, minWidth: 0 }} value={form.accentColor} onChange={(e) => set('accentColor', e.target.value)} onBlur={() => { if (!(isHex6(form.accentColor) && accentProblem(form.accentColor))) void commit('accentColor', 'Accent color'); }} onKeyDown={(e) => { if (e.key === 'Enter' && isHex6(form.accentColor) && accentProblem(form.accentColor)) { e.preventDefault(); return; } enterSaves(e); }} />
           </div>
         </SettingRow>
       </div>}
@@ -1401,7 +1428,7 @@ function DevPanel() {
       <div className="body">
         {log.length === 0 && <div className="req">No calls yet.</div>}
         {log.map((l) => (
-          <div className="req" key={l.id} onClick={() => setOpen(open === l.id ? null : l.id)}>
+          <div className="req" key={l.id} role="button" tabIndex={0} aria-expanded={open === l.id} onClick={() => setOpen(open === l.id ? null : l.id)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(open === l.id ? null : l.id); } }}>
             <span className={'s' + String(l.status)[0]}>{l.status}</span> {l.method} {l.path} <span style={{ opacity: .5 }}>{l.ms}ms · {l.at.slice(11, 19)}</span>
             {open === l.id && <>
               {l.request !== undefined && <pre>request: {JSON.stringify(l.request, null, 2)}</pre>}

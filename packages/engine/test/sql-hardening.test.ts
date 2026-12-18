@@ -131,6 +131,7 @@ test('D5: the scan finds SQL interpolation and nothing outside the reviewed list
  */
 const REVIEWED: string[] = [
   "bank.ts: LINE_SQL",
+  "bank.ts: RULE_SQL",
   "bank.ts: STATEMENT_SQL",
   "bank.ts: chunk.map(() => '?').join(',')",
   "bank.ts: net",
@@ -171,13 +172,13 @@ const REVIEWED: string[] = [
   "productivity.ts: parentTable(a.parent_kind)",
   "productivity.ts: parentTable(r.doc_kind)",
   "productivity.ts: table",
+  "reports.ts: CASH_BASE_FILTER", // a fixed string of SQL with bound ? marks only (the cash-basis filter shared by the statement and its drill-down)
   "reports.ts: CONTROL_SQL",
   "reports.ts: cond",
   "reports.ts: dateCol",
   "reports.ts: fk",
   "reports.ts: head",
   "reports.ts: lines",
-  "reports.ts: marks(ACCRUAL_DOC_SOURCES)",
   "reports.ts: table", // one of two literal table names in a typed union (taxSplitOf)
   "sales.ts: CUSTOMER_SQL",
   "sales.ts: DOC_COLS[kind]",

@@ -43,7 +43,7 @@ export const takePendingSignIn = (): string | null => { const t = pendingSignIn;
 const notify = (kind: 'auth' | 'company') => window.dispatchEvent(new Event(`books:${kind}`));
 
 /** File actions (list, open, new, backups, restore, delete) need the Administrator's proof, which the engine hands out at the start-up login. */
-const FILE_ACTION = /^\/api\/company\/(files$|new$|open$|backups|restore$|delete$)/;
+const FILE_ACTION = /^\/api\/company\/(files$|new$|open$|backups|restore$|delete$|recovery-seed\/(new|confirm)$)/;
 /** The proof for file actions: the one held, or a fresh one asked for with the Administrator's name and password kept in this window's memory. */
 export async function adminProof(fresh = false): Promise<string | null> {
   if (!fresh && appAdmin.proof()) return appAdmin.proof();
@@ -60,7 +60,7 @@ export async function adminProof(fresh = false): Promise<string | null> {
 let stepUpAsk: ((wrong: boolean) => Promise<string | null>) | null = null;
 /** The dialog that asks for the person's own password registers itself here (see StepUp.tsx). */
 export const setStepUpAsk = (f: typeof stepUpAsk) => { stepUpAsk = f; };
-type Retry = { proof?: boolean; confirm?: string };
+type Retry = { proof?: boolean; confirm?: string; again?: boolean };
 
 export async function api<T>(method: string, path: string, body?: unknown, retry: Retry = {}): Promise<T> {
   const token = getToken();
@@ -73,6 +73,9 @@ export async function api<T>(method: string, path: string, body?: unknown, retry
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
+    // LP-2: a reading (GET) changes nothing, so when the connection was dropped once (an idle connection closed by the engine just as it was reused)
+    // it is asked again once, quietly. Anything that writes is never repeated: the person is told, and nothing is done twice.
+    if (method === 'GET' && !retry.again) { await new Promise((r) => setTimeout(r, 300)); return api<T>(method, path, body, { ...retry, again: true }); }
     throw new ApiFailure('offline', 'Cannot reach the engine. Is it running?');
   }
   const data = await res.json().catch(() => null);
@@ -157,6 +160,9 @@ export type Settings = {
   payablesAccountsLocked?: boolean;
 };
 export type Account = { id: string; code: string; name: string; type: string; normalBalance: string; archived: boolean; hasHistory: boolean; hasBalance: boolean; isRetainedEarnings: boolean; cashFlow: 'cash' | 'operating' | 'investing' | 'financing' | null; taxCategory: string | null; isControl: boolean };
+/** The accounts money can move through: active asset accounts marked as bank or cash (cash flow class "cash"), apart from the ones the documents control. The engine and the database refuse any other. */
+export const bankAccounts = (accounts: Account[], ...apart: (string | null | undefined)[]) => accounts.filter((a) => a.type === 'asset' && a.cashFlow === 'cash' && !a.archived && !apart.includes(a.id));
+export const NO_BANK_HINT = 'There is no bank or cash account yet. In Accounts, add one (tick “This is a bank or cash account”) or set an asset account’s cash flow to cash.';
 export type Line = { id: string; lineNo: number; accountId: string; accountCode: string; accountName: string; debit: string; credit: string; memo: string };
 export type Entry = {
   /** The revision this record had when it was read; sent back with an edit so the engine can tell the screen is out of date (see Live.tsx). */
@@ -174,9 +180,9 @@ export type BalanceSheet = {
 export type LedgerAccount = {
   accountId: string; code: string; name: string; type: string; normalBalance: string; openingBalance: string; closingBalance: string; activity: string;
   totalDebit: string; totalCredit: string;
-  lines: { date: string; entryNumber: number; entryId: string; memo: string; lineMemo: string; source: string; debit: string; credit: string; balance: string }[];
+  lines: { date: string; entryNumber: number; entryId: string | null; memo: string; lineMemo: string; source: string; debit: string; credit: string; balance: string }[];
 };
-export type GeneralLedger = { from: string; to: string; accounts: LedgerAccount[] };
+export type GeneralLedger = { basis?: 'accrual' | 'cash'; from: string; to: string; accounts: LedgerAccount[] };
 export type YearClose = {
   startYear: number; label: string; start: string; end: string; closed: boolean; closedAt: string | null; closingEntryNumber: number | null;
   blockers: { code: string; message: string }[]; lines: { accountId: string; code: string; name: string; debit: string; credit: string }[];
@@ -249,6 +255,21 @@ export type Aging = {
   reconciliation: { invoicesTotal: string; creditMemoCredit: string; receivablesLedger: string; receivablesAgrees: boolean; unappliedPayments: string; depositsLedger: string; depositsAgree: boolean };
 };
 
+// KP-2: hand-posted receivable and payable balances moved onto customers or vendors (control clearings)
+export type ClearingSide = 'receivable' | 'payable';
+export type HandLine = { lineId: string; entryId: string; entryNumber: number | null; date: string; memo: string; otherAccounts: string; amount: string; clearedBy: string | null };
+export type ClearingOptions = {
+  side: ClearingSide; controlAccount: { id: string; code: string; name: string }; ledger: string; subledger: string; unassigned: string;
+  handLines: HandLine[]; lastHandDate: string | null; clearingAccount: { code: string; name: string; exists: boolean; problem: string | null }; today: string;
+};
+export type ClearingProblem = { code: string; path: string; message: string };
+export type ClearingProof = { rows: { key: string; label: string; before: string; after: string; same: boolean }[]; ties: boolean };
+export type ClearingPreview = { valid: boolean; ties: boolean; amount: string | null; problems: ClearingProblem[]; proof: ClearingProof | null };
+export type ClearingListItem = {
+  id: string; number: number; label: string; side: ClearingSide; mode: 'lines' | 'residual'; date: string; amount: string; reason: string; status: 'posted' | 'voided';
+  voidedAt: string | null; voidReason: string | null; documentCount: number;
+};
+
 /** Fetches a file the engine serves, with the sign-in token, as a blob the page can show. */
 export async function fetchFile(path: string): Promise<Blob> {
   const token = getToken();
@@ -308,6 +329,12 @@ export type BillPayment = {
   accountId: string; accountName: string; amount: string; status: string; applied: string; refunded: string; remainder: string; voidReason: string | null;
   applications?: { id: string; kind: string; amount: string; date: string; billId: string; billLabel: string; counted: boolean; canUnapply: boolean }[]; refunds?: VendorRefundRow[];
 };
+/** What the Print check dialog shows (all from the engine). */
+export type BillPaymentCheck = {
+  paymentId: string; label: string; payee: string; date: string; amount: string; amountInWords: string | null; accountId: string; accountName: string;
+  check: { number: number; status: 'issued' | 'voided'; issuedAt: string; timesPrinted: number } | null;
+  nextNumber: number | null; canPrint: boolean; problem: string | null;
+};
 export type VendorDetail = Vendor & {
   openBills: Bill[]; credits: { prepayments: { id: string; label: string; date: string; remainder: string }[]; vendorCredits: { id: string; label: string; date: string; remainder: string }[] };
 };
@@ -347,6 +374,8 @@ export type RecurringTemplate = {
   mode: 'draft' | 'post'; active: boolean; status: 'active' | 'paused' | 'finished'; payload: Record<string, any>; occurrences: number; lastError: string | null; due: number; hasRuns: boolean;
 };
 export type RecurringRun = { id: string; date: string; docKind: string; docId: string; status: string; note: string; docExists: boolean };
+export type RecurringTimerRun = { id: string; at: string; status: 'ok' | 'problems' | 'stopped'; created: number; posted: number; drafted: number; failed: number; message: string; items: RunResult['created']; errors: RunResult['errors']; more: number };
+export type RecurringTimer = { enabled: boolean; enabledBy: { id: string; name: string } | null; enabledAt: string | null; lastCheckedAt: string | null; stopped: string | null; lastRun: RecurringTimerRun | null; recent: RecurringTimerRun[] };
 export type RunResult = { created: { templateId: string; name: string; date: string; docKind: string; docId: string; status: string; note: string }[]; errors: { templateId: string; name: string; date: string; message: string }[] };
 export type ImportInfo = Record<string, { columns: { name: string; required: boolean }[]; example: string; help: string }>;
 export type ImportResult = { kind: string; rows: number; created: number; committed: boolean; errors: { row: number; message: string }[]; preview: string[] };
@@ -369,13 +398,37 @@ export type BankPreview = {
 export type BankStatement = {
   id: string; accountId: string; account: string; accountType: string; source: string; filename: string; periodFrom: string; periodTo: string; opening: string; closing: string;
   lineCount: number; skippedCount: number; gapReason: string | null; importedAt: string; importedBy: string | null;
-  counts: { new: number; matched: number; drafted: number; ignored: number }; removable: boolean;
+  counts: { new: number; matched: number; drafted: number; ignored: number; reversed: number }; removable: boolean;
 };
 export type BankLine = {
   id: string; statementId: string; statement: string; accountId: string; seq: number; date: string; description: string; amount: string; balance: string | null;
   state: 'new' | 'matched' | 'drafted' | 'ignored'; note: string | null; decidedAt: string | null; decidedBy: string | null;
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string | null } | null;
-  entry: { id: string; number: number | null; status: string; fromReceipt: boolean } | null;
+  entry: { id: string; number: number | null; status: string; fromReceipt: boolean; reversed: boolean } | null;
+  /** needs a person: the entry made from this line was posted and then reversed */
+  attention: 'entry_reversed' | null;
+};
+export type BankRule = {
+  id: string; position: number; name: string; matchKind: 'contains' | 'starts_with' | 'equals'; text: string; direction: 'any' | 'in' | 'out'; minAmount: string | null; maxAmount: string | null;
+  bankAccountId: string | null; bankAccount: string | null; accountId: string; account: string; active: boolean; problem: string | null;
+};
+export type Reconciliation = {
+  id: string; accountId: string; account: string; statementDate: string; status: 'in_progress' | 'finished' | 'undone'; openingBalance: string; endingBalance: string; statementId: string | null;
+  clearedCount: number | null; cleared: string | null; difference: string | null; startedBy: string; startedAt: string; finishedBy: string | null; finishedAt: string | null;
+  undoneBy: string | null; undoneAt: string | null; undoReason: string | null;
+};
+export type ReconciliationLine = {
+  lineId: string; entryId: string; entryNumber: number; date: string; source: string; memo: string; amount: string; cleared: boolean; clearedLater: boolean;
+  suggestion: { bankLineId: string; date: string; description: string; linked: boolean } | null;
+};
+export type ReconciliationDetail = Reconciliation & {
+  openingEntered: boolean; canFinish: boolean; canUndo: boolean; undoProblem: string | null; lines: ReconciliationLine[];
+  totals: { cleared: string | null; clearedCount: number | null; unclearedCount: number; uncleared: string; ledgerBalance: string | null; difference: string | null };
+};
+export type ReconciliationDefaults = {
+  accountId: string; account: string; canReconcile: boolean; previous: { id: string; statementDate: string; endingBalance: string } | null; openingBalance: string | null; openingIsEntered: boolean;
+  inProgressId: string | null; statements: { id: string; filename: string; periodFrom: string; periodTo: string; opening: string; closing: string }[];
+  suggested: { statementId: string; statementDate: string; endingBalance: string } | null;
 };
 export type BankSuggestion = { kind: 'payment' | 'bill_payment' | 'receipt' | 'bill'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };
 

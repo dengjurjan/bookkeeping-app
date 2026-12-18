@@ -370,6 +370,31 @@ export const voidDocInput = z.object({
   reason: requiredText(200).pipe(z.string().min(3, 'Give a short reason (at least 3 characters)')),
 });
 
+/** KP-2: clearing a hand-posted receivable or payable balance onto customers or vendors. One action; the engine works out the amount and proves it ties. */
+export function controlClearingInput(places: number) {
+  return z.object({
+    side: z.enum(['receivable', 'payable']),
+    date: isoDate,
+    mode: z.enum(['lines', 'residual']),
+    /** mode "lines": the hand-posted lines of the control account to clear (each at most once) */
+    lineIds: z.array(z.string().min(1).max(64)).max(500).refine((a) => new Set(a).size === a.length, 'A line is listed twice').optional(),
+    /** mode "residual": the unowned balance the person saw; refused if it is not the figure the books hold now */
+    expectedAmount: z.string().max(40).optional(),
+    reason: requiredText(200),
+    documents: z.array(z.object({
+      partyId: z.string().min(1, 'Choose a customer or vendor').max(64),
+      reference: text(60).default(''),
+      description: text(200).default(''),
+      dueDate: isoDate.optional(),
+      amount: positiveAmount(places, 'The amount'),
+    })).min(1, 'Add at least one customer or vendor').max(200, 'At most 200 documents'),
+  }).superRefine((v, ctx) => {
+    if (v.mode === 'lines' && (!v.lineIds || v.lineIds.length === 0)) ctx.addIssue({ code: 'custom', path: ['lineIds'], message: 'Choose at least one line to clear' });
+    if (v.mode === 'residual' && v.lineIds && v.lineIds.length > 0) ctx.addIssue({ code: 'custom', path: ['lineIds'], message: 'Clearing the whole unowned balance takes no chosen lines' });
+  });
+}
+export type ControlClearingInput = z.infer<ReturnType<typeof controlClearingInput>>;
+
 // ---------------------------------------------------------------- purchases: vendors, bills, vendor credits, bill payments
 /** A vendor has the same details as a customer. */
 export const vendorInput = customerInput;
@@ -449,6 +474,8 @@ export const recurringInput = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 export type RecurringInput = z.infer<typeof recurringInput>;
+/** Switching the recurring timer of a company file on or off (KP-9). It is off until an owner switches it on. */
+export const recurringTimerInput = z.object({ enabled: z.boolean() }).strict();
 
 // ---- M10a: bank and card statements ----
 const column = z.number().int().min(0).max(60);
@@ -522,6 +549,21 @@ export const bankApplyInput = z.object({
     newAccountKey: z.string().min(1).max(120).optional(),
   })).min(1, 'Choose at least one line').max(5000),
 });
+// ---- matching rules for bank lines (KP-12): plain text comparisons that only suggest an account; there is no pattern kind on purpose
+export const bankRuleInput = z.object({
+  name: z.string().trim().min(1, 'Give the rule a name').max(80),
+  matchKind: z.enum(['contains', 'starts_with', 'equals']),
+  text: z.string().trim().min(2, 'Type at least two characters to look for').max(100, 'Use at most 100 characters'),
+  direction: z.enum(['any', 'in', 'out']).default('any'),
+  /** The size of the line (never negative; the direction says in or out). Left empty for no limit. */
+  minAmount: looseAmount.nullable().optional(),
+  maxAmount: looseAmount.nullable().optional(),
+  bankAccountId: z.string().min(1).max(64).nullable().optional(),
+  accountId: z.string().min(1, 'Choose the account to suggest').max(64),
+  active: z.boolean().default(true),
+});
+export type BankRuleInput = z.input<typeof bankRuleInput>;
+export const bankRuleOrderInput = z.object({ ids: z.array(z.string().min(1).max(64)).max(200) });
 export const bankIgnoreInput = z.object({ reason: z.string().trim().min(1, 'Say why this line is being ignored').max(200) });
 
 // ---- mail intake (PLAN.md section 15) ----
@@ -553,6 +595,30 @@ export const rejectCapturesInput = z.object({
 });
 export const mailSenderRuleInput = z.object({ address: mailAddress, rule: z.enum(['trusted', 'never']).nullable() });
 export const mailHeldQuery = z.object({ mailboxId: recordId });
+
+/** Printing the check of a bill payment: the number the account's next check should have (first use, or a new box of checks that starts higher), and a confirmed second print of a check already printed. */
+export const printCheckInput = z.object({
+  nextNumber: z.number().int('A check number is a whole number').min(1, 'A check number starts at 1').max(99_999_999, 'A check number has at most 8 digits').optional(),
+  reprint: z.boolean().optional(),
+});
+
+/** Bank reconciliation (KP-12 part B). Amounts are plain text read by the engine; the date is the statement's ending date. */
+export const reconcileStartInput = z.object({
+  accountId: z.string().min(1, 'Choose the bank or cash account').max(64),
+  /** Left out when a statement is named: its last date. */
+  statementDate: isoDate.optional(),
+  /** What the statement says the balance was on that date. Left out when a statement is named: its closing balance. */
+  endingBalance: looseAmount.optional(),
+  /** Only for the first reconciliation of an account: the balance already agreed with the bank before this one (zero when left out). Later ones start from the last. */
+  openingBalance: looseAmount.optional(),
+  statementId: z.string().min(1).max(64).optional(),
+});
+export const reconcileUpdateInput = z.object({ statementDate: isoDate.optional(), endingBalance: looseAmount.optional() });
+export const reconcileClearInput = z.object({
+  lineIds: z.array(z.string().min(1).max(64)).min(1, 'Choose at least one line').max(5000, 'At most 5000 lines at a time'),
+  cleared: z.boolean(),
+});
+export const reconcileUndoInput = z.object({ reason: z.string().trim().min(1, 'Say why this reconciliation is being undone').max(300, 'Use at most 300 characters') });
 
 /** The allowance for doubtful accounts: which account holds it (or none) and a percentage for each aging bucket. */
 export const billWriteOffSettingsInput = z.object({

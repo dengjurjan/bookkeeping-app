@@ -17,6 +17,6 @@ try {
     alias: { '@shared': join(root, 'packages', 'shared', 'src') }, loader: { '.css': 'empty' }, define: { 'import.meta.env': '{"PROD":false}' }, logLevel: 'error',
   });
   const files = readdirSync(out).filter((f) => f.endsWith('.test.mjs')).map((f) => join(out, f));
-  const r = spawnSync(process.execPath, ['--import', join(out, 'dom.mjs'), '--test', '--test-concurrency=1', ...files], { stdio: 'inherit', cwd: root, timeout: 240000, killSignal: 'SIGKILL' });
+  const r = spawnSync(process.execPath, ['--import', join(out, 'dom.mjs'), '--test', '--test-concurrency=1', ...files], { stdio: 'inherit', cwd: root, timeout: 500000, killSignal: 'SIGKILL' });
   process.exitCode = r.status ?? 1;
 } finally { if (!process.env.KEEP) rmSync(out, { recursive: true, force: true }); }

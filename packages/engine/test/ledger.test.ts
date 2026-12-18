@@ -139,6 +139,9 @@ test('settings: precision change is allowed, logged and warned about', () => {
   assert.match(r.warnings[0], /new entries only/);
   assert.throws(() => svc.updateSettings({ ...s, amountDecimals: 9 }), (e: any) => e.status === 422);
   assert.throws(() => svc.updateSettings({ ...s, accentColor: 'red' }), (e: any) => e.status === 422);
+  // a brand colour that white text and links cannot be read on is refused in plain words; a dark one is accepted
+  assert.throws(() => svc.updateSettings({ ...s, accentColor: '#ffcc00' }), (e: any) => e.status === 422 && /too light to read/.test(e.issues?.[0]?.message ?? ''));
+  assert.equal(svc.updateSettings({ ...s, accentColor: '#0b5cad' }).settings.accentColor, '#0b5cad');
   // old posted amount is untouched
   assert.equal(svc.listEntries('posted')[0].totalDebit, '10.25');
 });

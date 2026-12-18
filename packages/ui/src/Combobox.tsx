@@ -110,7 +110,7 @@ export function Combobox(props: ComboboxProps) {
 
   return (
     <>
-      <input ref={input} className={invalid ? 'combo bad' : 'combo'} aria-invalid={invalid || undefined} aria-describedby={invalid ? describedBy : undefined} role="combobox" id={elementId} title={title} autoFocus={autoFocus} aria-label={ariaLabel} aria-expanded={open} aria-controls={id} aria-autocomplete="list"
+      <input ref={input} className={invalid ? 'combo bad' : 'combo'} aria-invalid={invalid || undefined} aria-describedby={invalid ? describedBy : undefined} role="combobox" id={elementId} title={title} autoFocus={autoFocus} aria-label={ariaLabel} aria-expanded={open} aria-haspopup="listbox" aria-controls={open ? id : undefined} aria-autocomplete="list"
         aria-activedescendant={open && shown[active] ? `${id}-${active}` : undefined} disabled={disabled} style={{ ...style, width }} autoComplete="off" spellCheck={false}
         value={open ? query : current?.display ?? current?.label ?? ''} placeholder={open ? current?.display ?? current?.label : placeholder}
         onFocus={(e) => { e.target.select(); openList(); }}
@@ -119,7 +119,7 @@ export function Combobox(props: ComboboxProps) {
       {open && box && createPortal(
         <ul ref={list} id={id} role="listbox" className="combolist" onMouseDown={(e) => e.preventDefault()} // keep focus in the input so a click on the list does not close it first
           style={{ left: box.left, width: box.width, ...(box.up ? { bottom: window.innerHeight - box.top + 2 } : { top: box.top + 2 }) }}>
-          {shown.length === 0 && <li className="comboempty">Nothing matches “{query}”</li>}
+          {shown.length === 0 && <li role="presentation" className="comboempty">Nothing matches “{query}”</li>}
           {shown.map((o, i) => (
             <Fragment key={o.value}>
             {o.group && o.group !== shown[i - 1]?.group && <li role="presentation" className="combogroup">{o.group}</li>}

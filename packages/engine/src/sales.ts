@@ -4,6 +4,7 @@
 //  - The engine computes every amount. The screen only shows what is returned here.
 //  - Every action pre-checks, in plain language, what the database would otherwise refuse. The database enforces the same rules.
 //  - A posted document never changes. It can only be voided, and a void is a mirror journal entry.
+import { accrualOnly } from './basis.ts';
 import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
@@ -524,6 +525,10 @@ export function createSales(ctx: SalesCtx) {
     if (!isoDate.safeParse(date).success) return refuse(422, 'validation_failed', 'Invalid date', [{ path: 'date', message: 'Use a real date written YYYY-MM-DD' }]);
     if (date < (r[v.dateCol] as string)) return refuse(422, 'date_before_document', `A void cannot be dated before the ${v.label} (${r[v.dateCol]}).`);
     if (ctx.isPeriodClosed(date)) return refuse(422, 'period_closed', `Period ${date.slice(0, 7)} is closed. Void it on a date in an open period, or reopen that period.`);
+    if (kind === 'invoice') {
+      const part = db.prepare("SELECT c.number FROM control_clearing_documents d JOIN control_clearings c ON c.id = d.clearing_id WHERE d.doc_id = ? AND c.status = 'posted'").get(id) as Row | undefined;
+      if (part) return refuse(409, 'part_of_clearing', `This invoice was made by clearing a hand-posted balance (${formatDocNumber('CLR-', Number(part.number))}). Void that clearing instead: it voids its invoices together.`);
+    }
     if (kind === 'invoice' && (Number((db.prepare('SELECT COUNT(*) AS n FROM counted_applications WHERE invoice_id = ?').get(id) as Row).n) > 0
       || Number((db.prepare("SELECT COUNT(*) AS n FROM write_offs WHERE invoice_id = ? AND status = 'posted'").get(id) as Row).n) > 0))
       return refuse(409, 'has_applications', 'Payments, credits or write-offs have been applied to this invoice. Void or unapply those first.');
@@ -566,10 +571,12 @@ export function createSales(ctx: SalesCtx) {
     return b;
   }
   function assetAccount(id: string, path: string, what: string) {
-    const a = db.prepare('SELECT type, archived FROM accounts WHERE id = ?').get(id) as Row | undefined;
+    const a = db.prepare('SELECT code, name, type, archived, cash_flow FROM accounts WHERE id = ?').get(id) as Row | undefined;
     const st = getSettings();
     if (!a || a.type !== 'asset' || a.archived === 1 || id === st.receivablesAccountId)
       throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path, message: `${what} must be an active bank or cash account` }]);
+    if (a.cash_flow !== 'cash')
+      throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path, message: `${what} must be a bank or cash account. ${a.code} ${a.name} is not marked as one: open Accounts and set its cash flow to cash, or choose another account` }]);
   }
 
   /** What a payment would do: how much goes to invoices and how much stays as credit. Engine figures only. */
@@ -846,7 +853,8 @@ export function createSales(ctx: SalesCtx) {
 
   /** Who owes what, by how late. As of today, or as of an earlier date (what the books said on that day: documents dated after it do not
    *  exist yet, and a void counts only from the date of its own entry). The totals tie to the ledger on that date, and the report shows the proof. */
-  function arAging(asOfDate?: string) {
+  function arAging(asOfDate?: string, basis?: unknown) {
+    accrualOnly(basis, 'receivables aging');
     if (asOfDate && !isoDate.safeParse(asOfDate).success) throw refuse(422, 'validation_failed', 'Invalid date', [{ path: 'asOf', message: 'Use a real date written YYYY-MM-DD' }]);
     const t = today();
     const at = asOfDate && asOfDate < t ? asOfDate : t;
@@ -982,10 +990,14 @@ export function createSales(ctx: SalesCtx) {
         (SELECT COUNT(*) FROM invoices WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM credit_memos WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM payments WHERE void_entry_id = e.id)
         + (SELECT COUNT(*) FROM refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM write_offs WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM applications WHERE void_entry_id = e.id)
         + (SELECT COUNT(*) FROM bills WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM vendor_credits WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_payments WHERE void_entry_id = e.id)
-        + (SELECT COUNT(*) FROM vendor_refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_write_offs WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE void_entry_id = e.id) <> 1`).all() as Row[];
+        + (SELECT COUNT(*) FROM vendor_refunds WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_write_offs WHERE void_entry_id = e.id) + (SELECT COUNT(*) FROM bill_applications WHERE void_entry_id = e.id)
+        + (SELECT COUNT(*) FROM control_clearings WHERE void_entry_id = e.id) <> 1`).all() as Row[];
     const control = db.prepare(
       `SELECT DISTINCT e.number FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off')`).all(st.receivablesAccountId, st.depositsAccountId) as Row[];
+       WHERE e.status = 'posted' AND l.account_id IN (?, ?) AND e.source NOT IN ('void','invoice','payment','credit_memo','deposit_application','refund','write_off','control_clearing')
+         AND NOT (e.source IN ('manual','reversal') AND NOT EXISTS (SELECT 1 FROM journal_lines l2 WHERE l2.entry_id = e.id AND l2.account_id IN (?, ?)
+           AND NOT EXISTS (SELECT 1 FROM control_clearing_lines x JOIN control_clearings c ON c.id = x.clearing_id AND c.status = 'posted' WHERE x.line_id = l2.id)
+           AND NOT EXISTS (SELECT 1 FROM control_clearings c WHERE c.status = 'posted' AND c.mode = 'residual' AND c.side = 'receivable' AND c.date >= e.date AND l2.account_id = ?)))`).all(st.receivablesAccountId, st.depositsAccountId, st.receivablesAccountId, st.depositsAccountId, st.receivablesAccountId) as Row[];
     const probs = [wrongEntries > 0 ? `${wrongEntries} document(s) point at an entry of the wrong kind` : '', orphanEntries.length ? `entries without exactly one document: ${orphanEntries.map((r) => r.number).join(', ')}` : '',
       orphanVoids.length ? `void entries without exactly one document: ${orphanVoids.map((r) => r.number).join(', ')}` : '', control.length ? `other entries touch receivables or deposits: ${control.map((r) => r.number).join(', ')}` : ''].filter(Boolean);
     add('doc_entries', 'Every document and its journal entry belong together, and only documents touch receivables and deposits', probs.length === 0, probs.length ? probs.join('; ') : 'Documents and entries match one to one');

@@ -371,6 +371,13 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   'dfb63158e46950f31705d6ea0956896d28d93b60baf30c176cfdfc2206b495ee', // 45: tax-inclusive prices
   '6833cf9c5bd15a7778f8e3ce526fe3a905bd6cadcde84bd057a3f87e5498052d', // 46: draft emails of invoices and statements
   '783e4057499e4a440b46d583dc23829872437df0af3c26262cfa511a0f3ebd8a', // 47: bill write-offs
+  '7ecfbc30e59be73a97d5dc98c8be5ee8abb564ff3e7590297d53c6f0f1cf67cc', // 48: payments and refunds only through bank or cash accounts
+  '3e2d08861fd1c72abd793c172b08f1fde092ee9d6318eb25ec4301187d561dbe', // 49: printed checks and their number counters
+  'a9a77a59478663ef4f61254fc9444b0e53cab59e73aed20407fbbc8d52df6606', // 50: the recurring timer and its record of runs
+  '92d02f606ee48e80a11230bc93cad96be6ff7fa9c8a586e1cf80f496a64ad639', // 51: bank matching rules and the release of a reversed line
+  '90826e9419fde627bc99a2b4c75f3bede6cd6cbb5eec57ab80fc5a12353e0102', // 52: bank reconciliation
+  '8cad1dfd84c833114571b5b3a79d69f9a1026beb3f7e5e7489652e354d3f3643', // 53: an entry made for a document ends up with its document
+  '56fcccfef700a3691729ff24990e228cbf2d3e9e8a6f1a26b3f965b9ff5798c4', // 54: a hand-posted receivable or payable balance is cleared onto customers or vendors
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

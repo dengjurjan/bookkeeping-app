@@ -1,14 +1,14 @@
 // One confirmation dialog for the whole app, in place of the browser's own confirm(): the same look as every other dialog, focus on the safe choice
 // (Cancel), Esc and a click outside both mean "no". Call it like confirm, but await it: `if (await confirmBox('Delete X?')) …`.
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ModalHead } from './Modal.tsx';
+import { ModalHead, useModal } from './Modal.tsx';
 
 function Box({ message, label, danger, done }: { message: string; label: string; danger: boolean; done: (ok: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
+  useModal(ref);
   return (
-    <dialog ref={ref} className="modal confirm" aria-label={label} onCancel={(e) => { e.preventDefault(); done(false); }}
+    <dialog ref={ref} aria-modal="true" className="modal confirm" aria-label={label} onCancel={(e) => { e.preventDefault(); done(false); }}
       onMouseDown={(e) => { if (e.target === ref.current) done(false); }}>
       <ModalHead title="Are you sure?" onClose={() => done(false)} />
       <div className="modal-body">

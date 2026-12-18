@@ -10,7 +10,7 @@ import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile, downloadFilePost, fetchFile,
-  type Account, type AttachmentInfo, type Customer, type ImportInfo, type ImportResult, type Issue, type RecurringRun, type RecurringTemplate, type RunResult, type Vendor,
+  type Account, type AttachmentInfo, type Customer, type ImportInfo, type ImportResult, type Issue, type RecurringRun, type RecurringTemplate, type RecurringTimer, type RunResult, type Vendor,
 } from './api.ts';
 import { toast } from './Toast.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -62,6 +62,105 @@ function FilePreview({ file, onClose }: { file: AttachmentInfo; onClose: () => v
 
 /** Files a browser can show itself: PDFs, pictures and plain text. Word and Excel files can only be downloaded. */
 const canPreview = (a: AttachmentInfo) => a.contentType === 'application/pdf' || /^image\/(png|jpeg|gif|webp)$/.test(a.contentType) || a.contentType === 'text/plain';
+
+// ---- choosing files while a draft is first made (KP-9)
+
+/** The kinds the engine accepts (it checks again, and its answer is the one that counts). Used here only to say so before the draft is saved. */
+const CHOOSABLE = /\.(pdf|heic|png|jpe?g|gif|webp|txt|csv|json|docx?|xlsx?)$/i;
+const MAX_FILE = 10 * 1024 * 1024;
+type Unsent = { file: File; why: string };
+const whyOf = (e: unknown) => { let m = 'Unexpected error'; fail(e, (x) => { m = x; }); return m; };
+
+/**
+ * Files chosen in a "New ..." dialog. They are uploaded one by one right after the draft is saved, through the same route and rules as any
+ * attached file. If any cannot be uploaded the draft stays saved (never lost, never saved twice): the dialog shows what happened and offers
+ * another try, or opening the draft to attach the file later.
+ */
+export function useCreateFiles(kind: string) {
+  const [files, setFiles] = useState<File[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [kept, setKept] = useState<{ id: string; andPost: boolean; left: Unsent[] } | null>(null);
+  const add = (list: FileList | null) => {
+    if (!list?.length) return;
+    const msgs: string[] = [];
+    const next = [...files];
+    for (const f of Array.from(list)) {
+      if (f.size > MAX_FILE) msgs.push(`${f.name} is larger than 10 MB.`);
+      else if (f.size === 0) msgs.push(`${f.name} is empty.`);
+      else if (!CHOOSABLE.test(f.name)) msgs.push(`${f.name} is not a kind of file that can be attached (PDF, pictures, text, CSV, Word and Excel are).`);
+      else if (!next.some((x) => x.name === f.name && x.size === f.size)) next.push(f);
+    }
+    setFiles(next); setProblem(msgs.length ? msgs.join(' ') : null);
+  };
+  const remove = (i: number) => setFiles((fs) => fs.filter((_, j) => j !== i));
+  const send = async (id: string, list: File[]): Promise<Unsent[]> => {
+    const left: Unsent[] = [];
+    for (const f of list) {
+      try { await api('POST', '/api/attachments', { parentKind: kind, parentId: id, filename: f.name, contentBase64: await toBase64(f) }); }
+      catch (e) { left.push({ file: f, why: whyOf(e) }); }
+    }
+    return left;
+  };
+  /** After the draft was saved: sends the chosen files. True when all went (or none were chosen); false when some did not, and the dialog now says so. */
+  const afterSave = async (id: string, andPost: boolean): Promise<boolean> => {
+    if (files.length === 0) return true;
+    const left = await send(id, files);
+    if (left.length === 0) return true;
+    setKept({ id, andPost, left });
+    return false;
+  };
+  const retry = async () => {
+    if (!kept) return false;
+    const left = await send(kept.id, kept.left.map((l) => l.file));
+    if (left.length === 0) return true;
+    setKept({ ...kept, left });
+    return false;
+  };
+  return { files, add, remove, problem, kept, afterSave, retry };
+}
+export type CreateFiles = ReturnType<typeof useCreateFiles>;
+
+/** The "Files" part of a New dialog: what has been chosen so far, with a button to choose more. */
+export function CreateFilesField({ cf }: { cf: CreateFiles }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="card" aria-label="Files to attach">
+      <div className="row"><b>Files</b><span className="muted">{cf.files.length === 0 ? 'Optional: attached when the draft is saved' : `${cf.files.length} to attach when the draft is saved`}</span><span className="spacer" />
+        <input ref={input} type="file" multiple aria-label="Choose files to attach" style={{ display: 'none' }} onChange={(e) => { cf.add(e.target.files); if (input.current) input.current.value = ''; }} />
+        <button type="button" className="btn" onClick={() => input.current?.click()}>Attach a file</button></div>
+      <Err msg={cf.problem} />
+      {cf.files.length > 0 && <table style={{ marginTop: 6 }}><tbody>{cf.files.map((f, i) => (
+        <tr key={`${f.name}${f.size}`}><td>{f.name}</td><td className="muted">{kb(f.size)}</td>
+          <td className="num"><button type="button" data-icon="x" title="Remove" aria-label={`Remove ${f.name}`} className="btn" onClick={() => cf.remove(i)}>Remove</button></td></tr>))}
+      </tbody></table>}
+      <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>PDF, images, text, CSV, Word and Excel files up to 10 MB each.</p>
+    </div>
+  );
+}
+
+/** What the dialog shows when the draft was saved but a file could not be attached: plain words, the draft kept, and a way to try again. */
+export function FilesNotAttached({ cf, noun, onOpen, finish }: { cf: CreateFiles; noun: string; onOpen: (id: string) => void; finish: (id: string, andPost: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const k = cf.kept;
+  if (!k) return null;
+  const tryAgain = async () => {
+    setBusy(true); setError(null);
+    try { if (await cf.retry()) await finish(k.id, k.andPost); } catch (e) { fail(e, setError); } finally { setBusy(false); }
+  };
+  return (
+    <div role="alert">
+      <p><b>The {noun} was saved as a draft, but without {k.left.length === 1 ? 'its file' : 'these files'}.</b>{k.andPost ? ' It has not been posted.' : ''}</p>
+      <ul style={{ margin: '4px 0 8px', paddingLeft: 20 }}>{k.left.map((l) => <li key={`${l.file.name}${l.file.size}`}><b>{l.file.name}</b>: {l.why}</li>)}</ul>
+      <p className="muted">Try again to attach {k.left.length === 1 ? 'it' : 'them'}, or open the draft and attach {k.left.length === 1 ? 'it' : 'them'} from its Files tab.</p>
+      <Err msg={error} />
+      <ModalActions>
+        <button type="button" className="btn cancel" disabled={busy} onClick={() => onOpen(k.id)}>Open the draft without {k.left.length === 1 ? 'the file' : 'the files'}</button><span className="spacer" />
+        <button type="button" className="btn primary" disabled={busy} onClick={tryAgain}>{busy ? 'Trying…' : 'Try again'}</button>
+      </ModalActions>
+    </div>
+  );
+}
 
 /** `bare` leaves off the card around the list, for when it already sits in one (a slideout tab). */
 export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: string; id: string; perm?: 'sales.write' | 'entries.write'; bare?: boolean }) {
@@ -134,13 +233,14 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
   return (
     <>
       <h1 className="sronly">Recurring</h1>
-      <ListBar query={q} onQuery={setQ} what="templates" tip="Invoices, bills and journal entries that repeat. Nothing runs by itself: press Run when you want what is due to be created." />
+      <ListBar query={q} onQuery={setQ} what="templates" tip="Invoices, bills and journal entries that repeat. Press Run when you want what is due to be created, or let an owner switch on the automatic run below." />
       <Err msg={error ?? list.error} />
       {view === 'new' && (
         <Modal title="New recurring template" dismissible={false} onClose={() => setView(null)}>
           <TemplateForm id="new" accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => { list.reload(); setView(i); }} />
         </Modal>
       )}
+      <TimerCard due={dueTotal} onRan={() => list.reload()} />
       <div className="card">
         <div className="row"><b>{dueTotal === 0 ? 'Nothing is due' : `${dueTotal} due`}</b><span className="spacer" />
           <button className="btn primary" disabled={busy || dueTotal === 0 || (!canSales && !canEntries)} onClick={run}>{busy ? 'Running…' : 'Run what is due'}</button></div>
@@ -161,6 +261,43 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
         )}
       </FitCard>
     </>
+  );
+}
+
+const stamp = (at: string) => `${fd(at.slice(0, 10))} ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+
+/** The automatic run (KP-9): off until an owner switches it on, and always shows what it last did. The engine decides and does everything; this only shows it. */
+function TimerCard({ due, onRan }: { due: number; onRan: () => void }) {
+  const mayChange = useCan()('settings.manage');
+  const timer = useGet<RecurringTimer>('/api/recurring/timer');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const t = timer.data;
+  const change = async (enabled: boolean) => {
+    if (enabled && !await confirmBox(`Switch on the automatic run? About once an hour, while this program is running with this company open, it creates what is due from the templates below, exactly as "Run what is due" does: templates set to post will post without anyone looking, and the rest are saved as drafts. ${due > 0 ? `${due} ${due === 1 ? 'item is' : 'items are'} due now and will be created at the next check.` : 'Nothing is due now.'} Each run is written to the audit trail as the recurring timer and shown here. An owner can switch it off at any time.`, { label: 'Switch on' })) return;
+    setBusy(true); setError(null);
+    try { await api('PUT', '/api/recurring/timer', { enabled }); timer.reload(); onRan(); toast(enabled ? 'The automatic run is on.' : 'The automatic run is off.'); } catch (e) { fail(e, setError); } finally { setBusy(false); }
+  };
+  const last = t?.lastRun ?? null;
+  return (
+    <div className="card" aria-label="Automatic run">
+      <div className="row"><b>Run automatically</b>{t && <span className={'chip ' + (t.enabled && !t.stopped ? 'posted' : 'draft')}>{t.enabled ? (t.stopped ? 'stopped' : 'on') : 'off'}</span>}<span className="spacer" />
+        {t && (t.enabled
+          ? <button className="btn" disabled={busy || !mayChange} title={mayChange ? '' : 'Only an owner can change this'} onClick={() => change(false)}>Switch off</button>
+          : <button className="btn" disabled={busy || !mayChange} title={mayChange ? '' : 'Only an owner can change this'} onClick={() => change(true)}>Switch on…</button>)}</div>
+      <Err msg={error ?? timer.error} />
+      {t && !t.enabled && <p className="muted" style={{ margin: '6px 0 0' }}>Off. Nothing is created until someone presses Run what is due{mayChange ? '' : '; only an owner can switch the automatic run on'}.</p>}
+      {t?.enabled && !t.stopped && <p className="muted" style={{ margin: '6px 0 0' }}>On, switched on by {t.enabledBy?.name} on {fd(t.enabledAt!.slice(0, 10))}. About once an hour, while this program is running with this company open, what is due is created the way Run what is due does it. Nothing is created while the company is closed or locked.</p>}
+      {t?.stopped && <div className="banner err" style={{ marginTop: 8 }}>{t.stopped}</div>}
+      {t && (t.enabled || last) && <p style={{ margin: '6px 0 0' }}>{t.enabled && (t.lastCheckedAt ? <>Last checked {stamp(t.lastCheckedAt)}. </> : <span className="muted">Not checked yet. </span>)}
+        {last && last.status !== 'stopped' ? <>Last run {stamp(last.at)}: {last.message}.</> : !last ? <span className="muted">It has not created anything yet.</span> : null}</p>}
+      {t && last && last.status !== 'stopped' && (last.items.length > 0 || last.errors.length > 0) && (
+        <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+          {last.errors.map((e, i) => <li key={`e${i}`} className="muted"><b>{e.name}</b> stopped{e.date ? ` at ${fd(e.date)}` : ''}: {e.message}</li>)}
+          {last.items.slice(0, 8).map((c) => <li key={`${c.templateId}${c.date}`}>{c.name} {fd(c.date)}: {c.status}{c.note ? ` (${c.note})` : ''}</li>)}
+          {last.items.length > 8 && <li className="muted">and {last.items.length - 8 + last.more} more</li>}
+        </ul>)}
+    </div>
   );
 }
 
@@ -335,6 +472,7 @@ const REPORT_LABELS: Record<string, string> = {
 };
 const IMPORT_LABELS: Record<string, string> = {
   accounts: 'Chart of accounts', customers: 'Customers', vendors: 'Vendors', open_invoices: 'Open invoices (money owed to you)', open_bills: 'Open bills (money you owe)', journal_entries: 'Journal entries (as drafts)',
+  tax_rates: 'Sales tax rates', payments: 'Customer payments (against open invoices)', bill_payments: 'Vendor payments (against open bills)', credit_memos: 'Credit memos (owed to customers)', vendor_credits: 'Vendor credits (owed by vendors)',
 };
 
 /** Reads CSV text into rows: quoted fields, doubled quotes and line breaks inside quotes. */
@@ -431,12 +569,13 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
           <label className="muted">To (or as of) <DateInput value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></label>
           <label className="muted">Income statement and balance sheet <Combobox value={range.basis} onChange={(v) => setRange({ ...range, basis: v })}><option value="accrual">accrual basis</option><option value="cash">cash basis</option></Combobox></label>
         </div>
+        <p className="muted" style={{ margin: '0 0 10px' }}>The trial balance, cash flow statement, sales tax summary and the two aging reports are on the accrual basis only, whatever is chosen here.</p>
         <ExportRows names={names.data?.reports ?? []} about={REPORT_ABOUT} labels={REPORT_LABELS} can={can('data.export')} dl={(n) => dl(`/api/export/csv/${n}${qsFor(n) ? '?' + qsFor(n) : ''}`, `${n}.csv`)} dlAs={(n, f) => dl(`/api/export/report/${n}?format=${f}${qsFor(n) ? '&' + qsFor(n) : ''}`, `${n}.${f}`)} />
         </>}
       </FitCard>}
       {tab === 'full' && <div className="card">
         <b>Leave with everything</b>
-        <p className="muted" style={{ margin: '4px 0 10px' }}>One ZIP with every record as CSV, the complete audit trail, every attached file as it was stored, a README and a manifest that fingerprints each file. Readable without this program. Owners only.</p>
+        <p className="muted" style={{ margin: '4px 0 10px' }}>One ZIP with every record as CSV, the complete audit trail, every attached file and every imported bank statement file as it was stored, a README and a manifest that fingerprints each file. Readable without this program. Owners only.</p>
         <div className="row" style={{ alignItems: 'flex-end' }}>
           <div style={{ minWidth: 260 }}><label className="f">Password (optional)</label>
             <Field bare error={exportWeak ?? undefined}><PasswordInput autoComplete="new-password" placeholder="Leave empty for an unprotected ZIP" value={exportPw} onChange={(e) => setExportPw(e.target.value)} /></Field></div>

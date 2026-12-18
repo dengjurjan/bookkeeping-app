@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useFit } from './fit.ts';
 import { fd } from './dates.tsx';
 import { Combobox } from './Combobox.tsx';
-import { useGet } from './Sales.tsx';
+import { AccrualOnly, useGet } from './Sales.tsx';
 import { Notify } from './Toast.tsx';
 
 type Aging = { current: string; days1to30: string; days31to60: string; days61to90: string; over90: string };
@@ -12,7 +12,7 @@ type Dash = {
   receivables: Side; payables: Side;
   yearToDate: { revenue: string; expenses: string; netIncome: string };
   months: { month: string; revenue: string; expenses: string; netIncome: string }[];
-  attention: { draftDocuments: number; recurringDue: number; bankUndecided: number };
+  attention: { draftDocuments: number; recurringDue: number; bankUndecided: number; bankReversed: number };
 };
 type PeriodKey = 'this_month' | 'this_quarter' | 'this_year' | 'last_month' | 'last_quarter' | 'last_year';
 const PERIODS: { key: PeriodKey; label: string; group: string; noun: string }[] = [
@@ -206,11 +206,12 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
   if (d.payables.overdueCount > 0) items.push({ key: 'ap', text: <><b>{d.payables.overdueCount}</b> overdue bill{d.payables.overdueCount === 1 ? '' : 's'} ({fmt(d.payables.overdue)})</>, open: past ? undefined : () => go('reports', { report: 'ap' }), label: 'Payables aging' });
   if (d.attention.recurringDue > 0) items.push({ key: 'rec', text: <><b>{d.attention.recurringDue}</b> recurring item{d.attention.recurringDue === 1 ? '' : 's'} due to be created</>, open: () => go('recurring'), label: 'Open recurring' });
   if (d.attention.bankUndecided > 0) items.push({ key: 'bank', text: <><b>{d.attention.bankUndecided}</b> bank line{d.attention.bankUndecided === 1 ? '' : 's'} waiting for a decision</>, open: () => go('bank', { view: 'waiting' }), label: 'Open bank' });
+  if (d.attention.bankReversed > 0) items.push({ key: 'bankrev', text: <><b>{d.attention.bankReversed}</b> bank line{d.attention.bankReversed === 1 ? '' : 's'} whose entry was reversed</>, open: () => go('bank', { view: 'waiting' }), label: 'Open bank' });
   if (d.attention.draftDocuments > 0) items.push({ key: 'dr', text: <><b>{d.attention.draftDocuments}</b> draft{d.attention.draftDocuments === 1 ? '' : 's'} waiting to be posted</> });
   return (
     <div ref={frame} className="dashframe">
       <h1 className="sronly">Dashboard</h1>
-      <div className="row dashhead"><p className="sub">Posted figures as of {day(d.asOf)}. {past ? `Balances are those of that day; ${noun} runs ${day(d.period.from)} to ${day(d.period.to)}.` : `${cap(noun)} runs from ${day(d.period.from)}.`}</p><span className="spacer" /><label className="periodpick"><Combobox value={period} onChange={(v) => setPeriod(v as PeriodKey)} aria-label="Period" width={textWidth(PERIOD_OPTIONS.find((o) => o.value === period)!.display) + 3} options={PERIOD_OPTIONS} /></label><button className="iconbtn" onClick={reload} title="Refresh" aria-label="Refresh"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button></div>
+      <div className="row dashhead"><p className="sub">Posted figures as of {day(d.asOf)}. {past ? `Balances are those of that day; ${noun} runs ${day(d.period.from)} to ${day(d.period.to)}.` : `${cap(noun)} runs from ${day(d.period.from)}.`}</p><AccrualOnly why="Its figures come from the books as posted." /><span className="spacer" /><label className="periodpick"><Combobox value={period} onChange={(v) => setPeriod(v as PeriodKey)} aria-label="Period" width={textWidth(PERIOD_OPTIONS.find((o) => o.value === period)!.display) + 3} options={PERIOD_OPTIONS} /></label><button className="iconbtn" onClick={reload} title="Refresh" aria-label="Refresh"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button></div>
       <Notify kind="err" message={error} />
 
       <div className="tiles">

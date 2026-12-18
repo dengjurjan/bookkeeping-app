@@ -9,13 +9,24 @@ export function ModalActions({ children }: { children: React.ReactNode }) {
   return slot ? createPortal(children, slot) : null;
 }
 
+/** Opens the dialog as a modal (the rest of the page cannot be reached while it is open) and, when it goes away, puts the keyboard back on what had it before: the button that opened it.
+ *  What had the keyboard is read while drawing, before a field inside the dialog with autoFocus takes it. */
+export function useModal(ref: React.RefObject<HTMLDialogElement | null>) {
+  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+    return () => { if (before?.isConnected) before.focus(); };
+  }, [ref, before]);
+}
+
 /** A modal dialog on the browser's own <dialog>: it traps focus and is announced as a dialog. By default Esc and a click on the dimmed backdrop close it; a form that creates something is not dismissible, so only its own Cancel or Create button ends it and nothing typed is lost by accident. */
 export function Modal({ title, onClose, children, dismissible = true, wide = false, sharp = false }: { title: string; onClose: () => void; children: React.ReactNode; dismissible?: boolean; /** a roomier dialog for a form with several fields */ wide?: boolean; /** square corners, for the mail screens */ sharp?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [foot, setFoot] = useState<HTMLElement | null>(null);
-  useEffect(() => { const d = ref.current; if (d && !d.open) d.showModal(); }, []);
+  useModal(ref);
   return (
-    <dialog ref={ref} className={(wide ? 'modal wide' : 'modal') + (sharp ? ' sharp' : '')} aria-label={title} onCancel={(e) => { e.preventDefault(); if (dismissible) onClose(); }}
+    <dialog ref={ref} aria-modal="true" className={(wide ? 'modal wide' : 'modal') + (sharp ? ' sharp' : '')} aria-label={title} onCancel={(e) => { e.preventDefault(); if (dismissible) onClose(); }}
       onMouseDown={(e) => { if (dismissible && e.target === ref.current) onClose(); }}>
       <ModalHead title={title} onClose={dismissible ? onClose : undefined} />
       <FootSlot.Provider value={foot}><div className="modal-body">{children}</div></FootSlot.Provider>

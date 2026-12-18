@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 export type SlideoutTab = { id: string; label: string; disabled?: boolean; hint?: string };
@@ -29,6 +29,16 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
   const [presence, setPresence] = useState<HTMLElement | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const self = useRef<HTMLElement>(null);
+  const uid = useId();
+  // Opening a panel moves the keyboard into it (unless a field inside already took it), and closing it gives the keyboard back to what opened it,
+  // so a keyboard or screen-reader user is told something opened and is not left behind on the page.
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const el = self.current;
+    if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+    return () => { if (before?.isConnected && !document.querySelector('aside.slideout')) before.focus({ preventScroll: true }); };
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
@@ -39,7 +49,7 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return (
-    <aside className={'slideout' + (tabs ? ' tabbed' : '')} role="complementary" aria-label={title}>
+    <aside ref={self} tabIndex={-1} className={'slideout' + (tabs ? ' tabbed' : '')} role="complementary" aria-label={title}>
       <div className={'slideout-head' + (tone ? ' ' + tone : '')}>
         <div className="slideout-titles">
           <h2 title={title}>{title}</h2>
@@ -53,14 +63,14 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
       {tabs ? (
         <div className="slideout-body">
           <div className="slideout-tabrow">
-            <div className="tabs" role="tablist">
+            <div className="tabs" role="tablist" aria-label={`${title} sections`}>
               {tabs.map((t) => (
-                <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'on' : ''} disabled={t.disabled} title={t.disabled ? t.hint : undefined} onClick={() => onTab?.(t.id)}>{t.label}</button>
+                <button key={t.id} id={`${uid}-tab-${t.id}`} role="tab" aria-selected={tab === t.id} aria-controls={tab === t.id ? `${uid}-panel` : undefined} className={tab === t.id ? 'on' : ''} disabled={t.disabled} title={t.disabled ? t.hint : undefined} onClick={() => onTab?.(t.id)}>{t.label}</button>
               ))}
             </div>
             <div className="slideout-actions" ref={setSlot} />
           </div>
-          <ActionSlot.Provider value={slot}><div className="slideout-card" role="tabpanel">{children}</div></ActionSlot.Provider>
+          <ActionSlot.Provider value={slot}><div className="slideout-card" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${tab}`}>{children}</div></ActionSlot.Provider>
         </div>
       ) : <div className="slideout-body">{children}</div>}
       </PresenceSlot.Provider>

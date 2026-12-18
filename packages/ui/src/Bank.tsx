@@ -21,6 +21,8 @@ import { Combobox, type ComboOption } from './Combobox.tsx';
 import { Field, issueAt } from './Field.tsx';
 import { freeCode, useStatementDrop } from './StatementDrop.tsx';
 import { takeHandedOff } from './handoff.ts';
+import { BankRules } from './BankRules.tsx';
+import { Reconcile } from './Reconcile.tsx';
 
 const STATE_LABEL: Record<BankLine['state'], string> = { new: 'Waiting', matched: 'Matched', drafted: 'Draft made', ignored: 'Ignored' };
 const stateChip = (s: BankLine['state']) => <span className={'chip ' + (s === 'new' ? 'draft' : s === 'ignored' ? 'rev' : 'posted')}>{STATE_LABEL[s]}</span>;
@@ -93,7 +95,7 @@ function guessPdfMapping(rows: string[][]): BankMappingInput {
 }
 
 export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { fmt: Fmt; accounts: Account[]; go: Go; onAccountsChanged?: () => void; params?: { statementId?: string; view?: string; create?: number } }) {
-  const [mode, setMode] = useState<'list' | 'import'>(params?.create ? 'import' : 'list');
+  const [mode, setMode] = useState<'list' | 'import' | 'rules' | 'reconcile'>(params?.create ? 'import' : 'list');
   const [open, setOpen] = useState<string | null>(params?.statementId ?? null);
   const [onlyWaiting, setOnlyWaiting] = useState(params?.view === 'waiting');
   const can = useCan();
@@ -112,6 +114,8 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   const sent = useRef(false);
   useEffect(() => { if (sent.current) return; sent.current = true; const f = takeHandedOff(); if (f) drop.open(f); }, [drop]);
   if (mode === 'import') return <ImportWizard fmt={fmt} accounts={withMade} start={start ?? undefined} onCancel={() => { setMode('list'); setStart(null); }} onDone={(id) => { setMode('list'); setStart(null); setOpen(id); statements.reload(); }} />;
+  if (mode === 'rules') return <BankRules fmt={fmt} accounts={accounts} onBack={() => setMode('list')} />;
+  if (mode === 'reconcile') return <Reconcile fmt={fmt} accounts={accounts} go={go} onBack={() => setMode('list')} />;
   const remove = async (s: BankStatement) => {
     if (!await confirmBox(`Remove “${s.filename}”? Its ${s.lineCount} lines go away and the file can be imported again. Nothing in your books changes.`)) return;
     try { await api('DELETE', `/api/bank/statements/${s.id}`); toast('Statement removed.'); if (open === s.id) setOpen(null); statements.reload(); } catch (e) { fail(e, setError); }
@@ -122,7 +126,10 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
     <div {...drop.zone}>
       {drop.overlay}{drop.chooser}
       <h1 className="sronly">Bank</h1>
-      <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself." />
+      <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.">
+        <button className="btn" onClick={() => setMode('reconcile')} title="Check a bank or cash account against the statement's ending balance, line by line">Reconcile</button>
+        <button className="btn" onClick={() => setMode('rules')} title="Plain-words rules that suggest an account for lines you see often">Matching rules</button>
+      </ListBar>
       <Err msg={error ?? statements.error} />
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
@@ -133,7 +140,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
               <tr key={s.id} style={open === s.id ? { background: 'var(--hover, rgba(0,0,0,.04))' } : undefined}>
                 <td>{s.account}</td><td>{s.filename}</td><td>{fd(s.periodFrom)} → {fd(s.periodTo)}</td>
                 <td className="num">{fmt(s.opening)}</td><td className="num">{fmt(s.closing)}</td><td className="num">{s.lineCount}{s.skippedCount ? ` (+${s.skippedCount} repeated)` : ''}</td>
-                <td>{s.counts.new > 0 ? <span className="chip draft">{s.counts.new} waiting</span> : <span className="chip posted">all decided</span>}</td>
+                <td>{s.counts.new > 0 ? <span className="chip draft">{s.counts.new} waiting</span> : s.counts.reversed === 0 ? <span className="chip posted">all decided</span> : null}{s.counts.reversed > 0 && <span className="chip rev" title="Lines whose entry was posted and then reversed: open the lines to release them"> {s.counts.reversed} entry reversed</span>}</td>
                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
                   <button className="btn" onClick={() => { setOnlyWaiting(false); setOpen(s.id); }}>Lines</button>
                   <button className="btn" onClick={() => downloadFile(`/api/bank/statements/${s.id}/file`, s.filename).catch((e) => fail(e, setError))}>Original</button>
@@ -172,13 +179,13 @@ function LinesPage({ statement, fmt, accounts, go, onChanged, onAccountsChanged,
 
 function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankStatement | null; fmt: Fmt; accounts: Account[]; go: Go; onChanged: () => void }) {
   const can = useCan()('bank.write');
-  const q = statement ? `statementId=${statement.id}` : 'state=new';
+  const q = statement ? `statementId=${statement.id}` : 'state=open';
   const lines = useGet<{ total: number; lines: BankLine[] }>(`/api/bank/lines?${q}&limit=500`);
   const [error, setError] = useState<string | null>(null);
   const [needle, setNeedle] = useSearch();
   const [active, setActive] = useState<{ id: string; how: 'match' | 'code' | 'ignore' } | null>(null);
   const done = (msg: string) => { toast(msg); setActive(null); lines.reload(); onChanged(); };
-  const undo = async (l: BankLine) => { try { await api('POST', `/api/bank/lines/${l.id}/undo`); done('Undone.'); } catch (e) { fail(e, setError); } };
+  const undo = async (l: BankLine, message = 'Undone.') => { try { await api('POST', `/api/bank/lines/${l.id}/undo`); done(message); } catch (e) { fail(e, setError); } };
   const shown = (lines.data?.lines ?? []).filter((l) => matches(needle, l.date, fd(l.date), l.description, l.amount, fmt(l.amount), l.state, l.note, l.match?.party, l.entry?.number));
   return (
     <>
@@ -191,7 +198,7 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
             <Fragment key={l.id}>
               <tr>
                 <td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>{stateChip(l.state)}{' '}
+                <td style={{ whiteSpace: 'nowrap' }}>{l.attention ? <span className="chip rev" title="The entry made from this line was posted and then reversed, so this line no longer stands for anything in your books. Release it to match it or make an entry again.">Entry reversed</span> : stateChip(l.state)}{' '}
                   {l.match && <span className="muted">{l.match.kind === 'payment' ? 'payment' : 'bill payment'} #{l.match.number} · {l.match.party}</span>}
                   {l.entry && <button className="btn" style={{ marginLeft: 4 }} onClick={() => go('journal', { entryId: l.entry!.id })}>{l.entry.fromReceipt ? 'Receipt: ' : ''}{l.entry.number ? `Entry #${l.entry.number} (${l.entry.status})` : 'Draft entry'}</button>}
                   {l.note && <span className="muted"> {l.note}</span>}</td>
@@ -200,7 +207,8 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'match' })}>Match</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'code' })}>Make entry</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'ignore' })}>Ignore</button></>}
-                  {l.state !== 'new' && <button data-icon="undo" aria-label="Undo" className="btn" disabled={!can || (l.entry?.status === 'posted' && !l.entry.fromReceipt)} title={l.entry?.status === 'posted' && !l.entry.fromReceipt ? 'The entry is posted; reverse it in the journal instead' : l.entry?.fromReceipt ? 'Lets go of the receipt. The receipt’s entry stays as it is.' : ''} onClick={() => void undo(l)}>Undo</button>}
+                  {l.attention && <button data-icon="undo" className="btn primary" disabled={!can} title={can ? 'Lets go of the reversed entry (it and its reversal stay in your books) so the line waits for a decision again' : 'Your role cannot decide bank lines'} onClick={() => void undo(l, 'Released.')}>Release line</button>}
+                  {l.state !== 'new' && !l.attention && <button data-icon="undo" aria-label="Undo" className="btn" disabled={!can || (l.entry?.status === 'posted' && !l.entry.fromReceipt)} title={l.entry?.status === 'posted' && !l.entry.fromReceipt ? 'The entry is posted; reverse it in the journal instead' : l.entry?.fromReceipt ? 'Lets go of the receipt. The receipt’s entry stays as it is.' : ''} onClick={() => void undo(l)}>Undo</button>}
                 </div></td></tr>
               {active?.id === l.id && <tr><td colSpan={5}>
                 {active.how === 'match' && <MatchPanel line={l} fmt={fmt} go={go} onDone={done} onCancel={() => setActive(null)} />}
@@ -218,7 +226,7 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
 type Proposed = {
   lineId: string; date: string; description: string; amount: string; action: 'match' | 'entry';
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string } | null;
-  accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple';
+  accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple'; rule: { id: string; name: string } | null;
 };
 type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number; provider: 'apple' | 'anthropic' | 'openai' | null; reason: string | null };
 const AI_NAME = { apple: 'Apple’s on-device model', anthropic: 'Anthropic', openai: 'OpenAI' } as const;
@@ -325,7 +333,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           <div className="muted" style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minHeight: '1.4em' }}>{progress.current ? `Now: ${progress.current}` : ''}</div>
         </>}
       </div>) : data.proposals.length === 0 ? <p className="muted">No lines are waiting.</p> : <>
-        <p className="muted" style={{ marginTop: 0 }}>Proposed from payments already in your books, what you decided before for the same name, transfers between your accounts, and plain words in the description. Change anything you disagree with. This makes <b>draft</b> entries only; nothing is posted.</p>
+        <p className="muted" style={{ marginTop: 0 }}>Proposed from payments already in your books, your own matching rules, what you decided before for the same name, transfers between your accounts, and plain words in the description. Change anything you disagree with. This makes <b>draft</b> entries only; nothing is posted.</p>
         {data.assist.status === 'used' && (() => { const who = AI_NAME[data.assist.provider ?? 'apple']; const outside = data.assist.provider === 'anthropic' || data.assist.provider === 'openai'; return <p className="muted" style={{ marginTop: 0 }}>{data.assist.placed > 0 ? `${who} suggested an account for ${data.assist.placed} line${data.assist.placed === 1 ? '' : 's'} the rules could not place. ${outside ? `The description of those lines was sent to ${who}; no amounts or dates were.` : 'It runs on this Mac and nothing is sent anywhere.'} Check those ones.` : `${who} was asked about the lines the rules could not place and had no confident answer.`}{data.assist.reason ? ` It stopped early: ${data.assist.reason}` : ''}</p>; })()}
         {data.assist.status === 'off' && <p className="muted" style={{ marginTop: 0 }}>No AI is chosen in Settings (AI tab), so lines the rules cannot place go to an uncategorized account.</p>}
         {data.assist.status === 'unavailable' && <p className="muted" style={{ marginTop: 0 }}>{data.assist.provider === 'anthropic' || data.assist.provider === 'openai' ? `${AI_NAME[data.assist.provider]} could not be used. ${data.assist.reason ?? ''} Lines the rules cannot place go to an uncategorized account.` : 'Apple Intelligence is not available on this computer, so lines the rules cannot place go to an uncategorized account.'}</p>}
@@ -352,7 +360,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
                 <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
                   options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
                 {p.confidence === 'low' && <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button>}</td>
-              <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>} <span className="muted">{p.reason}</span></td></tr>))}
+              <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
           taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} onClose={() => setAdding(null)}

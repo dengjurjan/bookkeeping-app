@@ -8,7 +8,7 @@ import { buildReportDoc, reportTitle, type ReportDoc } from './report-export.ts'
 import { crc32, deflateRawSync } from 'node:zlib';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { formatDocNumber, formatPpmAsPercent, passwordIssue } from '../../shared/src/index.ts';
+import { formatDocNumber, formatPpmAsPercent, parseAmount, passwordIssue, toCanonical } from '../../shared/src/index.ts';
 import { sealExport } from './seal.ts';
 
 type Row = Record<string, any>;
@@ -33,6 +33,13 @@ export type DataIoCtx = {
     postInvoice: (id: string) => unknown;
     createBillDraft: (i: unknown) => { id: string };
     postBill: (id: string) => unknown;
+    createTaxRate: (i: unknown) => unknown;
+    recordPayment: (i: unknown) => unknown;
+    recordBillPayment: (i: unknown) => unknown;
+    createCreditMemoDraft: (i: unknown) => { id: string };
+    postCreditMemo: (id: string) => unknown;
+    createVendorCreditDraft: (i: unknown) => { id: string };
+    postVendorCredit: (id: string) => unknown;
     createDraft: (i: unknown) => { id: string };
     postEntry: (id: string) => unknown;
     previewEntry: (i: unknown) => { valid: boolean; issues: { path: string; message: string }[]; balanced: boolean; difference: string | null };
@@ -148,6 +155,31 @@ export const IMPORTS: Record<string, ImportDef> = {
     example: 'vendor,bill_date,due_date,vendor_ref,description,amount,account\r\nPaper Mill Inc,2025-11-20,2025-12-20,PM-77,Balance brought forward,310.00,6100\r\n',
     help: 'Vendors must exist already. Each row becomes one posted bill for the amount still owed, dated in the past. Leave account empty for balances brought forward: they are then taken against an "Opening balance equity" account (3900, made for you) and never show as costs. Name an account only if you want the amount charged to it.',
   },
+  tax_rates: {
+    perm: 'sales.write', columns: [col('name', true), col('rate_percent', true), col('tax_account', true)],
+    example: 'name,rate_percent,tax_account\r\nState sales tax,6.5,2100\r\n',
+    help: 'rate_percent is a percentage from 0 to 100 with up to 4 decimals, like 8.25. tax_account is the code of the liability account that holds the tax you owe (the starter chart has 2100, Sales Tax Payable). A rate whose name already exists is refused.',
+  },
+  payments: {
+    perm: 'sales.write', columns: [col('customer', true), col('date', true), col('amount', true), col('account', true), col('invoice'), col('payment'), col('method'), col('reference'), col('memo')],
+    example: 'customer,date,invoice,amount,account,method,reference,payment,memo\r\nAcme Ltd,2026-01-15,INV-0001,400.00,1000,check,CHK-1001,,\r\n',
+    help: 'Money customers paid against invoices that are already in the books (import open invoices first). Each row pays one invoice, named by its number (INV-0001) or by the reference it was given. Leave invoice empty to keep the amount as the customer\'s credit. Rows that share a payment value are one payment over several invoices (same customer, date, account and method). account is the code of the bank or cash account the money went into. method is cash, check, card, transfer or other (other when empty). A payment cannot be dated before its invoice or take an invoice above what it still owes.',
+  },
+  bill_payments: {
+    perm: 'sales.write', columns: [col('vendor', true), col('date', true), col('amount', true), col('account', true), col('bill'), col('payment'), col('method'), col('reference'), col('memo')],
+    example: 'vendor,date,bill,amount,account,method,reference,payment,memo\r\nPaper Mill Inc,2026-01-20,BILL-0001,150.00,1000,check,1001,,\r\n',
+    help: 'Money paid to vendors against bills that are already in the books (import open bills first). Each row pays one bill, named by its number (BILL-0001) or by the vendor\'s reference. Leave bill empty to keep the amount as a prepayment to the vendor. Rows that share a payment value are one payment over several bills (same vendor, date, account and method). account is the code of the bank or cash account the money was paid from. method is cash, check, card, transfer or other (other when empty).',
+  },
+  credit_memos: {
+    perm: 'sales.write', columns: [col('customer', true), col('date', true), col('amount', true), col('revenue_account'), col('description'), col('invoice')],
+    example: 'customer,date,amount,revenue_account,description,invoice\r\nAcme Ltd,2026-01-10,30.00,,Returned goods,INV-0001\r\n',
+    help: 'Each row becomes one posted credit memo, without tax, for the amount the customer is owed back. Customers must exist already. Leave revenue_account empty for credits brought forward: they are then taken against "Opening balance equity" (3900, made for you) and never reduce sales. Name a revenue account only if the credit should reduce that account\'s sales. invoice is optional and only links the memo to that invoice (by number or reference); it does not apply the credit.',
+  },
+  vendor_credits: {
+    perm: 'sales.write', columns: [col('vendor', true), col('date', true), col('amount', true), col('account'), col('vendor_ref'), col('description'), col('bill')],
+    example: 'vendor,date,amount,account,vendor_ref,description,bill\r\nPaper Mill Inc,2026-01-12,20.00,,VC-7,Returned goods,BILL-0001\r\n',
+    help: 'Each row becomes one posted vendor credit for the amount a vendor owes back. Vendors must exist already. Leave account empty for credits brought forward: they are then taken against "Opening balance equity" (3900, made for you) and never reduce costs. Name an account only if the credit should reduce that account. bill is optional and only links the credit to that bill (by number or vendor reference); it does not apply the credit.',
+  },
   journal_entries: {
     perm: 'entries.write', columns: [col('entry', true), col('date', true), col('account', true), col('debit'), col('credit'), col('memo'), col('line_memo')],
     example: 'entry,date,memo,account,debit,credit,line_memo\r\n1,2025-12-31,Opening balances,1000,5000.00,,\r\n1,2025-12-31,Opening balances,3000,,5000.00,\r\n',
@@ -167,8 +199,10 @@ This folder holds everything in the company file in plain, open formats, so the 
   settings.json   company settings (name, currency, decimal places, number prefixes)
   csv/            one CSV file per kind of record (UTF-8, comma separated, one header row, amounts with a dot as the decimal point)
                   accounts, customers, vendors, tax_rates, invoices, credit_memos, bills, vendor_credits, payments, bill_payments,
-                  journal (every journal line of every entry), audit_log (every change, with who and when), attachments (index)
+                  journal (every journal line of every entry), audit_log (every change, with who and when), attachments (index),
+                  bank_statements (index of the statement files)
   attachments/    every attached file, byte for byte as it was stored
+  bank-statements/ the original file of every imported bank statement, byte for byte as it was imported
 
 Documents (invoices, credit memos, bills, vendor credits) have one row per line, with the document's number, date, status and total repeated.
 A status of "voided" means the document was cancelled; it stays in the books with its number. Journal entries with status "draft" were never posted.
@@ -364,6 +398,21 @@ export function createDataIo(ctx: DataIoCtx) {
       index.push({ ...a, path });
     }
     counts.attachments = atts.length;
+    // The original file of each imported bank statement is kept inside its row (not in attachments), so it is added here, same right, same check.
+    const stmts = db.prepare('SELECT s.id, s.account_id, a.code AS account_code, s.source, s.filename, s.sha256, length(s.file_data) AS size, s.period_from, s.period_to, s.line_count, s.created_at FROM bank_statements s JOIN accounts a ON a.id = s.account_id ORDER BY s.created_at, s.id').all() as Row[];
+    const stIndex: Row[] = [];
+    for (const st of stmts) {
+      const data = db.prepare('SELECT file_data FROM bank_statements WHERE id = ?').get(st.id) as Row;
+      const bytes = Buffer.from(data.file_data as Buffer);
+      if (createHash('sha256').update(bytes).digest('hex') !== st.sha256) throw refuse(500, 'statement_file_corrupt', `The bank statement file "${st.filename}" no longer matches what was imported, so the export was stopped. Restore a backup to recover it.`);
+      let path = `bank-statements/${String(st.id).slice(0, 8)}-${String(st.filename).replace(/[^A-Za-z0-9._ -]/g, '_').replace(/\.{2,}/g, '.')}`;
+      while (used.has(path)) path += '_';
+      used.add(path);
+      add(path, bytes);
+      stIndex.push({ id: st.id, account_id: st.account_id, account_code: st.account_code, filename: st.filename, source: st.source, size: st.size, sha256: st.sha256, period_from: st.period_from, period_to: st.period_to, line_count: st.line_count, imported_at: st.created_at, path });
+    }
+    counts.bank_statements = stmts.length;
+    add('csv/bank_statements.csv', toCsv(['id', 'account_id', 'account_code', 'filename', 'source', 'size', 'sha256', 'period_from', 'period_to', 'line_count', 'imported_at', 'path'].map((k) => ({ key: k, label: k })), stIndex));
     add('csv/attachments.csv', toCsv(['id', 'parent_kind', 'parent_id', 'filename', 'content_type', 'size', 'sha256', 'created_at', 'path'].map((k) => ({ key: k, label: k })), index));
     const settings = ctx.getSettings();
     add('settings.json', JSON.stringify(settings, null, 2));
@@ -445,8 +494,84 @@ export function createDataIo(ctx: DataIoCtx) {
         if (opening) balanceToOpeningEquity(r.bill_date, r.amount.trim(), clearing!, equity!, false);
         return `${r.vendor} ${r.amount}`;
       };
+      case 'tax_rates': return (r) => {
+        o.createTaxRate({ name: r.name, ratePercent: need(r.rate_percent, 'The rate_percent'), accountId: acctByCode(r.tax_account) });
+        return `${r.name} ${r.rate_percent}%`;
+      };
+      case 'credit_memos': return (r) => {
+        const c = findOne('SELECT id FROM customers WHERE lower(name) = lower(?)', need(r.customer, 'The customer'));
+        if (!c) throw new Error(`Customer "${r.customer.trim()}" does not exist. Import customers first.`);
+        const amount = need(r.amount, 'The amount');
+        const related = (r.invoice ?? '').trim() ? docId('invoice', c.id as string, r.customer.trim(), r.invoice) : null;
+        const opening = !(r.revenue_account ?? '').trim();
+        const equity = opening ? ensureAccount('3900', 'Opening balance equity', 'equity') : null;
+        const clearing = opening ? ensureAccount('4990', 'Opening balances clearing (sales)', 'revenue') : null;
+        const d = o.createCreditMemoDraft({ customerId: c.id, date: r.date, relatedInvoiceId: related, memo: 'Imported credit memo',
+          lines: [{ description: r.description?.trim() || 'Credit brought forward', quantity: '1', unitPrice: amount, revenueAccountId: opening ? clearing! : acctByCode(r.revenue_account), taxRateId: null }] });
+        o.postCreditMemo(d.id);
+        if (opening) balanceToOpeningEquity(r.date, amount, clearing!, equity!, false);
+        return `${r.customer} ${amount}`;
+      };
+      case 'vendor_credits': return (r) => {
+        const v = findOne('SELECT id FROM vendors WHERE lower(name) = lower(?)', need(r.vendor, 'The vendor'));
+        if (!v) throw new Error(`Vendor "${r.vendor.trim()}" does not exist. Import vendors first.`);
+        const amount = need(r.amount, 'The amount');
+        const related = (r.bill ?? '').trim() ? docId('bill', v.id as string, r.vendor.trim(), r.bill) : null;
+        const opening = !(r.account ?? '').trim();
+        const equity = opening ? ensureAccount('3900', 'Opening balance equity', 'equity') : null;
+        const clearing = opening ? ensureAccount('6990', 'Opening balances clearing (costs)', 'expense') : null;
+        const d = o.createVendorCreditDraft({ vendorId: v.id, date: r.date, vendorRef: r.vendor_ref ?? '', relatedBillId: related, memo: 'Imported vendor credit',
+          lines: [{ description: r.description?.trim() || 'Credit brought forward', quantity: '1', unitPrice: amount, accountId: opening ? clearing! : acctByCode(r.account) }] });
+        o.postVendorCredit(d.id);
+        if (opening) balanceToOpeningEquity(r.date, amount, clearing!, equity!, true);
+        return `${r.vendor} ${amount}`;
+      };
       default: throw refuse(404, 'not_found', `There is no import called "${kind}".`);
     }
+  }
+
+  /** A posted invoice or bill of one customer or vendor, named by its number as shown (INV-0001) or by the reference it carries. Never guessed: no match or several is a plain problem. */
+  function docId(kind: 'invoice' | 'bill', partyId: string, partyName: string, text: string): string {
+    const t = text.trim();
+    const inv = kind === 'invoice';
+    const rows = db.prepare(inv ? 'SELECT id, number, status, reference AS ref FROM invoices WHERE customer_id = ? AND number IS NOT NULL' : 'SELECT id, number, status, vendor_ref AS ref FROM bills WHERE vendor_id = ? AND number IS NOT NULL').all(partyId) as Row[];
+    const prefix = String(ctx.getSettings()[inv ? 'invoicePrefix' : 'billPrefix']);
+    const byNumber = rows.filter((x) => label(prefix, Number(x.number)).toLowerCase() === t.toLowerCase());
+    const found = byNumber.length ? byNumber : rows.filter((x) => x.status === 'posted' && String(x.ref ?? '').trim().toLowerCase() === t.toLowerCase());
+    if (found.length === 0) throw new Error(`No ${kind} "${t}" for ${partyName}. Use the ${kind} number (like ${label(prefix, 1)}) or the ${inv ? 'reference' : 'vendor reference'} it was given. It must already be posted.`);
+    if (found.length > 1) throw new Error(`More than one ${kind} of ${partyName} has the reference "${t}". Use the ${kind} number instead.`);
+    return found[0].id as string;
+  }
+
+  const METHODS = ['cash', 'check', 'card', 'transfer', 'other'];
+  /** Rows of one payment (one row on its own, or several that share a payment value) made through the same function as the Record payment button. */
+  function recordPaymentRows(kind: 'payments' | 'bill_payments', rows: Record<string, string>[]): string {
+    const o = ctx.ops();
+    const cust = kind === 'payments';
+    const partyKey = cust ? 'customer' : 'vendor';
+    const docKey = cust ? 'invoice' : 'bill';
+    const same = (k: string) => new Set(rows.map((r) => (r[k] ?? '').trim().toLowerCase())).size === 1;
+    if (!same(partyKey) || !same('date') || !same('account') || !same('method'))
+      throw new Error(`All the rows of one payment must have the same ${partyKey}, date, account and method.`);
+    const first = rows[0];
+    const name = need(first[partyKey], cust ? 'The customer' : 'The vendor');
+    const party = findOne(`SELECT id FROM ${cust ? 'customers' : 'vendors'} WHERE lower(name) = lower(?)`, name);
+    if (!party) throw new Error(`${cust ? 'Customer' : 'Vendor'} "${name}" does not exist. Import ${cust ? 'customers' : 'vendors'} first.`);
+    const acct = findOne('SELECT id FROM accounts WHERE code = ?', need(first.account, 'The account code'));
+    if (!acct) throw new Error(`No account with code ${first.account.trim()}`);
+    const method = (first.method ?? '').trim().toLowerCase() || 'other';
+    if (!METHODS.includes(method)) throw new Error(`The method "${first.method.trim()}" is not one of ${METHODS.join(', ')}.`);
+    let total = 0n;
+    const allocations: Record<string, string>[] = [];
+    for (const r of rows) {
+      const amount = need(r.amount, 'The amount');
+      try { total += parseAmount(amount); } catch (e) { throw new Error(`The amount "${amount}" is not a number`); }
+      if ((r[docKey] ?? '').trim()) allocations.push({ [cust ? 'invoiceId' : 'billId']: docId(cust ? 'invoice' : 'bill', party.id as string, name, r[docKey]), amount });
+    }
+    const body = { [cust ? 'customerId' : 'vendorId']: party.id, date: first.date, method, accountId: acct.id, amount: toCanonical(total), allocations,
+      reference: rows.map((r) => r.reference).find((x) => x) ?? '', memo: rows.map((r) => r.memo).find((x) => x) ?? '' };
+    (cust ? o.recordPayment : o.recordBillPayment)(body);
+    return `${name} ${toCanonical(total)}`;
   }
 
   type ImportResult = {
@@ -471,7 +596,7 @@ export function createDataIo(ctx: DataIoCtx) {
     if (problems.length) return { kind, rows: body.length, created: 0, committed: false, errors: problems, preview: [] };
     // The same file twice would post the same money twice. Customers, vendors and accounts already refuse a name or code that exists; entries,
     // open invoices and open bills have no such natural key, so the file as a whole is remembered (spacing and line endings do not matter).
-    const remembered = ['journal_entries', 'open_invoices', 'open_bills'].includes(kind);
+    const remembered = ['journal_entries', 'open_invoices', 'open_bills', 'payments', 'bill_payments', 'credit_memos', 'vendor_credits'].includes(kind);
     const fingerprint = createHash('sha256').update(JSON.stringify([kind, table.map((r) => r.map((c) => c.trim()))])).digest('hex');
     if (remembered) {
       const before = db.prepare("SELECT at FROM change_log WHERE table_name = 'imports' AND record_id = ? ORDER BY id LIMIT 1").get(fingerprint) as Row | undefined;
@@ -509,6 +634,18 @@ export function createDataIo(ctx: DataIoCtx) {
               created++;
               if (preview.length < 5) preview.push(`Entry ${key}: ${g.rows.length} lines on ${g.rows[0].date}`);
             } catch (e) { errors.push({ row: g.first, message: `Entry ${key}: ${describe(e)}` }); }
+          }
+        } else if (kind === 'payments' || kind === 'bill_payments') {
+          // rows that share a payment value are one payment; a row with none is its own payment
+          const groups = new Map<string, { first: number; key: string | null; rows: Record<string, string>[] }>();
+          objects.forEach((r, i) => {
+            const k = r.payment ? `p:${r.payment.toLowerCase()}` : `row:${i}`;
+            const g = groups.get(k) ?? { first: i + 2, key: r.payment || null, rows: [] };
+            g.rows.push(r); groups.set(k, g);
+          });
+          for (const g of groups.values()) {
+            try { const s = tx(() => recordPaymentRows(kind, g.rows)); created++; if (preview.length < 5) preview.push(s); }
+            catch (e) { errors.push({ row: g.first, message: `${g.key ? `Payment ${g.key}: ` : ''}${describe(e)}` }); }
           }
         } else {
           const act = rowAction(kind);

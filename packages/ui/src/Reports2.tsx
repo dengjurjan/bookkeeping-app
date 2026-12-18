@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { FitCard } from './FitCard.tsx';
 import { DateInput } from './dates.tsx';
 import type { CashFlow, CashFlowLine, EquityStatement, SalesTaxSummary } from './api.ts';
-import { Err, useGet, type Fmt } from './Sales.tsx';
+import { AccrualOnly, Err, useGet, type Fmt } from './Sales.tsx';
 
 const qs = (o: Record<string, string | undefined>) => {
   const p = Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v!)}`).join('&');
@@ -37,7 +37,7 @@ export function CashFlowView({ fmt }: { fmt: Fmt }) {
   const d = q.data;
   return (
     <FitCard>
-      <div className="row"><b>Cash flow statement</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
+      <div className="row"><b>Cash flow statement</b><AccrualOnly why="A cash-basis cash flow statement has not been built." /><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
       {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}><tbody>
@@ -106,7 +106,7 @@ export function SalesTaxView({ fmt }: { fmt: Fmt }) {
   const d = q.data;
   return (
     <FitCard>
-      <div className="row"><b>Sales tax summary</b><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
+      <div className="row"><b>Sales tax summary</b><AccrualOnly why="Tax is counted when a document is posted. When sales tax is due on a cash basis depends on the tax rules that apply to you, which this program does not decide." /><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
       {d && (<div className="scrolltable">
         <table style={{ marginTop: 8 }}>

@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ApiError, type Service } from './service.ts';
 import { createWorkspace, type Workspace } from './workspace.ts';
-import { renderInvoicePdf, renderStatementPdf, type InvoicePdfData, type StatementPdfData } from './pdf.ts';
+import { renderCheckPdf, renderInvoicePdf, renderStatementPdf, type CheckPdfData, type InvoicePdfData, type StatementPdfData } from './pdf.ts';
 import { renderReportPdf, renderReportXlsx, type ReportDoc } from './report-export.ts';
 import { zip as zipFiles } from './dataio.ts';
 import type { VoidKind } from './sales.ts';
@@ -99,6 +99,29 @@ export function startMailMonitor(workspace: { openServices: () => { file: string
   timer.unref();
   return timer;
 }
+/** How often the recurring timer looks (KP-9). A company whose timer is off is not touched at all. */
+const RECURRING_CHECK_MS = 60 * 60 * 1000;
+/** The first look after the program starts, so a computer opened in the morning does not wait an hour. */
+const RECURRING_FIRST_MS = 60 * 1000;
+type TimerService = { recurringTimerTick: () => unknown };
+/** One round of the recurring timer over every open company, one after the other. A company that fails is reported and never stops the others. */
+export function tickRecurringEveryCompany(all: { file: string; service: TimerService }[], onError: (file: string, message: string) => void) {
+  for (const { file, service } of all) {
+    try { service.recurringTimerTick(); } catch (e: unknown) { onError(file, e instanceof Error ? e.message : 'unknown error'); }
+  }
+}
+/**
+ * The recurring timer (KP-9): once an hour, and once a minute after the start, on every company that is OPEN (a company that is closed, locked
+ * or not unlocked is not in the list, so nothing runs on it). Each company decides for itself whether its timer is on (off unless an owner
+ * switched it on). Starts in the standalone server and in the desktop app, like the mail monitor. Returns a function that stops it.
+ */
+export function startRecurringTimer(workspace: { openServices: () => { file: string; service: TimerService }[] }, onError: (file: string, message: string) => void = () => {}, everyMs = RECURRING_CHECK_MS, firstMs = RECURRING_FIRST_MS) {
+  const look = () => { try { tickRecurringEveryCompany(workspace.openServices(), onError); } catch (e: unknown) { onError('', e instanceof Error ? e.message : 'unknown error'); } };
+  const first = setTimeout(look, firstMs);
+  const timer = setInterval(look, everyMs);
+  first.unref(); timer.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
+}
 const SECRET_ANSWERS = /^\/api\/devices\/join-code$/;
 
 type LogEntry = {
@@ -107,6 +130,7 @@ type LogEntry = {
 type Binary = { binary: Buffer; filename: string; contentType?: string; download?: boolean };
 type PdfJob = { renderPdf: InvoicePdfData; filename: string };
 type StatementJob = { renderStatement: StatementPdfData; filename: string };
+type CheckJob = { renderCheck: CheckPdfData; filename: string };
 type ReportPdfJob = { renderReportPdf: ReportDoc; filename: string };
 type SessionUser = NonNullable<ReturnType<Service['autoSignInUser']>>;
 
@@ -680,6 +704,10 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && path === '/api/attachments') return service.listAttachments(String(query.get('parentKind') ?? ''), String(query.get('parentId') ?? ''));
     if (method === 'GET' && (m = at(`/api/attachments/${ID}/download`))) { const a = service.readAttachment(m[1]); return { binary: a.bytes, filename: a.filename, contentType: a.contentType, download: true } satisfies Binary; }
     if (method === 'DELETE' && (m = at(`/api/attachments/${ID}`))) return service.deleteAttachment(m[1]);
+    if (path === '/api/recurring/timer') {
+      if (method === 'GET') return service.getRecurringTimer();
+      if (method === 'PUT') return service.setRecurringTimer(body);
+    }
     if (method === 'GET' && path === '/api/recurring') return service.listRecurring();
     if (method === 'POST' && path === '/api/recurring') return service.createRecurring(body);
     if (method === 'POST' && path === '/api/recurring/run') return service.runRecurring();
@@ -723,6 +751,14 @@ export function createApp(workspace: Workspace, opts: {
       if (method === 'GET') return service.getStatement(m[1]);
       if (method === 'DELETE') return service.removeStatement(m[1]);
     }
+    // matching rules: they only suggest (KP-12)
+    if (method === 'GET' && path === '/api/bank/rules') return service.listBankRules();
+    if (method === 'POST' && path === '/api/bank/rules') return service.createBankRule(body);
+    if (method === 'PUT' && path === '/api/bank/rules/order') return service.orderBankRules(body);
+    if ((m = at(`/api/bank/rules/${ID}`))) {
+      if (method === 'PUT') return service.updateBankRule(m[1], body);
+      if (method === 'DELETE') return service.deleteBankRule(m[1]);
+    }
     if (method === 'GET' && path === '/api/bank/lines') {
       return service.listLines({ accountId: query.get('accountId') ?? undefined, statementId: query.get('statementId') ?? undefined, state: query.get('state') ?? undefined, limit: Number(query.get('limit') ?? 200), offset: Number(query.get('offset') ?? 0) });
     }
@@ -733,6 +769,19 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && (m = at(`/api/bank/lines/${ID}/suggestions`))) return service.bankLineSuggestions(m[1]);
     if (method === 'POST' && (m = at(`/api/bank/lines/${ID}/(match|code|ignore|undo)`))) {
       return m[2] === 'match' ? service.matchBankLine(m[1], body) : m[2] === 'code' ? service.codeBankLine(m[1], body) : m[2] === 'ignore' ? service.ignoreBankLine(m[1], body) : service.undoBankLine(m[1]);
+    }
+    // ---- bank reconciliation (KP-12 part B)
+    if (method === 'GET' && path === '/api/reconciliations') return service.listReconciliations({ accountId: query.get('accountId') ?? undefined });
+    if (method === 'POST' && path === '/api/reconciliations') return service.startReconciliation(body);
+    if (method === 'GET' && path === '/api/reconciliations/defaults') return service.reconciliationDefaults(query.get('accountId') ?? '');
+    if (method === 'GET' && (m = at(`/api/reconciliations/${ID}/csv`))) { const c = service.reconciliationCsv(m[1]); return { binary: Buffer.from(c.csv, 'utf8'), filename: c.filename, contentType: 'text/csv; charset=utf-8' } satisfies Binary; }
+    if (method === 'POST' && (m = at(`/api/reconciliations/${ID}/(clear|finish|undo)`))) {
+      return m[2] === 'clear' ? service.setReconciliationCleared(m[1], body) : m[2] === 'finish' ? service.finishReconciliation(m[1]) : service.undoReconciliation(m[1], body);
+    }
+    if ((m = at(`/api/reconciliations/${ID}`))) {
+      if (method === 'GET') return service.getReconciliation(m[1]);
+      if (method === 'PUT') return service.updateReconciliation(m[1], body);
+      if (method === 'DELETE') return service.discardReconciliation(m[1]);
     }
     const q = Object.fromEntries(query);
     if (method === 'GET' && path === '/api/customers') return service.listCustomers();
@@ -799,7 +848,16 @@ export function createApp(workspace: Workspace, opts: {
     const kinds: Record<string, VoidKind> = { invoices: 'invoice', 'credit-memos': 'credit_memo', payments: 'payment', refunds: 'refund', 'write-offs': 'write_off' };
     if (method === 'POST' && (m = at(`/api/(invoices|credit-memos|payments|refunds|write-offs)/${ID}/(void|void-check)`)))
       return m[3] === 'void' ? service.voidDocument(kinds[m[1]], m[2], body) : service.checkVoid(kinds[m[1]], m[2], obj as { date?: string });
-    if (method === 'GET' && path === '/api/reports/ar-aging') return service.arAging(query.get('asOf') || undefined);
+    if (method === 'GET' && path === '/api/reports/ar-aging') return service.arAging(query.get('asOf') || undefined, query.get('basis') ?? undefined);
+
+    // clearing a hand-posted receivable or payable balance onto customers or vendors (KP-2)
+    if (method === 'GET' && path === '/api/control-clearings/options') return service.controlClearingOptions(query.get('side') ?? '');
+    if (method === 'POST' && path === '/api/control-clearings/preview') return service.previewControlClearing(body);
+    if (method === 'GET' && path === '/api/control-clearings') return service.listControlClearings({ side: query.get('side') || undefined });
+    if (method === 'POST' && path === '/api/control-clearings') return service.createControlClearing(body);
+    if (method === 'GET' && (m = at(`/api/control-clearings/${ID}`))) return service.getControlClearing(m[1]);
+    if (method === 'POST' && (m = at(`/api/control-clearings/${ID}/void-check`))) return service.checkVoidControlClearing(m[1], obj as { date?: string });
+    if (method === 'POST' && (m = at(`/api/control-clearings/${ID}/void`))) return service.voidControlClearing(m[1], body);
 
     // ---------------------------------------------------------------- purchases
     if (method === 'GET' && path === '/api/vendors') return service.listVendors();
@@ -831,6 +889,11 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/bill-payments/preview') return service.previewBillPayment(body);
     if (method === 'POST' && path === '/api/bill-payments/suggest') return service.suggestBillAllocations(String(obj.vendorId ?? ''), String(obj.amount ?? '0'));
     if (method === 'GET' && (m = at(`/api/bill-payments/${ID}`))) return service.getBillPayment(m[1]);
+    if (method === 'GET' && (m = at(`/api/bill-payments/${ID}/check`))) return service.billPaymentCheck(m[1]);
+    if (method === 'POST' && (m = at(`/api/bill-payments/${ID}/check`))) {
+      const r = service.printBillPaymentCheck(m[1], body);
+      return { renderCheck: r.data, filename: `Check-${r.number}.pdf` } satisfies CheckJob;
+    }
     if (method === 'GET' && (m = at(`/api/bill-payments/${ID}/apply-options`))) return service.purchaseApplyOptions('prepayment', m[1]);
     if (method === 'POST' && (m = at(`/api/bill-payments/${ID}/apply`))) return service.applyPurchaseCredit('prepayment', m[1], body);
     if (method === 'POST' && (m = at(`/api/bill-applications/${ID}/unapply`))) return service.unapplyPurchase(m[1], body);
@@ -844,7 +907,7 @@ export function createApp(workspace: Workspace, opts: {
     const purchaseKinds: Record<string, 'bill' | 'vendor_credit' | 'bill_payment' | 'vendor_refund' | 'bill_write_off'> = { bills: 'bill', 'vendor-credits': 'vendor_credit', 'bill-payments': 'bill_payment', 'vendor-refunds': 'vendor_refund', 'bill-write-offs': 'bill_write_off' };
     if (method === 'POST' && (m = at(`/api/(bills|vendor-credits|bill-payments|vendor-refunds|bill-write-offs)/${ID}/(void|void-check)`)))
       return m[3] === 'void' ? service.voidPurchase(purchaseKinds[m[1]], m[2], body) : service.checkPurchaseVoid(purchaseKinds[m[1]], m[2], obj as { date?: string });
-    if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging(query.get('asOf') || undefined);
+    if (method === 'GET' && path === '/api/reports/ap-aging') return service.apAging(query.get('asOf') || undefined, query.get('basis') ?? undefined);
 
     // company file actions that need the files.manage permission
     if (path.startsWith('/api/company/')) {
@@ -1083,6 +1146,9 @@ export function createApp(workspace: Workspace, opts: {
           } else if (out && typeof out === 'object' && 'renderStatement' in (out as object)) {
             const job = out as StatementJob;
             binary = { binary: await renderStatementPdf(job.renderStatement), filename: job.filename, contentType: 'application/pdf' };
+          } else if (out && typeof out === 'object' && 'renderCheck' in (out as object)) {
+            const job = out as CheckJob;
+            binary = { binary: await renderCheckPdf(job.renderCheck), filename: job.filename, contentType: 'application/pdf' };
           } else if (out && typeof out === 'object' && 'renderPdf' in (out as object)) {
             const job = out as PdfJob;
             binary = { binary: await renderInvoicePdf(job.renderPdf), filename: job.filename, contentType: 'application/pdf' };
@@ -1170,6 +1236,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`Engine listening on https://127.0.0.1:${port}  (company folder: ${dataDir})`);
   });
   startMailMonitor(workspace, (file, message) => console.error(`The mail check failed for ${file}: ${message}`));
+  startRecurringTimer(workspace, (file, message) => console.error(`The recurring timer failed for ${file}: ${message}`));
   // The second listener: off unless the owner turned it on (<company folder>/private/hub.json remembers it; see network.ts).
   hubControl.startFromFile()
     .then(() => { if (hubControl.running()) console.log('Network listener is on'); })
