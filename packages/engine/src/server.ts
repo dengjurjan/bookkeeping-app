@@ -15,6 +15,8 @@ import { calculateReturn } from './tax-calc/assemble.ts';
 import { hasSpouse, parseAmount } from '../../shared/src/index.ts';
 import { createPlainSecretStore } from './secrets.ts';
 import { stepStatus, STEPS_NOT_BUILT } from './tax-calc/steps.ts';
+import { runScenario } from './tax-calc/scenario.ts';
+import { returnSnapshot, reportJson, linesCsv, factsCsv } from './tax-calc/report.ts';
 import { readTaxDocument } from './tax-docs/index.ts';
 import { PdfProblem } from './pdf-text.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -39,6 +41,7 @@ import { liveOf, type Live } from './live.ts';
 import { hostname } from 'node:os';
 import { HUB_PROTOCOL, createHub, type Hub } from './hub.ts';
 import type { HubControl } from './network.ts';
+import type { LoginItem } from './login-item.ts';
 import { DEV_CERT_HELP, loadDevCredentials } from './dev-cert.ts';
 
 export const DEFAULT_BODY = 1_000_000;
@@ -61,9 +64,9 @@ async function importTaxDocument(service: Service, body: unknown, userId: string
   let r;
   try { r = await readTaxDocument(name, bytes); }
   catch (e) { if (e instanceof PdfProblem) throw new ApiError(422, 'bad_pdf', e.message); throw e; }
-  if (!r.kind || !r.facts.length) return { read: false as const, kind: r.kind, stored: [] as string[], warnings: r.warnings }; // nothing readable: nothing is recorded
-  const out = service.as(userId, () => service.recordTaxDocument({ filename: name, sha256: r.sha256, kind: r.kind!, facts: r.facts, warnings: r.warnings }));
-  return { read: true as const, kind: r.kind, stored: out.stored, warnings: out.warnings };
+  if (!r.kind || (!r.facts.length && !r.blockers.length)) return { read: false as const, kind: r.kind, stored: [] as string[], warnings: r.warnings, blockers: 0 }; // nothing readable: nothing is recorded
+  const out = service.as(userId, () => service.recordTaxDocument({ filename: name, sha256: r.sha256, kind: r.kind!, readBy: r.readBy, facts: r.facts, warnings: r.warnings, blockers: r.blockers }));
+  return { read: true as const, kind: r.kind, stored: out.stored, warnings: out.warnings, blockers: out.blockers };
 }
 
 /** The most a body may be from the network before anyone has signed in (a sign-in or a join request is a few hundred bytes). */
@@ -243,6 +246,8 @@ export function createApp(workspace: Workspace, opts: {
   channel?: 'loopback' | 'network';
   /** The names and addresses this computer answers to on the network (network channel only). */
   allowedHosts?: () => string[];
+  /** The desktop shell's door to the "launch at login" setting of this computer (loopback side only; absent in a browser). See login-item.ts. */
+  loginItem?: LoginItem;
 } = {}) {
   const network = opts.channel === 'network';
   if (!network && !opts.secret && !opts.withoutSecret) throw new Error('The program needs its shell secret to serve the loopback side');
@@ -356,7 +361,7 @@ export function createApp(workspace: Workspace, opts: {
         }),
       };
     }
-    if (path === '/api/tax/return-report') {
+    if (path === '/api/tax/return-report' || path === '/api/tax/return-export' || path === '/api/tax/return-scenario') {
       // The return file's own links, each read as someone signed in to THAT company, for the return's own tax year.
       const ret = active.as(activeUser.id, () => active.taxReturn());
       if (!ret.isReturn) throw new ApiError(409, 'not_a_return', 'This is a company file, not a tax return.');
@@ -372,10 +377,24 @@ export function createApp(workspace: Workspace, opts: {
       const allFacts = active.as(activeUser.id, () => active.listTaxFacts());
       const facts = allFacts.filter((f) => f.confirmed); // values read from documents count only once a person has confirmed them
       const unconfirmed = allFacts.length - facts.length;
-      const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined })) });
+      const blockers = active.as(activeUser.id, () => active.listTaxBlockers());
+      const linkInputs = links.map((l) => ({ file: l.file, name: l.name, filerRole: l.filerRole, filerName: l.filerName, status: l.status, report: 'report' in l ? l.report : undefined }));
+      const calculation = calculateReturn({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: linkInputs, blockers });
+      if (path === '/api/tax/return-scenario') return runScenario({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, facts, links: linkInputs, blockers }, calculation, body);
+      if (path === '/api/tax/return-export') {
+        active.as(activeUser.id, () => active.requireTaxExport());
+        const snap = returnSnapshot({ taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, calculation, facts: allFacts, blockers, unconfirmed, generated: new Date().toISOString() });
+        const fmt = String((body as { format?: unknown } | null)?.format ?? 'json');
+        const stamp = `tax-return-${ret.taxYear}`;
+        if (fmt === 'json') return { binary: Buffer.from(reportJson(snap), 'utf8'), filename: `${stamp}.json`, contentType: 'application/json', download: true };
+        if (fmt === 'lines_csv') return { binary: Buffer.from(linesCsv(snap), 'utf8'), filename: `${stamp}-lines.csv`, contentType: 'text/csv; charset=utf-8', download: true };
+        if (fmt === 'facts_csv') return { binary: Buffer.from(factsCsv(snap), 'utf8'), filename: `${stamp}-facts.csv`, contentType: 'text/csv; charset=utf-8', download: true };
+        throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'format', message: 'Choose json, lines_csv or facts_csv' }]);
+      }
       const steps = stepStatus({ filingStatus: ret.filingStatus, married: hasSpouse(ret.filingStatus), hasSpouse: ret.filers.some((f) => f.role === 'spouse'), documents: active.as(activeUser.id, () => active.listTaxDocuments()).length, facts: allFacts,
+        blockers: blockers.map((x) => ({ kind: x.kind, open: x.open })),
         books: { owners: [...new Set(links.filter((l) => l.status === 'ok' && 'report' in l && l.report && [l.report.totals.businessIncome, l.report.totals.cogs, l.report.totals.businessExpenses].some((v) => parseAmount(v) !== 0n)).map((l) => l.filerRole as 'taxpayer' | 'spouse'))], unread: links.filter((l) => l.status !== 'ok').length } });
-      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed, steps, stepsNotBuilt: STEPS_NOT_BUILT };
+      return { taxYear: ret.taxYear, filingStatus: ret.filingStatus, filers: ret.filers, links, calculation, unconfirmed, steps, stepsNotBuilt: STEPS_NOT_BUILT, blockers };
     }
     const hit = all.find((x) => x.file === b.file);
     if (!hit) throw new ApiError(404, 'not_open', 'That company is not open.');
@@ -582,6 +601,10 @@ export function createApp(workspace: Workspace, opts: {
     }
     if (method === 'GET' && path === '/api/allowance') return service.allowanceReview(query.get('asOf') ?? undefined);
     if (method === 'POST' && path === '/api/allowance/adjustments') return service.postAllowanceAdjustment(body);
+    if (path === '/api/app/launch-at-login' && (method === 'GET' || method === 'PUT')) {
+      if (network) throw new ApiError(403, 'server_only', 'That can only be done at the server.');
+      return service.launchAtLogin(opts.loginItem ?? null, method === 'PUT' ? body ?? {} : undefined);
+    } // from the network the gate refuses every /api/app/ path before this, and this refuses it again
     if (method === 'GET' && path === '/api/settings') return service.getSettings();
     if (method === 'PUT' && path === '/api/settings') return service.updateSettings(body);
     // ---- outside AI services: the keys stay on this computer and are never sent back
@@ -610,6 +633,8 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/tax-return/facts/remove') return service.removeTaxFact(body);
     if (method === 'POST' && path === '/api/tax-return/facts/confirm') return service.confirmTaxFacts(body);
     if (method === 'GET' && path === '/api/tax-return/documents') return service.listTaxDocuments();
+    if (method === 'GET' && path === '/api/tax-return/blockers') return service.listTaxBlockers();
+    if (method === 'POST' && path === '/api/tax-return/blockers/set-aside') return service.setAsideTaxBlocker(body);
     if (method === 'POST' && path === '/api/tax-return/documents') return importTaxDocument(service, body, userId);
     if (method === 'POST' && (m = path.match(/^\/api\/accounts\/([\w-]{1,64})\/(archive|unarchive)$/))) return service.setArchived(m[1], m[2] === 'archive');
     if (method === 'GET' && path === '/api/entries') return service.listEntries(query.get('status') ?? undefined);
@@ -697,6 +722,10 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && (m = at(`/api/mail/mailboxes/${ID}/attachment`))) return service.browseAttachment(m[1], (body as { messageId?: unknown } | null)?.messageId, (body as { attachmentId?: unknown } | null)?.attachmentId).then((f) => ({ binary: f.data, filename: f.filename, contentType: 'application/octet-stream', download: true }) satisfies Binary);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read`))) return service.startRead(m[1], body);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/read-receipt`))) return service.readReceipt(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/detect`))) return service.detectCapture(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/invoice-suggestions`))) return service.suggestInvoices(m[1]);
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/link-invoice`))) return service.linkInvoice(m[1], body);
+    if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/unlink-invoice`))) return service.unlinkInvoice(m[1]);
     if (method === 'POST' && (m = at(`/api/mail/captures/${ID}/confirm-sender`))) return service.confirmSender(m[1]);
     if (method === 'GET' && (m = at(`/api/mail/captures/${ID}/file`))) { const f = service.getCaptureFile(m[1]); return { binary: f.data, filename: f.filename, contentType: f.contentType, download: true } satisfies Binary; }
     // ---- M7: attachments, recurring templates, data in and out

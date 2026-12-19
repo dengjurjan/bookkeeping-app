@@ -161,7 +161,7 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.2fr)', gap: '14px 18px', marginTop: 14 }}>
           <div><label className="f">Currency (3 letters)</label><Field bare error={iss('currency')}><input placeholder="USD" style={{ width: '100%' }} value={form.currency} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })} /></Field></div>
           <div><label className="f">Chart of accounts</label>
-            <Combobox style={{ width: '100%' }} value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
+            <Combobox style={{ width: '100%' }} value={form.template} onChange={(v) => setForm({ ...form, template: v })}><option value="standard">Standard small business</option><option value="personal">Personal (household)</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
           <div><label className="f">Fiscal year starts in</label>
             <Combobox style={{ width: '100%' }} value={form.fiscalYearStartMonth} onChange={(v) => setForm({ ...form, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
         </div>

@@ -2,6 +2,7 @@
 // true by the original's rules, so flags are stored as yes/no and turned into 1/0 here, and nothing is accepted that the calculation
 // would misread. A key the calculation does not know is allowed (it is reported as "UNSUPPORTED fact ignored"), never guessed at.
 import type { Facts } from './calc.ts';
+import { STATES } from './states.ts';
 
 export type FactKind = 'amount' | 'count' | 'flag' | 'text' | 'date' | { choice: string[] };
 
@@ -24,6 +25,7 @@ export function factKind(key: string): FactKind | null {
   if (FLAG.some((r) => r.test(key))) return 'flag';
   if (OWNER.some((r) => r.test(key))) return { choice: ['taxpayer', 'spouse'] };
   if (DATE.some((r) => r.test(key))) return 'date';
+  if (key === 'taxpayer.state') return { choice: Object.keys(STATES) };
   if (key === 'hsa.coverage') return { choice: ['self', 'family'] };
   if (/^lot_override\.\d+\.\d+\.term$/.test(key)) return { choice: ['short', 'long', 'undetermined'] };
   if (/^r\.\d+\.code$/.test(key)) return 'text';

@@ -378,6 +378,8 @@ const FROZEN_MIGRATION_CHECKSUMS = [
   '90826e9419fde627bc99a2b4c75f3bede6cd6cbb5eec57ab80fc5a12353e0102', // 52: bank reconciliation
   '8cad1dfd84c833114571b5b3a79d69f9a1026beb3f7e5e7489652e354d3f3643', // 53: an entry made for a document ends up with its document
   '56fcccfef700a3691729ff24990e228cbf2d3e9e8a6f1a26b3f965b9ff5798c4', // 54: a hand-posted receivable or payable balance is cleared onto customers or vendors
+  '9f8205cd12f94f6930bf7e64932b924dd11e5dc65b58fed58d2fc2027454ad06', // 55: mail gaps: link-only host, detector suggestion, mail-to-invoice links
+  'b0444454676fdbfb71cc6ed4475021d5bcd4ea01ea697a05b2830362b10f6d77', // 56: tax stage 5: new document kinds and how they were read, tax blockers
 ];
 test('applied migrations are frozen: any edit to one fails here, and changes must be a new migration', () => {
   const sums = MIGRATIONS.map((m) => createHash('sha256').update(m).digest('hex'));

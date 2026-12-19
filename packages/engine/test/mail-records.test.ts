@@ -404,7 +404,7 @@ test('P1 the books check covers mail: healthy when the rules held, and it says s
   const id = await w.approved(w.ann);
   w.capture(id, [{ file: { filename: 'a.pdf', data: PDF } }]);
   const mailChecks = () => w.svc.checkBooks().checks.filter((c: any) => c.id.startsWith('mail_'));
-  assert.deepEqual(mailChecks().map((c: any) => c.id), ['mail_mailboxes', 'mail_documents', 'mail_captures', 'mail_hold', 'mail_filings']);
+  assert.deepEqual(mailChecks().map((c: any) => c.id), ['mail_mailboxes', 'mail_documents', 'mail_captures', 'mail_hold', 'mail_filings', 'mail_invoice_links']);
   assert.equal(mailChecks().every((c: any) => c.ok), true);
   w.advanceDays(HOLD_DAYS + 2); // overdue, and nothing released it
   assert.equal(mailChecks().find((c: any) => c.id === 'mail_hold')!.ok, false);

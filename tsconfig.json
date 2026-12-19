@@ -4,5 +4,5 @@
     "strict": true, "noEmit": true, "skipLibCheck": true,
     "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "types": ["node"]
   },
-  "include": ["packages/shared/src", "packages/engine/src", "packages/engine/test", "packages/shared/test"]
+  "include": ["packages/shared/src", "packages/engine/src", "packages/engine/test", "packages/shared/test", "packages/mail/src", "packages/mail/test"]
 }

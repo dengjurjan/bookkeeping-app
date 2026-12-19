@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import { ApiError } from './errors.ts';
 import { factProblem } from './tax-calc/facts.ts';
-import { confirmFactsInput, hasSpouse, filerInput, filingStatusInput, linkCompanyInput, removeFactInput, setFactInput, unlinkCompanyInput } from '../../shared/src/index.ts';
+import { STATES, stateBlockerText } from './tax-calc/states.ts';
+import { setAsideBlockerInput, confirmFactsInput, hasSpouse, filerInput, filingStatusInput, linkCompanyInput, removeFactInput, setFactInput, unlinkCompanyInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Db = { prepare(sql: string): { all(...a: any[]): unknown[]; get(...a: any[]): unknown; run(...a: any[]): unknown } };
@@ -114,6 +115,7 @@ export function createTaxReturn(ctx: {
                   ON CONFLICT(key) DO UPDATE SET value = excluded.value, origin = 'user', confirmed = 1, source = 'typed in by a person', note = excluded.note, set_by = excluded.set_by, set_at = excluded.set_at`)
         .run(f.key, f.value, f.note, actor(), now());
       log('tax_facts', f.key, before ? 'change' : 'set', { key: f.key, before: before?.value ?? null, after: f.value, note: f.note });
+      if (f.key === 'taxpayer.state') followState(f.value);
       return listFacts();
     });
   }
@@ -123,41 +125,107 @@ export function createTaxReturn(ctx: {
     const { key } = validate(removeFactInput, input);
     const before = db.prepare('SELECT value FROM tax_facts WHERE key = ?').get(key) as Row | undefined;
     if (!before) throw new ApiError(404, 'not_found', 'That fact is not on this return.');
-    return tx(() => { db.prepare('DELETE FROM tax_facts WHERE key = ?').run(key); log('tax_facts', key, 'remove', { key, value: before.value }); return listFacts(); });
+    return tx(() => { db.prepare('DELETE FROM tax_facts WHERE key = ?').run(key); log('tax_facts', key, 'remove', { key, value: before.value }); if (key === 'taxpayer.state') followState(null); return listFacts(); });
   }
+
+  /** The family a numbered key belongs to: a mortgage's keys come under 1098. Keys outside these families are single-valued. */
+  const FAMILY = /^(w2|1098|mortgage|int|div|r|b|donation)\.(\d+)\.(.+)$/;
+  const familyOf = (prefix: string) => (prefix === 'mortgage' ? '1098' : prefix);
 
   /**
    * Values read from a document, stored as proposals: not confirmed, so the calculation ignores them until a person confirms each one. The reader
    * numbers from zero; here the numbers continue after the ones already on the return, so a second W-2 becomes w2.1. A file already read in (same
-   * fingerprint) is refused. A single-valued key that already holds a different value is left alone and said so.
+   * fingerprint) is refused. A single-valued key that already holds a different value is left alone and said so. Blockers the reader found are recorded
+   * with the document; what the reading said (warnings, failed checks) is kept with it so the review step can show it later.
    */
-  function recordDocument(input: { filename: string; sha256: string; kind: 'w2' | '1098'; facts: { key: string; value: string; source: string }[]; warnings: string[] }) {
+  function recordDocument(input: { filename: string; sha256: string; kind: string; readBy?: 'text' | 'scan'; facts: { key: string; value: string; source: string }[]; warnings: string[]; blockers?: { kind: 'form' | 'amount' | 'state'; form: string; detail: string; source: string }[] }) {
     requirePerm('settings.manage'); needReturn();
     if (db.prepare('SELECT 1 FROM tax_documents WHERE sha256 = ?').get(input.sha256)) throw new ApiError(409, 'already_read', 'This exact file was already read into this return.');
-    const family = (key: string) => (/^(1098|mortgage)\./.test(key) ? '1098' : key.split('.')[0]);
     const taken = new Map<string, number>();
-    for (const r of db.prepare("SELECT key FROM tax_facts WHERE key GLOB 'w2.[0-9]*' OR key GLOB '1098.[0-9]*' OR key GLOB 'mortgage.[0-9]*'").all() as Row[]) {
-      const m = /^(w2|1098|mortgage)\.(\d+)\./.exec(String(r.key));
-      if (m) taken.set(family(String(r.key)), Math.max(taken.get(family(String(r.key))) ?? -1, Number(m[2])));
+    const groups = new Map<string, Map<string, string>>(); // "int.2" -> box values already on the return, to spot the same form read twice
+    for (const r of db.prepare('SELECT key, value FROM tax_facts').all() as Row[]) {
+      const m = FAMILY.exec(String(r.key));
+      if (!m) continue;
+      const fam = familyOf(m[1]);
+      taken.set(fam, Math.max(taken.get(fam) ?? -1, Number(m[2])));
+      if (/^(int|div|r)$/.test(m[1]) && /^box/.test(m[3])) { const g = `${m[1]}.${m[2]}`; (groups.get(g) ?? groups.set(g, new Map()).get(g)!).set(m[3], String(r.value)); }
     }
     const warnings = [...input.warnings];
     const stored: string[] = [];
+    const placed = new Map<string, Map<string, string>>();
     return tx(() => {
       const at = now(), by = actor();
       for (const f of input.facts) {
-        const m = /^(w2|1098|mortgage)\.(\d+)\.(.+)$/.exec(f.key);
-        const key = m ? `${m[1]}.${Number(m[2]) + (taken.get(family(f.key)) ?? -1) + 1}.${m[3]}` : f.key;
+        const m = FAMILY.exec(f.key);
+        const key = m ? `${m[1]}.${Number(m[2]) + (taken.get(familyOf(m[1])) ?? -1) + 1}.${m[3]}` : f.key;
         const problem = factProblem(key, f.value);
         if (problem) { warnings.push(`${key}: not stored (${problem})`); continue; }
         const have = db.prepare('SELECT value FROM tax_facts WHERE key = ?').get(key) as Row | undefined;
         if (have) { if (have.value !== f.value) warnings.push(`${key}: the return already holds ${have.value}; the document says ${f.value}, which was not stored`); continue; }
         db.prepare("INSERT INTO tax_facts(key, value, origin, confirmed, source, note, set_by, set_at) VALUES (?,?, 'extracted', 0, ?, '', ?, ?)").run(key, f.value, f.source.slice(0, 300), by, at);
         stored.push(key);
+        const mm = FAMILY.exec(key);
+        if (mm && /^(int|div|r)$/.test(mm[1]) && /^box/.test(mm[3])) { const g = `${mm[1]}.${mm[2]}`; (placed.get(g) ?? placed.set(g, new Map()).get(g)!).set(mm[3], f.value); }
       }
-      db.prepare('INSERT INTO tax_documents(id, filename, sha256, kind, facts, imported_at, imported_by) VALUES (?,?,?,?,?,?,?)').run(randomUUID(), input.filename.slice(0, 200), input.sha256, input.kind, stored.length, at, by);
-      log('tax_documents', input.sha256.slice(0, 12), 'read', { filename: input.filename, kind: input.kind, keys: stored });
-      return { stored, warnings, facts: listFacts() };
+      // the same form can arrive twice (alone and inside a broker's statement): say so, and let the person remove one
+      for (const [g, boxes] of placed) {
+        const sig = [...boxes].map(([k, v]) => `${k}=${Number(v)}`).sort().join(',');
+        for (const [og, ob] of groups) {
+          if (og.split('.')[0] !== g.split('.')[0]) continue;
+          if ([...ob].map(([k, v]) => `${k}=${Number(v)}`).sort().join(',') === sig) { warnings.push(`${g}: shows the same amounts as ${og}, which was already on the return. If this is another copy of the same form, remove one of them so the income is not counted twice.`); break; }
+        }
+      }
+      const blocked: string[] = [];
+      for (const b of input.blockers ?? []) {
+        if (db.prepare('SELECT 1 FROM tax_blockers WHERE form = ? AND detail = ? AND source = ?').get(b.form.slice(0, 80), b.detail.slice(0, 400), b.source.slice(0, 300))) continue;
+        const id = randomUUID();
+        db.prepare('INSERT INTO tax_blockers(id, kind, form, detail, source, recorded_at, recorded_by) VALUES (?,?,?,?,?,?,?)').run(id, b.kind, b.form.slice(0, 80), b.detail.slice(0, 400), b.source.slice(0, 300), at, by);
+        log('tax_blockers', id, 'record', { form: b.form, source: b.source });
+        blocked.push(id);
+      }
+      const notes = warnings.join('\n').slice(0, 4000);
+      db.prepare('INSERT INTO tax_documents(id, filename, sha256, kind, facts, imported_at, imported_by, read_by, notes) VALUES (?,?,?,?,?,?,?,?,?)').run(randomUUID(), input.filename.slice(0, 200), input.sha256, input.kind, stored.length, at, by, input.readBy ?? 'text', notes);
+      log('tax_documents', input.sha256.slice(0, 12), 'read', { filename: input.filename, kind: input.kind, keys: stored, blockers: blocked.length });
+      return { stored, warnings, blockers: blocked.length, facts: listFacts() };
     });
+  }
+
+  function listBlockers() {
+    requirePerm('read'); needReturn();
+    return (db.prepare(`SELECT b.id, b.kind, b.form, b.detail, b.source, b.recorded_at, b.closed_at, b.closed_how, b.closed_reason, COALESCE(u.name, b.closed_by) AS closed_by
+        FROM tax_blockers b LEFT JOIN users u ON u.id = b.closed_by ORDER BY b.recorded_at, b.form, b.id`).all() as Row[])
+      .map((b) => ({ id: b.id as string, kind: b.kind as 'form' | 'amount' | 'state', form: b.form as string, detail: b.detail as string, source: b.source as string, recordedAt: b.recorded_at as string,
+        open: b.closed_at === null, closedAt: (b.closed_at ?? null) as string | null, closedHow: (b.closed_how ?? null) as 'set_aside' | 'withdrawn' | null, closedReason: (b.closed_reason ?? null) as string | null, closedBy: (b.closed_by ?? null) as string | null }));
+  }
+
+  /** A person sets a blocker aside, with the reason in their own words. It stays on record and in every report; it is never deleted. */
+  function setAsideBlocker(input: unknown) {
+    requirePerm('settings.manage'); needReturn();
+    const { id, reason } = validate(setAsideBlockerInput, input);
+    const row = db.prepare('SELECT form, closed_at FROM tax_blockers WHERE id = ?').get(id) as Row | undefined;
+    if (!row) throw new ApiError(404, 'not_found', 'That blocker is not on this return.');
+    if (row.closed_at) throw new ApiError(409, 'already_closed', 'That blocker was already set aside.');
+    return tx(() => {
+      db.prepare("UPDATE tax_blockers SET closed_at = ?, closed_by = ?, closed_how = 'set_aside', closed_reason = ? WHERE id = ?").run(now(), actor(), reason.trim(), id);
+      log('tax_blockers', id, 'set_aside', { form: row.form, reason: reason.trim() });
+      return listBlockers();
+    });
+  }
+
+  /** The state blocker follows the residence state: a new answer withdraws the old state's open blocker and records the new one. */
+  function followState(code: string | null) {
+    const open = db.prepare("SELECT id, form FROM tax_blockers WHERE kind = 'state' AND closed_at IS NULL").all() as Row[];
+    const want = code && STATES[code] ? stateBlockerText(code) : null;
+    for (const o of open) {
+      if (want && o.form === want.form) continue;
+      db.prepare("UPDATE tax_blockers SET closed_at = ?, closed_by = ?, closed_how = 'withdrawn', closed_reason = ? WHERE id = ?").run(now(), actor(), code ? 'the residence state was changed' : 'the residence state was removed', o.id);
+      log('tax_blockers', o.id as string, 'withdraw', { form: o.form });
+    }
+    if (want && !open.some((o) => o.form === want.form)) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO tax_blockers(id, kind, form, detail, source, recorded_at, recorded_by) VALUES (?, 'state', ?, ?, ?, ?, ?)").run(id, want.form, want.detail, `taxpayer.state set ${now()} #${id.slice(0, 8)}`, now(), actor());
+      log('tax_blockers', id, 'record', { form: want.form });
+    }
   }
 
   /** A person confirms values read from documents; each is then used by the calculation. A value they typed is confirmed already. */
@@ -183,9 +251,9 @@ export function createTaxReturn(ctx: {
 
   function listDocuments() {
     requirePerm('read'); needReturn();
-    return (db.prepare('SELECT d.filename, d.kind, d.facts, d.imported_at, COALESCE(u.name, d.imported_by) AS by FROM tax_documents d LEFT JOIN users u ON u.id = d.imported_by ORDER BY d.imported_at, d.filename').all() as Row[])
-      .map((d) => ({ filename: d.filename as string, kind: d.kind as string, facts: Number(d.facts), importedAt: d.imported_at as string, importedBy: d.by as string }));
+    return (db.prepare('SELECT d.filename, d.kind, d.facts, d.imported_at, d.read_by, d.notes, COALESCE(u.name, d.imported_by) AS by FROM tax_documents d LEFT JOIN users u ON u.id = d.imported_by ORDER BY d.imported_at, d.filename').all() as Row[])
+      .map((d) => ({ filename: d.filename as string, kind: d.kind as string, facts: Number(d.facts), importedAt: d.imported_at as string, importedBy: d.by as string, readBy: d.read_by as 'text' | 'scan', notes: (d.notes as string) ? (d.notes as string).split('\n') : [] }));
   }
 
-  return { read, start, setFilingStatus, recordDocument, requireDocumentAccess, confirmFacts, listDocuments, setFiler, removeSpouse, linkCompany, unlinkCompany, listFacts, setFact, removeFact, isReturn };
+  return { read, start, setFilingStatus, recordDocument, listBlockers, setAsideBlocker, requireDocumentAccess, confirmFacts, listDocuments, setFiler, removeSpouse, linkCompany, unlinkCompany, listFacts, setFact, removeFact, isReturn };
 }

@@ -24,10 +24,19 @@ export type Mailbox = {
 };
 type Flag = 'none' | 'link_only' | 'foreign_currency' | 'unsupported_attachment' | 'oversize' | 'unreadable' | 'possible_duplicate' | 'body_document';
 type Kind = 'invoice' | 'receipt' | 'statement' | 'unknown';
+type SuggestedType = 'bill' | 'invoice' | 'statement' | 'receipt' | 'tax_form' | 'other';
+const SUGGESTED: Record<SuggestedType, string> = { bill: 'a bill', invoice: 'an invoice', statement: 'a statement', receipt: 'a receipt', tax_form: 'a tax form', other: 'something else' };
+type InvoiceMatch = { invoiceId: string; label: string; customerName: string; total: string; balance: string; score: number; confidence: 'strong' | 'possible'; reasons: string[] };
 type Capture = {
   id: string; kind: Kind; flag: Flag; state: 'held' | 'released' | 'rejected'; heldAt: string; releaseAt: string | null; releasedAt: string | null;
   releasedBy: string | null; releasedByName: string | null; flagResolvedAt: string | null; mailbox: { id: string; address: string; access: Access };
   document: { id: string; filename: string; contentType: string; size: number } | null; fileName: string | null;
+  /** For a link-only item: the host its link points to (never the rest of the link). Books does not open it. */
+  linkHost?: string | null;
+  /** What the plain rules think this is, and why. Advice only: the type is set by a person. */
+  suggestion?: { type: SuggestedType; reasons: string[]; at: string } | null;
+  /** The issued invoice a person confirmed this belongs to. */
+  invoiceLink?: { invoiceId: string; label: string; linkedAt: string; linkedByName: string | null } | null;
   bankFlag: { reason: 'new_bank_details' | 'changed_bank_details'; found: string[]; confirmedAt: string | null } | null;
   statementId: string | null;
   entryDraft: { entryId: string; statementLine: { id: string; date: string } | null } | null;
@@ -43,7 +52,7 @@ const FLAG: Record<Flag, string> = {
   unreadable: 'Unreadable', possible_duplicate: 'Possible duplicate', body_document: 'Email text is the document',
 };
 const FLAG_WHY: Record<Flag, string> = {
-  none: '', link_only: 'The email only has a link, which Books does not follow.', foreign_currency: 'The amounts are not in the company currency.',
+  none: '', link_only: 'The invoice is online, behind a link in the email. Books never opens links: open the email, download the invoice and drop it into Books.', foreign_currency: 'The amounts are not in the company currency.',
   unsupported_attachment: 'This kind of file is not kept.', oversize: 'Files over 10 MB are not kept.', unreadable: 'The file could not be read.',
   possible_duplicate: 'This may be a copy of one already captured.', body_document: 'The email text is itself the document.',
 };
@@ -348,6 +357,45 @@ type PickKind = 'invoice' | 'receipt' | 'statement';
 const PICK_KINDS: { kind: PickKind; label: string; folder: string }[] = [
   { kind: 'invoice', label: 'Invoice', folder: 'Invoices' }, { kind: 'receipt', label: 'Receipt', folder: 'Receipts' }, { kind: 'statement', label: 'Statement', folder: 'Statements' },
 ];
+/** What the plain rules think a capture is, and why. A suggestion only: it never sets the type, and a person who has set the type no longer sees it. */
+function Suggestion({ c }: { c: Capture }) {
+  const s = c.suggestion;
+  if (!s || c.kind !== 'unknown' || s.type === 'other') return null;
+  return <div className="muted small" data-testid="suggestion"><span title={s.reasons.join('; ')}>Looks like {SUGGESTED[s.type]}</span> (a suggestion, not a decision). Why: {s.reasons.join('; ')}.</div>;
+}
+
+/** Which issued invoice a mail or document belongs to: the program suggests, with its reasons, and a person confirms. Nothing is posted by linking. */
+function InvoiceMatchDialog({ c, onClose, onDone }: { c: Capture; onClose: () => void; onDone: (message: string) => void }) {
+  const [matches, setMatches] = useState<InvoiceMatch[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { let live = true; api<{ matches: InvoiceMatch[] }>('POST', `/api/mail/captures/${c.id}/invoice-suggestions`, {}).then((r) => { if (live) setMatches(r.matches); }).catch((e) => { if (live) { fail(e, setError); setMatches([]); } }); return () => { live = false; }; }, [c.id]);
+  const link = async (m: InvoiceMatch) => { setBusy(true); setError(null); try { await api('POST', `/api/mail/captures/${c.id}/link-invoice`, { invoiceId: m.invoiceId }); onDone(`Linked to invoice ${m.label}.`); } catch (e) { fail(e, setError); setBusy(false); } };
+  const unlink = async () => { setBusy(true); setError(null); try { await api('POST', `/api/mail/captures/${c.id}/unlink-invoice`, {}); onDone('The link was taken away.'); } catch (e) { fail(e, setError); setBusy(false); } };
+  return (
+    <Modal title="Match to an invoice" onClose={onClose} dismissible={false} sharp>
+      {error && <div className="banner err" role="alert">{error}</div>}
+      <p style={{ marginTop: 0 }}>Books looked at the email and the file for an invoice number, an amount and a customer. These are suggestions: nothing is linked until you choose one, and linking posts nothing and changes no balance.</p>
+      {c.invoiceLink && <p><Chip tone="ok">Linked to {c.invoiceLink.label}</Chip> <button type="button" className="linkbtn small" disabled={busy} onClick={unlink}>Take the link away</button></p>}
+      {matches === null && <p className="muted">Looking…</p>}
+      {matches !== null && matches.length === 0 && <p className="muted" data-testid="no-matches">No issued invoice looks like this. Nothing was found that matches a number, an amount or a customer.</p>}
+      {matches !== null && matches.length > 0 && (
+        <table className="mailtable"><thead><tr><th>Invoice</th><th>Customer</th><th>Why it looks like a match</th><th><span className="sronly">Action</span></th></tr></thead>
+          <tbody>{matches.map((m) => (
+            <tr key={m.invoiceId}>
+              <td><b>{m.label}</b><div className="muted small">Total {m.total}, open {m.balance}</div></td>
+              <td>{m.customerName}</td>
+              <td><Chip tone={m.confidence === 'strong' ? 'ok' : 'info'}>{m.confidence === 'strong' ? 'Strong' : 'Possible'}</Chip> {m.reasons.join('; ')}</td>
+              <td><button type="button" className="btn" disabled={busy || !!c.invoiceLink} aria-label={`Link to invoice ${m.label}`} onClick={() => link(m)}>Link</button></td>
+            </tr>))}</tbody></table>
+      )}
+      <ModalActions>
+        <button data-icon="x" title="Close" aria-label="Close" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Close</button><span className="spacer" />
+      </ModalActions>
+    </Modal>
+  );
+}
+
 function TypeDialog({ title, intro, full, optional, action, onClose, onSubmit }: {
   title: string; intro: string; full: boolean; optional?: boolean; action: string; onClose: () => void; onSubmit: (kind: PickKind | null) => Promise<void>;
 }) {
@@ -460,7 +508,7 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
                           <tr key={c.id}>
                             <td><input type="checkbox" aria-label={`Choose ${c.document?.filename ?? c.fileName ?? c.message.subject}`} checked={picked.has(c.id)} onChange={() => toggle(c.id)} /></td>
                             <td><b>{c.document?.filename ?? c.fileName ?? 'Email text'}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}</td>
-                            <td><Chip tone="info">{KIND[c.kind]}</Chip></td>
+                            <td><Chip tone="info">{KIND[c.kind]}</Chip><Suggestion c={c} />{c.flag === 'link_only' && c.linkHost && <div className="muted small">Link to {c.linkHost}</div>}</td>
                             <td>{c.message.subject || <span className="muted">(no subject)</span>}</td>
                             <td>{fd(c.message.receivedAt.slice(0, 10))}<div className="muted small">{releasesIn(c.releaseAt)}</div></td>
                           </tr>
@@ -530,7 +578,10 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
   const needs = all.filter((c) => !c.document && c.flag !== 'none' && !c.flagResolvedAt);
   const open = async (c: Capture) => { try { await downloadFile(`/api/mail/captures/${c.id}/file`, c.document!.filename); } catch (e) { setProblem(e instanceof Error ? e.message : 'The download failed.'); } };
   const [dlg, setDlg] = useState<{ c: Capture; mode: 'type' | 'done' } | null>(null);
+  const [matching, setMatching] = useState<Capture | null>(null);
   const full = (c: Capture) => c.mailbox.access === 'full';
+  /** Looks inside the file and suggests a type. Only suggests: the type stays unset until a person sets it. */
+  const lookInside = async (c: Capture) => { setProblem(null); try { const r = await api<{ type: SuggestedType }>('POST', `/api/mail/captures/${c.id}/detect`, {}); toast(r.type === 'other' ? 'Nothing clear was found in the file.' : `It looks like ${SUGGESTED[r.type]}. That is a suggestion; set the type yourself.`); onChanged(); } catch (e) { fail(e, setProblem); } };
   /** Hands the captured statement to the Bank importer, which works out the account, shows the checks and imports only what adds up. */
   const sendToBank = async (c: Capture) => {
     setProblem(null);
@@ -585,6 +636,7 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
       <p className="muted mailsub">Documents the connector has confirmed, or that were released after 7 days. An invoice can be read into a draft bill and a receipt into a draft entry; neither is ever posted for you. A statement opens in the Bank importer, which shows its checks before anything is saved. Each company has its own documents.</p>
       <CompanyTabs name={companyName} count={all.length} />
       <Err msg={error ?? problem} />
+      {matching && <InvoiceMatchDialog c={matching} onClose={() => setMatching(null)} onDone={(m) => { toast(m); setMatching(null); onChanged(); }} />}
       {rdlg && <ReceiptDialog c={rdlg} outside={outside.data} onClose={() => setRdlg(null)} onDone={(m) => { toast(m); setRdlg(null); onChanged(); }} />}
       {dlg && <TypeDialog title={dlg.mode === 'type' ? 'Set the type' : 'Mark done'} intro={dlg.mode === 'type' ? 'This was released without a type. What is it? It is set once.' : 'You can also say what this is, so the email is filed by its type.'} full={full(dlg.c)} optional={dlg.mode === 'done'} action={dlg.mode === 'type' ? 'Set type' : 'Mark done'} onClose={() => setDlg(null)}
         onSubmit={async (kind) => { if (dlg.mode === 'type') await api('POST', `/api/mail/captures/${dlg.c.id}/type`, { kind }); else await api('POST', `/api/mail/captures/${dlg.c.id}/resolve`, kind ? { kind } : {}); toast(dlg.mode === 'type' ? 'Type set.' : 'Marked done.'); setDlg(null); onChanged(); }} />}
@@ -595,8 +647,8 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
             <tbody>
               {files.map((c) => (
                 <tr key={c.id}>
-                  <td><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div></td>
-                  <td><Chip tone="info">{KIND[c.kind]}</Chip>{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => setDlg({ c, mode: 'type' })}>Set type</button>}</td>
+                  <td><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div>{c.invoiceLink && <div><Chip tone="ok">Linked to invoice {c.invoiceLink.label}</Chip></div>}<button type="button" className="linkbtn small" onClick={() => setMatching(c)}>{c.invoiceLink ? 'Change invoice link' : 'Match to an invoice'}</button></td>
+                  <td><Chip tone="info">{KIND[c.kind]}</Chip>{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => setDlg({ c, mode: 'type' })}>Set type</button>}<Suggestion c={c} />{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => lookInside(c)}>Look inside the file</button>}</td>
                   <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
                   <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                   <td><Chip>{releasedWho(c)}</Chip></td>
@@ -621,7 +673,7 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
                 {needs.map((c) => (
                   <tr key={c.id}>
                     <td><Chip tone="warn">{FLAG[c.flag]}</Chip></td>
-                    <td>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div></td>
+                    <td>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div>{c.flag === 'link_only' && c.linkHost && <div className="small">The link points to <b>{c.linkHost}</b>.</div>}<Suggestion c={c} /></td>
                     <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
                     <td>{c.flag === 'body_document' && c.kind === 'receipt' && <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>}<IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></td>
                   </tr>

@@ -2,7 +2,8 @@
 // The engine does the sums and the rules; this lays them out. Linked companies are read as someone signed in to THAT company (see TaxYear.tsx).
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { FILING_STATUSES, hasSpouse, parseAmount, toCanonical } from '@shared';
-import { api, savedSignIns, type CompanyFile, type Issue, ApiFailure, type TaxYearReport } from './api.ts';
+import { STATE_NAMES } from './taxStates.ts';
+import { api, downloadFilePost, savedSignIns, type CompanyFile, type Issue, ApiFailure, type TaxYearReport } from './api.ts';
 import { Combobox } from './Combobox.tsx';
 import { Field } from './Field.tsx';
 import { FitCard } from './FitCard.tsx';
@@ -17,14 +18,17 @@ type Fact = { key: string; value: string; origin: string; confirmed: boolean; so
 type LinkRead = Link & { name: string | null; status: 'ok' | 'sign_in_needed' | 'not_allowed' | 'not_open'; report?: TaxYearReport };
 type Calc = {
   taxYear: number; layoutNote?: string; params: { ok: boolean; verified: boolean; provisional: string | null; unverified: string[]; text: string }; notModeled: string[]; incomplete: string[]; notUsed: string[]; error: string | null;
+  nothingBlocks?: boolean; blockers?: Blocker[];
   lines: { key: string; value: string; how: string }[]; rows: { section: string; line: string; label: string; value: string | null; how: string; status: string }[]; warnings: string[];
 };
+type Blocker = { id: string; kind: 'form' | 'amount' | 'state'; form: string; detail: string; source: string; open: boolean; closedHow: 'set_aside' | 'withdrawn' | null; closedReason: string | null; closedBy: string | null; closedAt: string | null };
+type Scenario = { label: string; changes: { key: string; value: string }[]; filingStatus: string | null; rows: { line: string; base: string; whatIf: string; change: string }[]; warnings: string[]; blockers: { form: string; detail: string }[]; notModeled: string[] };
 type StepInfo = { id: string; label: string; state: 'done' | 'todo' | 'warn' | 'opt'; note: string };
 type ReturnReport = { taxYear: number; filingStatus: string | null; filers: Filer[]; links: LinkRead[]; calculation: Calc; unconfirmed: number; steps: StepInfo[]; stepsNotBuilt: string[] };
-type Doc = { filename: string; kind: string; facts: number; importedAt: string; importedBy: string };
-type Imported = { name: string; read: boolean; stored: string[]; warnings: string[]; failed?: string };
+type Doc = { filename: string; kind: string; facts: number; importedAt: string; importedBy: string; readBy?: 'text' | 'scan'; notes?: string[] };
+type Imported = { name: string; read: boolean; stored: string[]; warnings: string[]; blockers?: number; failed?: string };
 const fileBase64 = (f: File) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] ?? ''); r.onerror = () => reject(new Error('Could not read the file')); r.readAsDataURL(f); });
-const KIND_NAME: Record<string, string> = { w2: 'W-2', '1098': 'Form 1098' };
+const KIND_NAME: Record<string, string> = { w2: 'W-2', '1098': 'Form 1098', '1099-int': 'Form 1099-INT', '1099-div': 'Form 1099-DIV', '1099-r': 'Form 1099-R', composite: "Broker's combined 1099", donation: 'Gift letter (stock)', unsupported: 'Form not computed here' };
 
 export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const w = useCan()('settings.manage');
@@ -43,6 +47,11 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const [docs, setDocs] = useState<Doc[]>([]);
   const [imported, setImported] = useState<Imported[]>([]);
   const [busy, setBusy] = useState(false);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [trial, setTrial] = useState({ key: '', value: '' });
+  const [trials, setTrials] = useState<{ key: string; value: string }[]>([]);
+  const [trialStatus, setTrialStatus] = useState('');
+  const [what, setWhat] = useState<Scenario | null>(null);
   const [page, setPage] = useState('home');
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
@@ -65,8 +74,8 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     const out: Imported[] = [];
     for (const f of Array.from(list)) {
       try {
-        const r = await api<{ read: boolean; stored: string[]; warnings: string[] }>('POST', '/api/tax-return/documents', { filename: f.name, contentBase64: await fileBase64(f) });
-        out.push({ name: f.name, read: r.read, stored: r.stored, warnings: r.warnings });
+        const r = await api<{ read: boolean; stored: string[]; warnings: string[]; blockers?: number }>('POST', '/api/tax-return/documents', { filename: f.name, contentBase64: await fileBase64(f) });
+        out.push({ name: f.name, read: r.read, stored: r.stored, warnings: r.warnings, blockers: r.blockers });
       } catch (e) { out.push({ name: f.name, read: false, stored: [], warnings: [], failed: e instanceof ApiFailure ? e.message : 'Unexpected error' }); }
     }
     setImported(out); setBusy(false); await load();
@@ -116,10 +125,26 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
   const TILES: [string, string][] = [['9', 'Total income'], ['11', 'AGI'], ['12', 'Deduction'], ['15', 'Taxable income'], ['16', 'Income tax'], ['24', 'Total tax'], ['33', 'Payments'], ['34', 'Refund'], ['37', 'Amount owed']];
   const card = (children: React.ReactNode) => <>{children}</>;
 
+  const openBlockers = (read?.calculation.blockers ?? []).filter((b) => b.open);
+  const setAsideBlockers = (read?.calculation.blockers ?? []).filter((b) => !b.open && b.closedHow === 'set_aside');
+  /** What blocks the return, each with the way to set it aside: a person's own reason, kept on record and shown in every report. */
+  const blockersPanel = (openBlockers.length === 0 && setAsideBlockers.length === 0) ? null : (<>
+    <h3 className="setsection">What blocks this return</h3>
+    {openBlockers.length > 0 ? <div className="banner warn" role="status"><b>{openBlockers.length} thing{openBlockers.length === 1 ? '' : 's'} this program cannot compute {openBlockers.length === 1 ? 'is' : 'are'} on this return.</b> The return cannot be called complete until each is dealt with elsewhere and then set aside here with your reason.</div>
+      : <p className="muted">Nothing blocks the return now. What was set aside is listed below and in every report.</p>}
+    {openBlockers.map((b) => (<div key={b.id} className="q">
+      <div><b>{b.form}</b></div><div className="qhelp">{b.detail}</div><div className="qhelp">From: {b.source}</div>
+      {w && <div className="row"><input aria-label={`Reason for setting aside ${b.form}`} placeholder="Why it can be set aside (at least 10 characters)" size={46} value={reasons[b.id] ?? ''} onChange={(e) => setReasons({ ...reasons, [b.id]: e.target.value })} />
+        <button type="button" className="btn" disabled={(reasons[b.id] ?? '').trim().length < 10} aria-label={`Set aside ${b.form}`} onClick={() => act(() => api('POST', '/api/tax-return/blockers/set-aside', { id: b.id, reason: reasons[b.id] }), 'Set aside.')}>Set aside</button></div>}
+    </div>))}
+    {setAsideBlockers.length > 0 && <details><summary>Set aside by a person ({setAsideBlockers.length})</summary><ul>{setAsideBlockers.map((b) => <li key={b.id}><b>{b.form}</b>: {b.closedReason} <span className="muted">({b.closedBy})</span></li>)}</ul></details>}
+  </>);
+
   const homePage = (<>
     <h3 className="setsection">Progress: {doneCount} of {required.length} steps complete</h3>
     <div className="rbar"><i style={{ width: `${required.length ? (100 * doneCount) / required.length : 0}%` }} /></div>
     <div style={{ marginTop: 10 }}><button type="button" className="btn primary" onClick={() => setPage(nextStep)}>{doneCount ? 'Continue' : 'Start'}: {stepOf(nextStep)?.label ?? 'Results'} →</button></div>
+    {openBlockers.length > 0 && <div className="banner warn" role="status" style={{ marginTop: 12 }}><b>{openBlockers.length} open blocker{openBlockers.length === 1 ? '' : 's'}.</b> This return cannot be called complete. <a href="#" onClick={(e) => { e.preventDefault(); setPage('review'); }}>See what blocks it</a>.</div>}
     {read && read.stepsNotBuilt.length > 0 && <div className="banner warn" style={{ marginTop: 12 }}><b>Not in this app yet:</b> {read.stepsNotBuilt.join(', ')}. The return is not complete without them, so a green progress bar here does not mean the return is finished.</div>}
     <h3 className="setsection">Return summary</h3>
     {read?.calculation.error ? <div className="banner warn">{read.calculation.error} <button type="button" className="btn" onClick={() => setPage('basics')}>Set filing status</button></div> : (<>
@@ -240,6 +265,16 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {giftsNow.length > 0 && ask('charity.stock_ltcg_fmv', 'Fair market value of all the gifted shares (held more than one year)', 'The average of the day\'s high and low price on the transfer date, times the shares, added up over all gifts. The charity\'s own figure may differ. Noncash gifts over 500 need Form 8283.', { required: true })}
     <p className="muted">Not modeled: wash sales you must work out yourself, the foreign tax credit (foreign tax shown on a 1099 is not credited), Form 8949 lot detail, gifts of property other than stock, short-term gifts.</p>
   </>);
+  const stateFact = facts.find((f) => f.key === 'taxpayer.state');
+  const statePage = card(<>
+    <p className="muted">The state where you lived in {y}. This program computes no state return. It does not say whether a state taxes your income either, because that could not be confirmed from the states' own official pages. Whatever state you choose becomes a blocker that stays on the return until you set it aside with your reason (for example that you prepare the state return in the state's own software).</p>
+    <div className="q"><div><b>State of residence</b>{stateFact?.confirmed && <span className="chip posted" style={{ marginLeft: 8 }}>saved</span>}</div>
+      <div className="row"><Combobox value={stateFact?.value ?? ''} disabled={!w} onChange={(v) => act(() => api('PUT', '/api/tax-return/facts', { key: 'taxpayer.state', value: v, note: 'entered on the State return step' }))}
+        options={[{ value: '', label: 'Choose…', disabled: true }, ...Object.entries(STATE_NAMES).map(([c, n]) => ({ value: c, label: n }))]} /></div>
+      {!stateFact?.confirmed && <div role="alert" className="qwhy">Needs your answer: the return is incomplete without it.</div>}</div>
+    {openBlockers.filter((b) => b.kind === 'state').length > 0 && blockersPanel}
+    <p className="muted">Income earned in a state other than the one you live in (wages, rental, a business) can need a return in that state too. That is not checked here.</p>
+  </>);
   const hsaW = sumOf(/^w2\.\d+\.box12\.w$/);
   const retPage = card(<>
     <h3 className="setsection" style={{ marginTop: 6 }}>Health savings account</h3>
@@ -250,17 +285,18 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
       {ask('hsa.catchup_persons', 'People age 55+ with an HSA (0, 1 or 2)', '', { none: true })}
     </>) : <p className="muted">No HSA contributions found on a confirmed W-2.</p>}
     <h3 className="setsection">Retirement distributions (Form 1099-R)</h3>
-    <p className="muted">No 1099-R reader exists yet, so none can be read from documents. Distributions can be entered on the All facts page.</p>
+    <p className="muted">Form 1099-R can be read from a document (Documents step). Its check boxes (taxable amount not determined, total distribution, IRA/SEP/SIMPLE) are not read from a document: if one is checked, enter it on the All facts page. A distribution code other than 1, 2, 7 and G, or an amount in boxes 3, 5, 6, 8, 9b or 10, blocks the return.</p>
+    {facts.filter((f) => /^r\.\d+\.box1$/.test(f.key)).map((f) => { const n = /^r\.(\d+)/.exec(f.key)![1]; const g = (k: string) => facts.find((x) => x.key === `r.${n}.${k}`); return (<p key={f.key}>1099-R #{Number(n) + 1}: gross <b>{fmt(f.value)}</b>, taxable <b>{g('box2a') ? fmt(g('box2a')!.value) : 'not read'}</b>, withheld <b>{g('box4') ? fmt(g('box4')!.value) : '0'}</b>, code <b>{g('code')?.value ?? '?'}</b>{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</p>); })}
   </>);
   const docsPage = card(<>
         <h3 className="setsection">Documents</h3>
-        <p className="muted" style={{ marginTop: 0 }}>Pick tax forms from this computer (PDF). They are read here, on this computer; only the values are kept, each with where on the page it was read, and nothing counts until you confirm it. The documents themselves are not stored in this file.</p>
+        <p className="muted" style={{ marginTop: 0 }}>Pick tax forms from this computer (PDF). A page that is a scan or a photo is read by the text recognition built into this computer, where there is one, and every value read that way says so. They are read here, on this computer; only the values are kept, each with where on the page it was read, and nothing counts until you confirm it. The documents themselves are not stored in this file.</p>
         {w && <label className="btn" style={{ display: 'inline-block', cursor: busy ? 'wait' : 'pointer' }}>{busy ? 'Reading…' : 'Pick documents…'}
           <input type="file" accept="application/pdf,.pdf" multiple disabled={busy} style={{ display: 'none' }} onChange={(e) => { const l = e.target.files; void pick(l).then(() => { e.target.value = ''; }); }} /></label>}
-        {imported.length > 0 && <ul style={{ marginTop: 10 }}>{imported.map((i) => (<li key={i.name}><b>{i.name}</b>: {i.failed ? i.failed : i.read ? `${i.stored.length} value${i.stored.length === 1 ? '' : 's'} read, waiting for your confirmation below` : 'nothing was read'}
+        {imported.length > 0 && <ul style={{ marginTop: 10 }}>{imported.map((i) => (<li key={i.name}><b>{i.name}</b>: {i.failed ? i.failed : i.read ? `${i.stored.length} value${i.stored.length === 1 ? '' : 's'} read, waiting for your confirmation on the Review step${i.blockers ? `; ${i.blockers} thing${i.blockers === 1 ? '' : 's'} that cannot be computed here ${i.blockers === 1 ? 'was' : 'were'} found and block the return` : ''}` : 'nothing was read'}
           {i.warnings.length > 0 && <ul>{i.warnings.map((x) => <li key={x} className="muted">{x}</li>)}</ul>}</li>))}</ul>}
         {docs.length > 0 && <table style={{ marginTop: 10 }}><thead><tr><th>Document</th><th>Form</th><th className="num">Values</th><th>Read</th></tr></thead>
-          <tbody>{docs.map((d) => <tr key={d.filename + d.importedAt}><td>{d.filename}</td><td>{KIND_NAME[d.kind] ?? d.kind}</td><td className="num">{d.facts}</td><td className="muted">{d.importedAt.slice(0, 10)} by {d.importedBy}</td></tr>)}</tbody></table>}
+          <tbody>{docs.map((d) => <tr key={d.filename + d.importedAt}><td>{d.filename}</td><td>{KIND_NAME[d.kind] ?? d.kind}{d.readBy === 'scan' && <> <span className="chip draft">read from a scan</span></>}</td><td className="num">{d.facts}</td><td className="muted">{d.importedAt.slice(0, 10)} by {d.importedBy}</td></tr>)}</tbody></table>}
   </>);
   const reviewPage = card(<>
     {married && [...new Set(facts.map((f) => /^w2\.(\d+)\.box1$/.exec(f.key)?.[1]).filter((n): n is string => !!n))].map((n) =>
@@ -268,10 +304,21 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {unconfirmedFacts.length === 0 ? <p className="muted">{facts.length ? 'Everything on the return is confirmed.' : 'Nothing has been read yet. Pick documents on the Documents step.'}</p> : (<>
       <div className="banner warn" role="status"><b>{unconfirmedFacts.length} value{unconfirmedFacts.length === 1 ? '' : 's'} read from documents wait for your confirmation.</b> The calculation leaves them out until you confirm them. Check each against its document.
         {w && <div style={{ marginTop: 8 }}><button type="button" className="btn" onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: unconfirmedFacts.map((f) => f.key) }), 'Confirmed')}>Confirm all {unconfirmedFacts.length}</button></div>}</div>
-      <table><thead><tr><th>Value</th><th>Amount</th><th>Where it was read</th><th /></tr></thead><tbody>
-        {unconfirmedFacts.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td className="muted">{f.source}</td>
-          <td><button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button> <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
-      </tbody></table></>)}
+      <p className="muted" style={{ marginTop: 8 }}>The documents themselves are not kept in this file, so the page cannot be shown beside its values here. Each value says which file, page and box it was read from: open that file on your computer to check it.</p>
+      {[...new Set(unconfirmedFacts.map((f) => docs.find((d) => f.source.startsWith(d.filename + ' '))?.filename ?? ''))].map((name) => {
+        const d = docs.find((x) => x.filename === name);
+        const mine = unconfirmedFacts.filter((f) => (docs.find((x) => f.source.startsWith(x.filename + ' '))?.filename ?? '') === name);
+        const failed = (d?.notes ?? []).filter((n) => /CHECK FAILED/.test(n));
+        return (<div key={name || 'other'} style={{ marginTop: 12 }}>
+          <h3 className="setsection">{name || 'Typed or from other sources'}{d && <span className="muted" style={{ fontWeight: 400 }}> {KIND_NAME[d.kind] ?? d.kind}</span>}{d?.readBy === 'scan' && <> <span className="chip draft">read from a scan: check every digit</span></>}</h3>
+          {failed.length > 0 && <div className="banner warn" role="alert"><b>{failed.length} check{failed.length === 1 ? '' : 's'} failed on this document.</b> A figure was read two ways and they disagree, so at least one is wrong.<ul>{failed.map((n) => <li key={n}>{n}</li>)}</ul></div>}
+          {(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).length > 0 && <details><summary>What the reading said ({(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).length})</summary><ul>{(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).map((n) => <li key={n} className="muted">{n}</li>)}</ul></details>}
+          <table><thead><tr><th>Value</th><th>Amount</th><th>Where it was read</th><th>{w && <button type="button" className="btn" aria-label={`Confirm all ${mine.length} values from ${name || 'other sources'}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: mine.map((f) => f.key) }), 'Confirmed')}>Confirm these {mine.length}</button>}</th></tr></thead><tbody>
+            {mine.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td className="muted">{f.source}</td>
+              <td><button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button> <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
+          </tbody></table></div>);
+      })}</>)}
+    {blockersPanel}
   </>);
   const basicsPage = card(<>
         <h3 className="setsection" style={{ marginTop: 6 }}>Who is on the return</h3>
@@ -336,8 +383,35 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           {okLinks.flatMap((l) => l.report!.warnings).length > 0 && <ul className="muted">{okLinks.flatMap((l) => l.report!.warnings).map((x) => <li key={x}>{x}</li>)}</ul>}
         </>)}
   </>);
+  const runWhatIf = async () => {
+    setError(null); setIssues([]);
+    try { setWhat(await api<Scenario>('POST', '/api/tax/return-scenario', { signIns: savedSignIns(), changes: trials, ...(trialStatus ? { filingStatus: trialStatus } : {}) })); }
+    catch (e) { setWhat(null); fail(e); }
+  };
   const resultsPage = card(<>
         {read && <Working calc={read.calculation} fmt={fmt} unconfirmed={read.unconfirmed} />}
+        {blockersPanel}
+        <h3 className="setsection">Take the return out of the app</h3>
+        <p className="muted" style={{ marginTop: 0 }}>One file with every line and how it was worked out, every blocker (open and set aside), every fact with where it came from and whether it is confirmed, and every rule not applied. It says it is a working paper, not a return to file.</p>
+        <div className="row">{([['json', 'Everything (JSON)', 'return.json'], ['lines_csv', 'Lines (spreadsheet)', 'return-lines.csv'], ['facts_csv', 'Facts (spreadsheet)', 'return-facts.csv']] as const).map(([f, label, name]) =>
+          <button key={f} type="button" data-icon="download" className="btn" onClick={() => void downloadFilePost('/api/tax/return-export', { format: f, signIns: savedSignIns() }, `${y}-${name}`).catch((e) => fail(e))}>{label}</button>)}</div>
+        <h3 className="setsection">What if</h3>
+        <p className="muted" style={{ marginTop: 0 }}>Try a value, or another filing status, and see which lines move. Nothing is saved and this is not your return.</p>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <input aria-label="What-if fact" placeholder="Fact, e.g. w2.0.box1" value={trial.key} onChange={(e) => setTrial({ ...trial, key: e.target.value })} style={{ width: 200 }} />
+          <input aria-label="What-if value" placeholder="Value" value={trial.value} onChange={(e) => setTrial({ ...trial, value: e.target.value })} style={{ width: 140 }} />
+          <button type="button" className="btn" disabled={!trial.key.trim() || !trial.value.trim()} onClick={() => { setTrials([...trials.filter((t) => t.key !== trial.key.trim()), { key: trial.key.trim(), value: trial.value.trim() }]); setTrial({ key: '', value: '' }); }}>Add to what-if</button>
+          <Combobox value={trialStatus} onChange={setTrialStatus} style={{ width: 240 }} options={[{ value: '', label: 'Same filing status' }, ...FILING_STATUSES.map((f) => ({ value: f.key, label: f.label }))]} />
+          <button type="button" className="btn primary" disabled={!trials.length && !trialStatus} onClick={() => void runWhatIf()}>Work it out</button>
+          {(what || trials.length > 0 || trialStatus) && <button type="button" className="btn" onClick={() => { setWhat(null); setTrials([]); setTrialStatus(''); }}>Clear</button>}</div>
+        {issues.length > 0 && <ul role="list" aria-label="Why the what-if was refused">{issues.map((i) => <li key={i.path + i.message}>{i.message}</li>)}</ul>}
+        {trials.length > 0 && <p className="muted">Trying: {trials.map((t) => `${t.key} = ${t.value}`).join('; ')}</p>}
+        {what && (<div role="region" aria-label="What-if result">
+          <div className="banner warn"><b>{what.label}</b> {what.filingStatus && <>Filing status tried: {FILING_STATUSES.find((f) => f.key === what.filingStatus)?.label ?? what.filingStatus}. </>}It carries the same blockers and the same rules not applied as the return.</div>
+          <table><thead><tr><th>Line</th><th className="num">Your return</th><th className="num">What if</th><th className="num">Change</th></tr></thead>
+            <tbody>{what.rows.map((r) => <tr key={r.line}><td>{r.line}</td><td className="num">{fmt(r.base)}</td><td className="num">{fmt(r.whatIf)}</td><td className="num">{fmt(r.change)}</td></tr>)}</tbody></table>
+          {what.blockers.length > 0 && <p className="muted">{what.blockers.length} open blocker{what.blockers.length === 1 ? '' : 's'} still apply.</p>}
+        </div>)}
   </>);
   const factsPage = card(<>
         <h3 className="setsection">Facts this return rests on</h3>
@@ -358,7 +432,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
             <button type="button" className="btn" disabled={!fact.key.trim() || !fact.value.trim()} onClick={() => act(async () => { await api('PUT', '/api/tax-return/facts', fact); setFact({ key: '', value: '', note: '' }); })}>Save fact</button>
           </div>)}
   </>);
-  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, business: businessPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, investments: investPage, results: resultsPage, facts: factsPage };
+  const pages: Record<string, React.ReactNode> = { home: homePage, basics: basicsPage, documents: docsPage, review: reviewPage, business: businessPage, payments: paymentsPage, deductions: dedPage, dependents: depPage, retirement: retPage, investments: investPage, state: statePage, results: resultsPage, facts: factsPage };
   const titles: Record<string, string> = { home: 'Home', facts: 'All facts', ...Object.fromEntries(steps.map((s) => [s.id, s.label])) };
 
   return (

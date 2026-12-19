@@ -34,3 +34,15 @@ export const setFactInput = z.object({
 export const removeFactInput = z.object({ key: factKey });
 
 export const confirmFactsInput = z.object({ keys: z.array(factKey).min(1).max(500) });
+
+/** Setting a blocker aside needs the person's own reason (at least 10 characters): it is kept and shown in every report. */
+export const setAsideBlockerInput = z.object({
+  id: z.string().uuid(),
+  reason: z.string().transform(cleanText).pipe(z.string().min(10, 'Say why in at least 10 characters').max(300, 'At most 300 characters')),
+});
+
+/** A what-if (never saved): facts to try over the confirmed ones, and optionally another filing status. */
+export const scenarioInput = z.object({
+  changes: z.array(z.object({ key: factKey, value: z.string().transform(cleanText).pipe(z.string().min(1, 'Required').max(500)) })).max(40).default([]),
+  filingStatus: z.enum(['single', 'mfj', 'mfs', 'hoh', 'qss']).optional(),
+});

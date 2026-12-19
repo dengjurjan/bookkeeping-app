@@ -174,6 +174,9 @@ export const avatarInput = z.object({
   contentBase64: z.string().min(1, 'Choose a picture').max(200_000, 'The picture is too large'),
 });
 
+/** Launch at login (MI-109): a plain yes or no, nothing else. */
+export const launchAtLoginInput = z.object({ enabled: z.boolean() }).strict();
+
 export const logoInput = z.object({
   contentType: z.enum(['image/png', 'image/jpeg'], { message: 'Use a PNG or JPEG picture' }),
   contentBase64: z.string().min(1, 'Choose a picture').max(1_450_000, 'The picture is too large'),
@@ -217,7 +220,7 @@ export const newCompanyInput = z.object({
   name: requiredText(120),
   currency: z.string().regex(/^[A-Z]{3}$/, 'Three capital letters, e.g. USD').default('USD'),
   fiscalYearStartMonth: z.number().int().min(1).max(12).default(1),
-  template: z.enum(['standard', 'empty']).default('standard'),
+  template: z.enum(['standard', 'personal', 'empty']).default('standard'),
   password: passwordField.optional(),
   /** The file's Administrator, with their own password. */
   owner: newOwnerInput.optional(),
@@ -587,6 +590,7 @@ export const mailCaptureIdsInput = z.object({ ids: z.array(recordId).min(1, 'Cho
 export const mailKind = z.enum(['invoice', 'receipt', 'statement']);
 export const mailConfirmInput = z.object({ ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time'), kind: mailKind });
 export const mailSetTypeInput = z.object({ kind: mailKind });
+export const mailLinkInvoiceInput = z.object({ invoiceId: recordId });
 export const mailResolveInput = z.object({ kind: mailKind.optional() });
 export const rejectCapturesInput = z.object({
   ids: z.array(recordId).min(1, 'Choose at least one').max(500, 'At most 500 at a time'),

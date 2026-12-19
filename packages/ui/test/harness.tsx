@@ -19,14 +19,14 @@ configure({ asyncUtilTimeout: 10_000 });
 export type Engine = { dir: string; port: number; workspace: any; close: () => Promise<void> };
 
 /** An engine on a fresh folder. `seed` makes the first company (and so the Administrator) before the screens start. */
-export async function startEngine(seed?: (ws: any) => void): Promise<Engine> {
+export async function startEngine(seed?: (ws: any) => void, appOptions: Record<string, unknown> = {}): Promise<Engine> {
   const { createWorkspace } = await load(engineSrc + 'workspace.ts');
   const { createApp } = await load(engineSrc + 'server.ts');
   const secure = await load(engineTest + 'secure.ts');
   const dir = mkdtempSync(join(tmpdir(), 'books-ui-'));
   const workspace = createWorkspace({ dataDir: dir });
   seed?.(workspace);
-  const server = secure.createServer(createApp(workspace, { withoutSecret: true }));
+  const server = secure.createServer(createApp(workspace, { withoutSecret: true, ...appOptions }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as AddressInfo).port;
   const realFetch = secure.fetch as (u: string, i?: unknown) => Promise<Response>;

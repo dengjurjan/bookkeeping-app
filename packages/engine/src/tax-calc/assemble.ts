@@ -27,7 +27,9 @@ export const NOT_MODELED: string[] = [
   'Business losses are taken in full (no at-risk, passive activity or hobby-loss limits); rental and partnership (K-1) income',
   'HSA distributions (Form 1099-SA) and qualified-expense use',
   'Mortgage debt from before 12/16/2017 and home-equity use of proceeds; the Schedule A phase-out for high incomes beyond the SALT cap',
-  'State and local income tax returns',
+  'State and local income tax returns (the state is a blocker until a person sets it aside)',
+  'Lot-by-lot sales (Form 8949 and Schedule D detail): only each account\'s net short-term and long-term gain or loss is taken, as the broker prints it; wash sales, adjustments and basis the broker did not report are the person\'s to check',
+  'Foreign tax credit, the 28% rate on collectibles gains, the 25% rate on unrecaptured section 1250 gain, qualified business income from section 199A dividends, tax-exempt interest, nondividend distributions and every other amount in a 1099 box that is not applied: each is a blocker when a document shows it',
   'The standard deduction of a dependent counts only wages and business profit as earned income (scholarships, other Schedule 1 income and adjustments are not read); a person whose spouse itemizes on a separate return is told through a yes/no fact, not found out from the other return',
   'Schedule 1-A (tips, overtime, vehicle loan interest, seniors) takes the qualified amounts as entered: it does not check that the work is on the tipped-occupation list, that overtime is the FLSA premium, or that the vehicle qualifies; it does not take tips of a self-employed person or contractor overtime, and adds no excluded foreign or Puerto Rico income to the income used for the limits',
   'Whether each dependent qualifies for the child tax credit (age, relationship, residency, valid Social Security number); the number of children and other dependents is taken as entered',
@@ -36,7 +38,12 @@ export const NOT_MODELED: string[] = [
   'Whether a person really qualifies as a surviving spouse (spouse died in one of the two previous years, no remarriage, a dependent child); the filing status is taken as chosen',
 ];
 
+export type BlockerInfo = { id: string; kind: 'form' | 'amount' | 'state'; form: string; detail: string; source: string; open: boolean; closedHow: 'set_aside' | 'withdrawn' | null; closedReason: string | null; closedBy: string | null; closedAt: string | null };
+
 export type Calculation = {
+  /** False while anything blocks the return: an open blocker, a linked company not read, an error. A return is never called complete by this program; this says only whether nothing known stops it. */
+  nothingBlocks: boolean;
+  blockers: BlockerInfo[];
   taxYear: number;
   params: params.ParamStatus;
   notModeled: string[];
@@ -53,8 +60,8 @@ export type Calculation = {
 
 const WHY: Record<string, string> = { sign_in_needed: 'you are not signed in to it here', not_allowed: 'you are not allowed to read its reports', not_open: 'it is not open' };
 
-export function calculateReturn(input: { taxYear: number; filingStatus: string | null; facts: { key: string; value: string }[]; links: LinkInput[] }): Calculation {
-  const out: Calculation = { taxYear: input.taxYear, params: params.status(input.taxYear), layoutNote: '', notModeled: [...NOT_MODELED, ...(Array.isArray((params.load(input.taxYear) as any).not_modeled) ? (params.load(input.taxYear) as any).not_modeled : [])], incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
+export function calculateReturn(input: { taxYear: number; filingStatus: string | null; facts: { key: string; value: string }[]; links: LinkInput[]; blockers?: BlockerInfo[] }): Calculation {
+  const out: Calculation = { nothingBlocks: false, blockers: input.blockers ?? [], taxYear: input.taxYear, params: params.status(input.taxYear), layoutNote: '', notModeled: [...NOT_MODELED, ...(Array.isArray((params.load(input.taxYear) as any).not_modeled) ? (params.load(input.taxYear) as any).not_modeled : [])], incomplete: [], notUsed: [], error: null, lines: [], rows: [], warnings: [] };
   const biz: Business = { owners: {}, notes: [] };
   const personal = { income: D(0), deductions: D(0) };
   for (const l of input.links) {
@@ -79,5 +86,6 @@ export function calculateReturn(input: { taxYear: number; filingStatus: string |
   } catch (e) {
     if (e instanceof RangeError) out.error = e.message; else throw e;
   }
+  out.nothingBlocks = out.error === null && out.incomplete.length === 0 && !out.blockers.some((b) => b.open);
   return out;
 }

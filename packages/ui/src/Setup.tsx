@@ -144,7 +144,7 @@ export function FirstRun({ kind, onDone }: { kind: 'books' | 'return'; onDone: (
           <label className="f">Company name</label><Field bare error={issues.find((i) => i.path === 'name')?.message}><input autoFocus style={{ width: '100%' }} value={co.name} onChange={(e) => setCo({ ...co, name: e.target.value })} /></Field>
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.2fr)', gap: '14px 18px', marginTop: 14 }}>
             <div><label className="f">Currency (3 letters)</label><Field bare error={issues.find((i) => i.path === 'currency')?.message}><input maxLength={3} style={{ width: '100%' }} value={co.currency} onChange={(e) => setCo({ ...co, currency: e.target.value.toUpperCase() })} /></Field></div>
-            <div><label className="f">Chart of accounts</label><Combobox style={{ width: '100%' }} value={co.template} onChange={(v) => setCo({ ...co, template: v })}><option value="standard">Standard small business</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
+            <div><label className="f">Chart of accounts</label><Combobox style={{ width: '100%' }} value={co.template} onChange={(v) => setCo({ ...co, template: v })}><option value="standard">Standard small business</option><option value="personal">Personal (household)</option><option value="empty">Empty (I will add my own)</option></Combobox></div>
             <div><label className="f">Fiscal year starts in</label><Combobox style={{ width: '100%' }} value={co.fiscalYearStartMonth} onChange={(v) => setCo({ ...co, fiscalYearStartMonth: Number(v) })}>{months.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</Combobox></div>
           </div>
         </>)}

@@ -30,9 +30,10 @@ import { FRAME_POLICY, sanitizeEmailHtml } from './mail-reader.ts';
 import { readBankDetails } from './bank-details.ts';
 import { CloudError, failureText } from './ai-cloud.ts';
 import { DOCUMENT_MAX_CHARS } from './ai-document.ts';
-import { toCanonical } from '../../shared/src/index.ts';
+import { parseAmount, toCanonical } from '../../shared/src/index.ts';
+import { cleanLinkHost, detectType, linkHosts, matchInvoices, saysInvoiceIsOnline, type Detection, type InvoiceCandidate } from '../../mail/src/index.ts';
 import {
-  changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailConfirmInput, mailSetTypeInput, mailResolveInput, mailSenderRuleInput, rejectCapturesInput,
+  changeMailAccessInput, cleanText, startSignInInput, mailAddress, mailCaptureIdsInput, mailConfirmInput, mailSetTypeInput, mailResolveInput, mailLinkInvoiceInput, mailSenderRuleInput, rejectCapturesInput,
 } from '../../shared/src/schemas.ts';
 
 type Row = Record<string, any>;
@@ -73,6 +74,8 @@ export type CaptureItem = {
   /** A file that was left on the server, by name only: too big to take (flagged oversize), or a link to a file kept elsewhere (flagged link_only). */
   notFetched?: { filename: string; declaredType?: string };
   flag?: MailFlag;
+  /** For a link-only item: the host the link points to, never the rest of the link (MI-10). */
+  linkHost?: string;
 };
 export type CaptureInput = {
   mailboxId: string;
@@ -130,6 +133,8 @@ export type MailCtx = {
   today: () => string;
   /** The month the fiscal year starts in (1 to 12), for the day a mailbox is first taken from (MI-12, MI-35). */
   fiscalYearStartMonth: () => number;
+  /** The invoices the company has issued (for matching a mail to one, MI-109): the engine's own list, as the person asking. */
+  invoices: () => { id: string; number: number | null; label: string; customerId: string; customerName: string; total: string; balance: string; status: string }[];
 };
 
 export function createMail(ctx: MailCtx) {
@@ -520,9 +525,13 @@ export function createMail(ctx: MailCtx) {
         else if (copies.length > 0 && copies.every((s) => s === 'rejected')) { state = 'rejected'; reviewedBy = m.connector_id; }
         else if (rule === 'trusted' && input.senderVerified === true) { state = 'released'; releasedBy = 'trusted'; } // a trusted sender whose email did not pass authentication is held like any other
         const id = randomUUID();
-        db.prepare(`INSERT INTO mail_captures(id, message_id, kind, flag, state, held_at, release_at, released_at, released_by, reviewed_by, rejected_at, document_id, file_name, file_type)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(id, message.id, item.kind, flag, state, at, addDays(at, HOLD_DAYS), state === 'released' ? at : null, releasedBy, reviewedBy, state === 'rejected' ? at : null, documentId, fileName, fileType);
+        // Where a link-only item's link points: kept only if it is a plain host name, and only for that flag.
+        const linkHost = flag === 'link_only' && item.linkHost ? cleanLinkHost(item.linkHost) : null;
+        // What the plain rules think this is (MI-8): from the subject, the file's name and, for an email that is the document, its text. A suggestion only.
+        const guess = detectType({ subject: input.subject ?? '', filename: fileName ?? (item.file ? cleanFileName(item.file.filename) : ''), text: flag === 'body_document' ? body ?? '' : '' });
+        db.prepare(`INSERT INTO mail_captures(id, message_id, kind, flag, state, held_at, release_at, released_at, released_by, reviewed_by, rejected_at, document_id, file_name, file_type, link_host, suggested_type, suggested_reason, suggested_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(id, message.id, item.kind, flag, state, at, addDays(at, HOLD_DAYS), state === 'released' ? at : null, releasedBy, reviewedBy, state === 'rejected' ? at : null, documentId, fileName, fileType, linkHost, guess.type, reasonsText(guess), at);
         out.captures.push({ id, state, flag, documentId, isNew: true });
       }
       reconcileMessage(message.id);
@@ -559,11 +568,17 @@ export function createMail(ctx: MailCtx) {
     }
     // No usable attachment: the email may itself be the receipt (an order confirmation, a subscription receipt). Only one that says so and shows an amount is kept, as a
     // body document held for the connector like everything else; the rest of the mail is never kept.
+    // A mail that only says the invoice is online (a link, no file and no amount of its own) is flagged for a person, never dropped (MI-10). Only the host of the
+    // link is kept, and the link is never opened.
     let bodyText: string | undefined;
     if (items.length === 0) {
       const text = bodyToText(msg.body, msg.bodyType);
-      if (!text || !looksLikeReceipt(msg.subject, text)) return { skipped: true };
-      bodyText = text; items.push({ kind: 'unknown', flag: 'body_document' });
+      if (text && looksLikeReceipt(msg.subject, text)) { bodyText = text; items.push({ kind: 'unknown', flag: 'body_document' }); }
+      else if (text && saysInvoiceIsOnline(msg.subject, text)) {
+        const host = linkHosts(msg.body, msg.bodyType)[0];
+        if (host) items.push({ kind: 'unknown', flag: 'link_only', linkHost: host });
+      }
+      if (items.length === 0) return { skipped: true };
     }
     // Only a sender the connector trusts needs its email checked: that is the one case where "who it is from" lets it skip the hold.
     let senderVerified = false;
@@ -1279,12 +1294,22 @@ export function createMail(ctx: MailCtx) {
   }
 
   // ---------------------------------------------------------------- reading captures
+  /** What the detector found, as one line a column can hold: the reasons, joined, with nothing from the text that could break the line. */
+  const reasonsText = (d: Detection) => d.reasons.map((r) => cleanText(r).replace(/\|/g, '/')).join(' | ').slice(0, 600);
+  /** The labels of issued invoices ("INV-0001"), read once per listing. */
+  const invoiceLabels = (): Map<string, string> => { try { return new Map(ctx.invoices().map((i) => [i.id, i.label])); } catch { return new Map(); } };
   const captureRow = (c: Row) => ({
     id: c.id, kind: c.kind, flag: c.flag, state: c.state, heldAt: c.held_at, releaseAt: c.state === 'held' ? c.release_at : null,
     releasedAt: c.released_at, releasedBy: c.released_by, releasedByName: c.released_by_name ?? null, rejectedAt: c.rejected_at, flagResolvedAt: c.flag_resolved_at,
     mailbox: { id: c.mailbox_id, address: c.mailbox_address, access: c.mailbox_access },
     document: c.document_id ? { id: c.document_id, filename: c.filename, contentType: c.content_type, size: c.size, sha256: c.sha256 } : null,
     fileName: c.file_name, fileType: c.file_type,
+    /** For a link-only item: the host its link points to (never the rest of the link). Books does not open it. */
+    linkHost: (c.link_host ?? null) as string | null,
+    /** What the plain rules think this is, and why. Advice only: the type is set by a person. */
+    suggestion: c.suggested_type ? { type: c.suggested_type as string, reasons: String(c.suggested_reason).split(' | '), at: c.suggested_at as string } : null,
+    /** The issued invoice a person confirmed this belongs to (a link; nothing is posted by it). */
+    invoiceLink: c.link_invoice_id ? { invoiceId: c.link_invoice_id as string, label: invoiceLabels().get(c.link_invoice_id as string) ?? '', linkedAt: c.link_at as string, linkedByName: (c.link_by_name ?? null) as string | null } : null,
     draft: c.draft_bill_id ? { billId: c.draft_bill_id, review: c.draft_review as 'clear' | 'needs_confirmation', reasons: String(c.draft_reasons).split(',').filter(Boolean), confirmedAt: c.draft_confirmed_at ?? null } : null,
     // a statement is imported on the Bank screen: this is true when a statement holding this very file exists (derived, so it cannot drift)
     bankFlag: c.bank_reason ? { reason: c.bank_reason as 'new_bank_details' | 'changed_bank_details', found: (JSON.parse(c.bank_found as string) as { shown: string }[]).map((f) => f.shown), confirmedAt: c.bank_confirmed_at ?? null } : null,
@@ -1295,7 +1320,10 @@ export function createMail(ctx: MailCtx) {
   const CAPTURE_SELECT = `SELECT c.*, d.filename, d.content_type, d.size, d.sha256, g.mailbox_id, g.sender_address, g.sender_name, g.received_at, g.subject, g.trusted_unverified, b.address AS mailbox_address, b.access AS mailbox_access,
       (SELECT name FROM users WHERE id = c.released_by) AS released_by_name,
       md.bill_id AS draft_bill_id, md.review AS draft_review, md.reasons AS draft_reasons, md.confirmed_at AS draft_confirmed_at, mb.reason AS bank_reason, mb.found AS bank_found, mb.confirmed_at AS bank_confirmed_at, ed.entry_id AS draft_entry_id, (SELECT bl.id FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_id, (SELECT bl.date FROM bank_lines bl WHERE bl.entry_id = ed.entry_id) AS draft_line_date,
-      (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id
+      (SELECT bs.id FROM bank_statements bs WHERE bs.sha256 = d.sha256 LIMIT 1) AS statement_id,
+      (SELECT l.invoice_id FROM mail_invoice_links l WHERE l.capture_id = c.id AND l.unlinked_at IS NULL) AS link_invoice_id,
+      (SELECT l.linked_at FROM mail_invoice_links l WHERE l.capture_id = c.id AND l.unlinked_at IS NULL) AS link_at,
+      (SELECT u.name FROM mail_invoice_links l JOIN users u ON u.id = l.linked_by WHERE l.capture_id = c.id AND l.unlinked_at IS NULL) AS link_by_name
     FROM mail_captures c JOIN mail_messages g ON g.id = c.message_id JOIN mailboxes b ON b.id = g.mailbox_id LEFT JOIN mail_documents d ON d.id = c.document_id
     LEFT JOIN mail_drafts md ON md.capture_id = c.id LEFT JOIN mail_draft_bank mb ON mb.capture_id = c.id LEFT JOIN mail_entry_drafts ed ON ed.capture_id = c.id`;
 
@@ -1366,6 +1394,98 @@ export function createMail(ctx: MailCtx) {
       if (c.state !== 'released') auditOwnerRead(u, m, 'document_file', { captureId: c.id });
       const d = db.prepare('SELECT filename, content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
       return { filename: d.filename as string, contentType: d.content_type as string, data: d.data as Buffer };
+    });
+  }
+
+
+  // ---------------------------------------------------------------- the type detector and invoice matching (MI-8, MI-109)
+  /** The words of one captured thing, for the detector and the matcher: the file's own text, or the email's text when that is the document. Nothing is kept. */
+  async function captureText(c: Row): Promise<string> {
+    if (c.document_id) {
+      const doc = db.prepare('SELECT content_type, data FROM mail_documents WHERE id = ?').get(c.document_id) as Row;
+      const bytes = Buffer.from(doc.data as Buffer);
+      if (doc.content_type === 'text/csv') return bytes.toString('utf8').slice(0, 20000);
+      const kind = fileKind(bytes);
+      if (!kind) return '';
+      try { return (await readFileTextAsync(bytes, kind)).text; } catch { return ''; }
+    }
+    if (c.flag === 'body_document') return ((db.prepare('SELECT body_text FROM mail_messages WHERE id = ?').get(c.message_id) as Row).body_text as string | null) ?? '';
+    return '';
+  }
+
+  function releasedForWork(captureId: string): Row {
+    const u = me();
+    if (!mayWorkDocuments(u)) throw new ApiError(403, 'forbidden', 'Your role is not allowed to do that.');
+    const c = db.prepare(`${CAPTURE_SELECT} WHERE c.id = ?`).get(captureId) as Row | undefined;
+    if (!c || c.state !== 'released') throw new ApiError(404, 'not_found', 'That item is not known.');
+    return c;
+  }
+
+  /**
+   * Looks inside a released document (its own text) and says what the plain rules think it is, and why. It SUGGESTS: the type stays unset until a person sets it,
+   * and once they have, the suggestion is frozen. Nothing is posted, read into a draft or moved.
+   */
+  async function detectCapture(captureId: string) {
+    const c = releasedForWork(captureId);
+    const u = me();
+    if (c.kind !== 'unknown') throw new ApiError(409, 'already_typed', 'That item already has a type, so there is nothing to suggest.');
+    const text = await captureText(c);
+    const guess = detectType({ subject: c.subject as string, filename: (c.filename ?? c.file_name ?? '') as string, text });
+    return ctx.as(u.id, () => tx(() => { // the reading took time and the request's own sign-in has ended: the suggestion is written as the person who asked
+      const again = db.prepare('SELECT kind FROM mail_captures WHERE id = ?').get(c.id) as Row; // a person may have set the type meanwhile
+      if (again.kind !== 'unknown') throw new ApiError(409, 'already_typed', 'That item already has a type, so there is nothing to suggest.');
+      const at = now();
+      db.prepare('UPDATE mail_captures SET suggested_type = ?, suggested_reason = ?, suggested_at = ? WHERE id = ?').run(guess.type, reasonsText(guess), at, c.id);
+      log('mailboxes', c.mailbox_id, 'mail_type_suggested', { captureId: c.id, type: guess.type });
+      return { type: guess.type, reasons: guess.reasons, at };
+    }));
+  }
+
+  const issuedInvoices = (): InvoiceCandidate[] => {
+    const emails = new Map((db.prepare('SELECT id, email FROM customers').all() as Row[]).map((r) => [r.id as string, String(r.email ?? '')]));
+    return ctx.invoices().filter((i) => i.status === 'posted' && i.number !== null)
+      .map((i) => ({ id: i.id, number: i.number as number, label: i.label, customerName: i.customerName, customerEmail: emails.get(i.customerId) ?? '', total: parseAmount(i.total), balance: parseAmount(i.balance) }));
+  };
+
+  /** Which issued invoices a released mail or document most likely belongs to, with the reasons. A suggestion: nothing is linked until a person confirms it. */
+  async function suggestInvoices(captureId: string) {
+    const c = releasedForWork(captureId);
+    const u = me();
+    const text = await captureText(c);
+    const all = ctx.as(u.id, () => issuedInvoices()); // after the wait the request's own sign-in has ended
+    const byId = new Map(all.map((i) => [i.id, i]));
+    const matches = matchInvoices({ subject: c.subject as string, text, senderAddress: c.sender_address as string, senderName: c.sender_name as string }, all)
+      .map((m) => { const i = byId.get(m.invoiceId)!; return { ...m, label: i.label, customerName: i.customerName, total: toCanonical(i.total), balance: toCanonical(i.balance) }; });
+    return { matches };
+  }
+
+  /** A person confirms that this mail or document belongs to that issued invoice. A link only: nothing is posted and no balance changes. */
+  function linkInvoice(captureId: string, input: unknown) {
+    const c = releasedForWork(captureId);
+    const u = me();
+    const { invoiceId } = validate(mailLinkInvoiceInput, input);
+    const inv = ctx.invoices().find((i) => i.id === invoiceId);
+    if (!inv) throw new ApiError(404, 'not_found', 'That invoice is not known.');
+    if (inv.status !== 'posted') throw new ApiError(409, 'not_posted', 'A mail is linked only to a posted invoice.');
+    if (db.prepare('SELECT 1 FROM mail_invoice_links WHERE capture_id = ? AND unlinked_at IS NULL').get(c.id)) throw new ApiError(409, 'already_linked', 'That item is already linked to an invoice. Take the link away first to choose another.');
+    return tx(() => {
+      const id = randomUUID();
+      db.prepare('INSERT INTO mail_invoice_links(id, capture_id, invoice_id, linked_by, linked_at) VALUES (?,?,?,?,?)').run(id, c.id, invoiceId, u.id, now());
+      log('mailboxes', c.mailbox_id, 'mail_invoice_linked', { captureId: c.id, invoiceId, label: inv.label });
+      return { id, invoiceId, label: inv.label };
+    });
+  }
+
+  /** A person takes a link away (it was wrong). The record stays; the item can then be linked to another invoice. */
+  function unlinkInvoice(captureId: string) {
+    const c = releasedForWork(captureId);
+    const u = me();
+    const l = db.prepare('SELECT id, invoice_id FROM mail_invoice_links WHERE capture_id = ? AND unlinked_at IS NULL').get(c.id) as Row | undefined;
+    if (!l) throw new ApiError(409, 'not_linked', 'That item is not linked to an invoice.');
+    return tx(() => {
+      db.prepare('UPDATE mail_invoice_links SET unlinked_by = ?, unlinked_at = ? WHERE id = ?').run(u.id, now(), l.id);
+      log('mailboxes', c.mailbox_id, 'mail_invoice_unlinked', { captureId: c.id, invoiceId: l.invoice_id });
+      return { unlinked: true };
     });
   }
 
@@ -1519,7 +1639,13 @@ export function createMail(ctx: MailCtx) {
     if (Number(bad.n) > 0) filings.push(`${bad.n} filing(s) in a mailbox that is not approved with full access`);
     const orphanFile = db.prepare('SELECT COUNT(*) n FROM mail_captures WHERE document_id IS NOT NULL AND document_id NOT IN (SELECT id FROM mail_documents)').get() as Row;
     if (Number(orphanFile.n) > 0) captures.push(`${orphanFile.n} capture(s) point to a file that is missing`);
-    return { documents, mailboxes, captures, filings, overdue: overdueCount };
+    const links: string[] = [];
+    const badLinks = db.prepare(`SELECT COUNT(*) n FROM mail_invoice_links l LEFT JOIN mail_captures c ON c.id = l.capture_id LEFT JOIN invoices i ON i.id = l.invoice_id LEFT JOIN users u ON u.id = l.linked_by
+      WHERE l.unlinked_at IS NULL AND (c.id IS NULL OR c.state <> 'released' OR i.id IS NULL OR i.status = 'draft' OR u.id IS NULL OR u.role NOT IN ('owner','bookkeeper'))`).get() as Row;
+    if (Number(badLinks.n) > 0) links.push(`${badLinks.n} mail-to-invoice link(s) do not agree with the capture, the invoice or the person who confirmed them`);
+    const strayHost = db.prepare("SELECT COUNT(*) n FROM mail_captures WHERE link_host IS NOT NULL AND flag <> 'link_only'").get() as Row;
+    if (Number(strayHost.n) > 0) links.push(`${strayHost.n} capture(s) name a link host without being link-only`);
+    return { documents, mailboxes, captures, filings, links, overdue: overdueCount };
   }
 
   // ---------------------------------------------------------------- draft emails for invoices and statements (MI-97)
@@ -1557,7 +1683,7 @@ export function createMail(ctx: MailCtx) {
   const api = {
     startSignIn, checkSignIn, listMailboxes, approveMailbox, changeMailboxAccess, disconnectMailbox, handOverMailbox,
     setSenderRule, listSenders,
-    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, cleanupOptions, planCleanup, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
+    recordCapture, listHeld, listMailboxCaptures, listDocuments, getCaptureFile, confirmCaptures, rejectCaptures, resolveFlag, setType, detectCapture, suggestInvoices, linkInvoice, unlinkInvoice, startRead, confirmSender, readReceipt, outsideAiStatus, browseFolders, browseMessages, cleanupOptions, planCleanup, moveMessages, createFolder, renameFolder, listActions, undoAction, browseMessage, browseAttachment, releaseDue, checkNow,
   };
   return { api, saveDocumentDraft, handOverMailboxes, releaseDue, recordCapture, healthProblems, accessToken, tick, fileMail, refuseUnconfirmedBill };
 }

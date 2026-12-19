@@ -9,7 +9,7 @@
   "scripts": {
     "engine": "BOOKS_DEV_LOG=1 node --watch packages/engine/src/server.ts",
     "ui": "vite packages/ui",
-    "test": "node --test packages/shared/test/*.test.ts packages/engine/test/*.test.ts && node packages/ui/test/run.mjs",
+    "test": "node --test packages/shared/test/*.test.ts packages/mail/test/*.test.ts packages/engine/test/*.test.ts && node packages/ui/test/run.mjs",
     "test:ui": "node packages/ui/test/run.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.json && tsc -p packages/desktop/tsconfig.json",
     "desktop:build": "node packages/desktop/build.mjs",

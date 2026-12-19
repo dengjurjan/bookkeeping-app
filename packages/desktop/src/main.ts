@@ -165,7 +165,7 @@ async function startEngine(uiDir: string): Promise<void> {
     afterDisable: () => ws.setHubMode(false),
   });
   closeNetwork = () => hubControl.close();
-  handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub, hubControl });
+  handler = createApp(workspace, { devLog: IS_DEV, uiDir, secret: SECRET, hub, hubControl, loginItem });
   // The mail monitor: without this the app never looked at mailboxes by itself (only the standalone server did).
   startMailMonitor(workspace, (file, message) => console.error(`The mail check failed for ${file}: ${message}`));
   startRecurringTimer(workspace, (file, message) => console.error(`The recurring timer failed for ${file}: ${message}`));
@@ -248,6 +248,18 @@ function createWindow() {
 function openOutside(url: string) {
   try { if (new URL(url).protocol === 'https:') void shell.openExternal(url); } catch { /* not a URL: ignore */ }
 }
+
+// ------------------------------------------------------------------ launch at login (MI-109)
+/**
+ * Whether this program starts when this computer's person signs in to the computer. It is done only for an installed program, on a Mac or a Windows computer,
+ * and only when the engine asks (an owner switched it, see login-item.ts): nothing here sets it at start-up, so it stays off until then. The screens have no door
+ * to this of their own (preload.cjs): they reach it only through the engine, which checks who is asking.
+ */
+const loginItem = {
+  supported: app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32'),
+  get: () => app.getLoginItemSettings().openAtLogin,
+  set: (on: boolean) => { app.setLoginItemSettings({ openAtLogin: on }); },
+};
 
 // ------------------------------------------------------------------ messages from the screens
 function registerIpc() {

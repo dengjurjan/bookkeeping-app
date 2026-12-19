@@ -43,6 +43,7 @@ import { TaxReturnScreen } from './TaxReturn.tsx';
 import { ApAgingView, BillPayments, PurchaseDocuments, Vendors } from './Purchases.tsx';
 import { CompanySwitcher } from './CompanySwitcher.tsx';
 import { Logo, LogoSetting } from './Logo.tsx';
+import { LaunchAtLoginSwitch, useLaunchAtLogin } from './LaunchAtLogin.tsx';
 import { Computers } from './Computers.tsx';
 import { MailScreen, MailboxesScreen, useMailBadge } from './Mail.tsx';
 import { PostmarkApp } from './MailClient.tsx';
@@ -1223,6 +1224,7 @@ type SettingsTab = typeof SETTINGS_TABS[number][0];
 function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; accounts: Account[]; onSaved: (s: Settings) => void }) {
   const canEdit = useCan()('settings.manage');
   const [section, setSection] = useState<SettingsTab>('company');
+  const launch = useLaunchAtLogin(canEdit);
   const [fyLocked, setFyLocked] = useState(false);
   useEffect(() => { api<YearClose[]>('GET', '/api/fiscal-years').then((y) => setFyLocked(y.some((x) => x.closed))).catch(() => {}); }, []);
   const [saved, setSaved] = useState<Settings>(settings); // what the engine holds
@@ -1343,6 +1345,9 @@ function SettingsScreen({ settings, accounts, onSaved }: { settings: Settings; a
         <SettingRow id="set-logo" title="Logo" description="Shown at the top of invoices and report PDFs, and in the top bar. PNG or JPEG, up to 1 MB.">
           <LogoSetting version={form.logoVersion} canEdit={canEdit} onChanged={(v) => { setForm((f) => ({ ...f, logoVersion: v })); setSaved((f) => ({ ...f, logoVersion: v })); onSaved({ ...saved, logoVersion: v }); }} />
         </SettingRow>
+        {launch.state && <SettingRow id="set-launchAtLogin" title="Launch at login" description="Start this program when you sign in to this computer. It is a setting of this computer, not of the company, and it is off until you turn it on. You still sign in to the program as usual.">
+          <LaunchAtLoginSwitch {...launch} />
+        </SettingRow>}
         {text('productName', 'Product name', 'The name of this program, shown as the title of the browser tab.')}
         <SettingRow id="set-accentColor" title="Accent color" description="The highlight color for links, buttons and the page selected in the menu." error={iss('accentColor') ?? (isHex6(form.accentColor) ? accentProblem(form.accentColor) ?? undefined : undefined)}>
           <div className="row" style={{ gap: 8 }}>

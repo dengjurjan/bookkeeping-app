@@ -11,6 +11,7 @@ import { createTaxReturn } from './tax-return.ts';
 import { createProductivity } from './productivity.ts';
 import { createRecurringTimer } from './recurring-timer.ts';
 import { createLogo } from './logo.ts';
+import { createLoginItemSetting } from './login-item.ts';
 import { renderInvoicePdf, renderStatementPdf } from './pdf.ts';
 import { createAllowance } from './allowance.ts';
 import { createProfile, initialsOf, shownName } from './profile.ts';
@@ -81,7 +82,7 @@ export type YearClosePreview = {
   totalRevenue: string; totalExpenses: string; netIncome: string;
 };
 
-export type StarterTemplate = 'standard' | 'empty';
+export type StarterTemplate = 'standard' | 'personal' | 'empty';
 export type CompanyInit = { name?: string; currency?: string; fiscalYearStartMonth?: number; template?: StarterTemplate; /** A tax return file instead of books: the return's year and the taxpayer's name. */ kind?: 'books' | 'return'; taxYear?: number; filerName?: string; /** The Administrator the file starts with (already checked by the caller): their sign-in name, their names and password. */ owner?: { username: string; firstName: string | null; lastName: string | null; passwordHash: string } };
 
 /** The starter chart of accounts for new companies. Everything here can be edited afterwards. */
@@ -98,6 +99,21 @@ const STARTER_CHARTS: Record<StarterTemplate, [string, string, 'asset' | 'liabil
     ['6300', 'Wages and Salaries', 'expense'], ['6400', 'Insurance', 'expense'], ['6500', 'Professional Fees', 'expense'],
     ['6600', 'Advertising', 'expense'], ['6700', 'Bank Fees', 'expense'], ['6800', 'Travel and Meals', 'expense'],
     ['6900', 'Depreciation Expense', 'expense'], ['6910', 'Bad Debt Expense', 'expense'], ['6950', 'Interest Expense', 'expense'], ['6990', 'Miscellaneous Expense', 'expense'],
+  ],
+  // A household (MI-39). Codes keep clear of the ones other features rely on (1100, 1350, 2000, 2400, 6910 are made on demand by the sales and purchase features;
+  // 3900, 4990 and 6990 are used for balances brought forward). Spending is given no business tax line (see seedIfEmpty).
+  personal: [
+    ['1000', 'Checking Account', 'asset'], ['1010', 'Savings Account', 'asset'], ['1020', 'Cash on Hand', 'asset'],
+    ['1500', 'Home', 'asset'], ['1600', 'Vehicles', 'asset'], ['1700', 'Retirement and Investment Accounts', 'asset'],
+    ['2300', 'Credit Card', 'liability'], ['2500', 'Mortgage', 'liability'], ['2510', 'Car Loan', 'liability'], ['2520', 'Student Loan', 'liability'],
+    ['3000', 'Net Worth', 'equity'],
+    ['4000', 'Salary and Wages', 'revenue'], ['4100', 'Self-Employment Income', 'revenue'], ['4200', 'Interest Income', 'revenue'], ['4300', 'Dividend Income', 'revenue'],
+    ['4400', 'Gifts Received', 'revenue'], ['4900', 'Other Income', 'revenue'],
+    ['6000', 'Groceries', 'expense'], ['6050', 'Dining Out', 'expense'], ['6100', 'Rent', 'expense'], ['6150', 'Mortgage Interest', 'expense'],
+    ['6200', 'Utilities', 'expense'], ['6250', 'Phone and Internet', 'expense'], ['6300', 'Transportation', 'expense'], ['6400', 'Insurance', 'expense'],
+    ['6450', 'Medical and Dental', 'expense'], ['6500', 'Clothing', 'expense'], ['6550', 'Education', 'expense'], ['6600', 'Childcare', 'expense'],
+    ['6650', 'Entertainment', 'expense'], ['6700', 'Travel', 'expense'], ['6750', 'Gifts and Donations', 'expense'], ['6800', 'Home Maintenance', 'expense'],
+    ['6850', 'Subscriptions', 'expense'], ['6900', 'Personal Care', 'expense'], ['6950', 'Income Taxes Paid', 'expense'], ['6980', 'Miscellaneous Expense', 'expense'],
   ],
   empty: [],
 };
@@ -303,7 +319,7 @@ export function createService(
         log('users', SEED_OWNER_ID, 'create_owner', { username: ow.username, passwordSet: true }, SEED_OWNER_ID);
       }
       if (init.kind === 'return') taxReturn.start(init.taxYear as number, init.filerName as string); // a return has no chart of accounts
-      else for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type });
+      else for (const [code, name, type] of STARTER_CHARTS[init.template]) insertAccount({ code, name, type, ...(init.template === 'personal' && type === 'expense' ? { taxCategory: null } : {}) }); // household spending is not a business expense: no Schedule C line
     });
   }
 
@@ -1468,10 +1484,11 @@ export function createService(
     createAccount: (i) => createAccount(i) as { id: string }, createDraft, postEntry: (id) => postEntry(id), requireOpenPeriod,
   });
   const logo = createLogo({ db, tx, validate, log, actor, now, requirePerm: (p) => requirePerm(p) });
+  const loginItem = createLoginItemSetting({ validate, log, tx, requirePerm: (p) => requirePerm(p) });
 
   const ai = createAi({ db, tx, requirePerm: () => requirePerm('settings.manage'), log, actor, as, now, secrets: opts.secrets ?? null });
 
-  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), readBill: (i) => billScan.startBytes(i), outsideAi: { route: () => ai.documentRoute(), ask: askCloudDocument }, cleanup: { route: () => ai.cleanupRoute(), ask: askCloudCleanup }, appleAllowed: () => ai.appleAllowed(), createEntryDraft: (i) => createDraft(i) as { id: string }, addEntryAttachment: (i) => productivity.api.addAttachment({ parentKind: 'journal_entry', parentId: i.entryId, filename: i.filename, contentBase64: i.contentBase64 }), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth) });
+  const mail = createMail({ db, tx, validate, log, actor, as, now, secrets: opts.secrets ?? null, microsoft: opts.microsoft ?? createMicrosoftClient(), graph: opts.graph ?? createGraphClient(), isEncrypted: opts.isEncrypted ?? (() => false), defer: opts.defer ?? ((work) => { setImmediate(() => { work().catch(() => { /* a failed move is kept on the move itself */ }); }); }), readBill: (i) => billScan.startBytes(i), outsideAi: { route: () => ai.documentRoute(), ask: askCloudDocument }, cleanup: { route: () => ai.cleanupRoute(), ask: askCloudCleanup }, appleAllowed: () => ai.appleAllowed(), createEntryDraft: (i) => createDraft(i) as { id: string }, addEntryAttachment: (i) => productivity.api.addAttachment({ parentKind: 'journal_entry', parentId: i.entryId, filename: i.filename, contentBase64: i.contentBase64 }), today, fiscalYearStartMonth: () => Number(getSettings().fiscalYearStartMonth), invoices: () => sales.api.listInvoices() as any });
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
@@ -1979,6 +1996,8 @@ export function createService(
       mailProblems.overdue ? `${mailProblems.overdue} held item(s) are overdue for release: the program that releases them is not running` : 'Nothing is overdue');
     add('mail_filings', 'Mail is moved only in a mailbox approved with full access', mailProblems.filings.length === 0,
       mailProblems.filings.length ? mailProblems.filings.join('; ') : 'No mail was moved where it should not be');
+    add('mail_invoice_links', 'Every mail linked to an invoice is a released document, linked to a posted invoice by an owner or bookkeeper', mailProblems.links.length === 0,
+      mailProblems.links.length ? mailProblems.links.join('; ') : 'Mail-to-invoice links are in order');
 
     const badYears: number[] = [];
     for (const fy of db.prepare('SELECT * FROM fiscal_years').all() as Row[]) {
@@ -2045,7 +2064,8 @@ export function createService(
   return {
     getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory,
     taxReturn: taxReturn.read, setFilingStatus: taxReturn.setFilingStatus, setFiler: taxReturn.setFiler, removeSpouse: taxReturn.removeSpouse, linkCompany: taxReturn.linkCompany, unlinkCompany: taxReturn.unlinkCompany,
-    listTaxFacts: taxReturn.listFacts, recordTaxDocument: taxReturn.recordDocument, requireTaxDocumentAccess: taxReturn.requireDocumentAccess, confirmTaxFacts: taxReturn.confirmFacts, listTaxDocuments: taxReturn.listDocuments, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
+    listTaxFacts: taxReturn.listFacts, recordTaxDocument: taxReturn.recordDocument, listTaxBlockers: taxReturn.listBlockers, setAsideTaxBlocker: taxReturn.setAsideBlocker, requireTaxDocumentAccess: taxReturn.requireDocumentAccess, confirmTaxFacts: taxReturn.confirmFacts, listTaxDocuments: taxReturn.listDocuments, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
+    requireTaxExport: () => { requirePerm('data.export'); },
     taxReportExport: (input: unknown) => { requirePerm('data.export'); const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
     setArchived, deleteAccount,
     listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
@@ -2066,6 +2086,7 @@ export function createService(
     recurringTimerTick: () => recurringTimer.tick(),
     ...profile.api,
     ...logo.api,
+    launchAtLogin: loginItem.launchAtLogin,
     ...allowance.api,
     invoicePdfData: (id: string) => ({ ...sales.api.invoicePdfData(id), logo: logo.forPdf() }),
     customerStatementPdfData: (id: string, asOf?: string) => ({ ...sales.api.customerStatementPdfData(id, asOf), logo: logo.forPdf() }),
