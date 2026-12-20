@@ -5,7 +5,7 @@ import { fd } from './dates.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { confirmBox } from './Confirm';
-import { checkStatementSetup } from '@shared';
+import { checkStatementSetup, similarLineIds } from '@shared';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -271,6 +271,8 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<'lines' | 'accounts'>('lines');
   const [adding, setAdding] = useState<Proposed | null>(null); // the line an account is being added for
+  const [manual, setManual] = useState<Record<string, true>>({}); // lines whose account the person chose by hand: never moved by a later change
+  const [follows, setFollows] = useState<Record<string, string>>({}); // line -> the choice it was given because a similar line was changed
   const [onlyUnrecognized, setOnlyUnrecognized] = useState(false); // a view only: hidden lines keep their choice and are still made when you press the button
   const statementId = statement?.id;
   useEffect(() => {
@@ -303,6 +305,25 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
     ...(newAccts ?? []).map((n) => ({ value: `n:${n.key}`, label: `New: ${n.code} ${n.name}`, hint: n.type })),
     ...choices.map((a) => ({ value: `a:${a.id}`, label: `${a.code} ${a.name}`, hint: a.type })),
   ];
+  /** The person chose an account for one line. Other undecided lines of the same merchant follow, by local matching only (no model, no request). */
+  const choose = (lineId: string, value: string) => {
+    if (!data || !pick) return;
+    const nextPick = { ...pick, [lineId]: value };
+    const nextManual = { ...manual, [lineId]: true as const };
+    const nextFollows = { ...follows }; delete nextFollows[lineId];
+    if (value.startsWith('a:') || value.startsWith('n:')) {
+      const lockedFor = (p: Proposed) => nextManual[p.lineId] || p.rule !== null || (p.match !== null && nextPick[p.lineId] === 'match') || nextPick[p.lineId] === 'skip';
+      const src = data.proposals.find((p) => p.lineId === lineId);
+      if (src) {
+        const cands = data.proposals.filter((p) => !lockedFor(p)).map((p) => ({ id: p.lineId, description: p.description, inbound: !p.amount.startsWith('-') }));
+        for (const id of similarLineIds({ id: src.lineId, description: src.description, inbound: !src.amount.startsWith('-') }, cands)) {
+          if (nextPick[id] !== value) { nextPick[id] = value; nextFollows[id] = value; }
+        }
+      }
+    }
+    setPick(nextPick); setManual(nextManual); setFollows(nextFollows);
+  };
+  const valueLabel = (v: string) => v.startsWith('n:') ? ((newAccts ?? []).find((n) => n.key === v.slice(2))?.name ?? 'the new account') : ((a) => a ? `${a.code} ${a.name}` : 'another account')(accounts.find((x) => `a:${x.id}` === v));
   const chosen = data && pick ? data.proposals.filter((p) => pick[p.lineId] !== 'skip') : [];
   const usedKeys = new Set(chosen.map((p) => (pick![p.lineId]!.startsWith('n:') ? pick![p.lineId]!.slice(2) : '')).filter(Boolean));
   const created = (newAccts ?? []).filter((n) => usedKeys.has(n.key));
@@ -357,14 +378,14 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
             <tr key={p.lineId}>
               <td style={{ whiteSpace: 'nowrap' }}>{fd(p.date)}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
-                <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => setPick({ ...pick, [p.lineId]: v })}
+                <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => choose(p.lineId, v)}
                   options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
-                {p.confidence === 'low' && <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button>}</td>
-              <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>} <span className="muted">{p.reason}</span></td></tr>))}
+                <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button></td>
+              <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>}{follows[p.lineId] && follows[p.lineId] === pick[p.lineId] && <span className="chip draft" title="Moved to the account you chose for a similar line. Change it if it is wrong."> Follows your change to {valueLabel(pick[p.lineId]!)}</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
           taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} onClose={() => setAdding(null)}
-          onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setPick((cur) => ({ ...(cur ?? {}), [adding.lineId]: `n:${key}` })); setAdding(null); }} />}
+          onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setAdding(null); choose(adding.lineId, `n:${key}`); }} />}
         <div className="row" style={{ marginTop: 12 }}>
           <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />
           <span className="muted">{chosen.length} of {data.proposals.length} lines{created.length ? `, ${created.length} new account${created.length === 1 ? '' : 's'}` : ''}</span>
