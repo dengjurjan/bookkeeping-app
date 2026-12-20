@@ -276,6 +276,17 @@ export function createBank(ctx: BankCtx) {
       };
       check('credits', h.credits, ins);
       check('debits', h.debits, outs);
+      // a card statement prints a total for each of its sections: the lines read under each heading must reproduce it to the cent
+      for (const p of h.proofs ?? []) {
+        let printed = 0n, read = 0n;
+        try { printed = parseMoney(p.printed, 'plain'); read = parseMoney(p.read, 'plain'); } catch { continue; }
+        if (printed !== read) {
+          const d = read - printed;
+          issues.push({ path: 'file', message: p.what === 'Account summary'
+            ? `The statement's own account summary does not add up as read (“${p.source}”): the figures give ${show(read)} but the new balance printed is ${show(printed)}, ${show(d < 0n ? -d : d)} apart. A figure was misread.`
+            : `The statement says “${p.source}”, but the ${p.count} lines read under ${p.what} total ${show(read)}: ${show(d < 0n ? -d : d)} ${d > 0n ? 'too much' : 'too little'}. A line was missed, misread or placed under the wrong heading.` });
+        } else notes.push(`${p.what} match the statement's own figure (“${p.source}”).`);
+      }
     }
     if (opening === null || closing === null)
       issues.push({ path: 'balances', message: ofx
@@ -295,7 +306,9 @@ export function createBank(ctx: BankCtx) {
     // the period
     const dates = lines.map((l) => l.date).sort();
     const periodFrom = input.periodFrom ?? ofx?.periodFrom ?? dates[0]!; // an OFX file states the period it covers
-    const periodTo = input.periodTo ?? ofx?.periodTo ?? dates[dates.length - 1]!;
+    // a card statement prints the date its billing cycle closed; a charge can be dated before the cycle began, so line dates do not bound it
+    const cardClose = pdf?.hints?.closingDate && pdf.hints.closingDate >= dates[dates.length - 1]! ? pdf.hints.closingDate : null;
+    const periodTo = input.periodTo ?? ofx?.periodTo ?? cardClose ?? dates[dates.length - 1]!;
     if (periodTo < periodFrom) issues.push({ path: 'period', message: 'The period ends before it starts.' });
     else if (dates[0]! < periodFrom || dates[dates.length - 1]! > periodTo) issues.push({ path: 'period', message: `Some lines are dated outside the period ${periodFrom} to ${periodTo}.` });
 
@@ -321,7 +334,7 @@ export function createBank(ctx: BankCtx) {
     else if (dups.length) notes.push(`${dups.length} lines already in the books from an earlier statement are skipped.`);
 
     // it must continue from the previous statement, or say why not
-    const prev = db.prepare('SELECT CAST(closing_balance AS TEXT) AS closing, period_to FROM bank_statements WHERE account_id = ? AND period_to < ? ORDER BY period_to DESC LIMIT 1').get(account.id, periodFrom) as Row | undefined;
+    const prev = db.prepare('SELECT CAST(closing_balance AS TEXT) AS closing, period_to FROM bank_statements WHERE account_id = ? AND period_to < ? ORDER BY period_to DESC LIMIT 1').get(account.id, cardClose && !input.periodFrom ? periodTo : periodFrom) as Row | undefined;
     const previous = prev ? { closing: num(prev.closing), periodTo: prev.period_to as string } : null;
     if (previous && opening !== null && previous.closing !== opening) {
       if (!input.gapReason?.trim())
