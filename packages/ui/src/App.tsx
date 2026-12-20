@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
+import { DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { DateInput, fd, fdText, setDateFormat } from './dates.tsx';
@@ -484,6 +485,52 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
   const shownEntries = entries.filter((e) => matches(q, e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  const columns: Column<Entry>[] = [
+    { key: 'number', header: 'No.', sort: 'number', value: (e) => e.number, cell: (e) => e.number ?? '—' },
+    { key: 'date', header: 'Date', sort: 'date', value: (e) => e.date, cell: (e) => fd(e.date) },
+    { key: 'memo', header: 'Memo', sort: 'text', value: (e) => e.memo, cell: (e) => e.memo || <span className="muted">(no memo)</span> },
+    { key: 'status', header: 'Status', sort: 'text', value: (e) => e.status, cell: (e) => (<>
+      <span className={'chip ' + e.status}>{e.status}</span>{' '}
+      {e.reversalOf && <span className="chip rev">reversal</span>}
+      {e.reversedBy !== null && <span className="chip rev">reversed by {e.reversedBy}</span>}
+    </>) },
+    { key: 'amount', header: 'Amount', align: 'right', sort: 'amount', value: (e) => e.totalDebit, cell: (e) => fmt(e.totalDebit) },
+  ];
+  const table = useDataTable(shownEntries, columns);
+  // Selecting drafts like files: click selects one (and opens it), Ctrl/Cmd-click adds or removes one, Shift-click takes the range from the last click.
+  // Posted entries are never selected, so the account change below can only reach drafts.
+  const [sel, setSel] = useState<string[]>([]);
+  const anchor = useRef<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const shownKey = shownEntries.map((e) => e.id + e.status).join();
+  // Keep only what can still be acted on: a selected entry that was posted, deleted or hidden by the search leaves the selection.
+  useEffect(() => { setSel((cur) => { const ok = new Set(shownEntries.filter((e) => e.status === 'draft').map((e) => e.id)); const next = cur.filter((id) => ok.has(id)); return next.length === cur.length ? cur : next; }); }, [shownKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (sel.length === 0) return;
+    const esc = (ev: KeyboardEvent) => { if (ev.key === 'Escape' && !document.querySelector('dialog[open]')) setSel([]); };
+    window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc);
+  }, [sel.length]);
+  const pick = (ev: React.MouseEvent, e: Entry) => {
+    const draft = e.status === 'draft';
+    if (ev.shiftKey && anchor.current && table.rows.some((x) => x.id === anchor.current)) {
+      const onScreen = table.rows; // the order the person sees, sorted or not
+      const ids = onScreen.map((x) => x.id);
+      const [a, b] = [ids.indexOf(anchor.current), ids.indexOf(e.id)].sort((x, y) => x - y) as [number, number];
+      const range = onScreen.slice(a, b + 1).filter((x) => x.status === 'draft').map((x) => x.id);
+      setSel((cur) => (ev.ctrlKey || ev.metaKey ? [...new Set([...cur, ...range])] : range)); // the anchor stays, so the range can be changed with another Shift-click
+      setOpen(null); return;
+    }
+    if (ev.ctrlKey || ev.metaKey) {
+      if (!draft) return;
+      anchor.current = e.id;
+      setSel((cur) => (cur.includes(e.id) ? cur.filter((x) => x !== e.id) : [...cur, e.id]));
+      setOpen(null); return;
+    }
+    anchor.current = e.id;
+    setSel(draft ? [e.id] : []);
+    setOpen(e.id);
+  };
+  const chosen = entries.filter((e) => sel.includes(e.id) && e.status === 'draft');
   const [posting, setPosting] = useState(false);
   const postAll = async () => {
     if (!await confirmBox(`Post ${postable} draft ${postable === 1 ? 'entry' : 'entries'}${drafts > postable ? ` (${drafts - postable} more cannot be posted and stay drafts)` : ''}? Posted entries are locked.`)) return;
@@ -500,30 +547,21 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
     <>
       <h1 className="sronly">Journal</h1>
       <ListBar query={q} onQuery={setQ} what="journal entries" tip="Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.">
+        <button className="btn" disabled={!can('entries.write') || chosen.length === 0}
+          title={!can('entries.write') ? 'Your role cannot change entries' : chosen.length === 0 ? 'Select drafts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
+          onClick={() => setChanging(true)}>Change account{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
         <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
           title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
           onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>
       </ListBar>
       <Notify kind="err" message={error} />
+      <div className="sronly" role="status" aria-live="polite">{chosen.length > 1 ? `${chosen.length} drafts selected` : ''}</div>
       <FitCard>
-        {shownEntries.length === 0 ? (q.trim() && entries.length > 0 ? <NoMatches query={q} /> : <span className="muted">No entries yet. Create your first one.</span>) : (
-          <div className="scrolltable"><table>
-            <thead><tr><th>No.</th><th>Date</th><th>Memo</th><th>Status</th><th className="num">Amount</th></tr></thead>
-            <tbody>
-              {shownEntries.map((e) => (
-                <tr key={e.id} className={'click' + (open === e.id ? ' selected' : '')} aria-selected={open === e.id} onClick={() => setOpen(e.id)}>
-                  <td>{e.number ?? '—'}</td><td>{fd(e.date)}</td><td>{e.memo || <span className="muted">(no memo)</span>}</td>
-                  <td>
-                    <span className={'chip ' + e.status}>{e.status}</span>{' '}
-                    {e.reversalOf && <span className="chip rev">reversal</span>}
-                    {e.reversedBy !== null && <span className="chip rev">reversed by {e.reversedBy}</span>}
-                  </td>
-                  <td className="num">{fmt(e.totalDebit)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        )}
+        <DataTable table={table} rowKey={(e) => e.id} multiselectable
+          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : 'No entries yet. Create your first one.'}
+          isSelected={(e) => open === e.id || sel.includes(e.id)}
+          rowProps={() => ({ onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
+          onRowClick={pick} />
       </FitCard>
       {open && open !== 'new' && <EntrySlideout tone={open === 'new' || entries.find((x) => x.id === open)?.status === 'draft' ? 'draft' : entries.find((x) => x.id === open)?.status === 'posted' ? (entries.find((x) => x.id === open)?.reversalOf ? 'reversal' : 'posted') : undefined} title={open === 'new' ? 'New journal entry' : (() => { const e = entries.find((x) => x.id === open); return `${e?.status === 'posted' ? 'Posted' : 'Draft'} - ${e?.memo || '(no memo)'}`; })()}
         onClose={() => { setOpen(null); void load(); }}>
@@ -532,6 +570,9 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
           onSaved={load}
           onOpen={async (id) => { await load(); setOpen(id); }} />}
       </EntrySlideout>}
+      {changing && <ChangeAccountDialog entries={chosen} accounts={accounts} settings={settings}
+        onClose={() => setChanging(false)}
+        onDone={async (failed) => { setChanging(false); setError(failed.length ? `${failed.length} could not be changed and stay as they were: ${failed.map((f) => `${fd(f.date)} ${f.memo || '(no memo)'} — ${f.reason}`).join(' · ')}` : null); await load(); }} />}
       {open === 'new' && (
         <Modal title="New journal entry" dismissible={false} onClose={() => { setOpen(null); void load(); }}>
           <EntryEditor key="new" accounts={accounts} settings={settings} fmt={fmt}
@@ -540,6 +581,53 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
         </Modal>
       )}
     </>
+  );
+}
+
+/** Replaces one account with another on every line that uses it, across the chosen drafts. Each draft is saved with the same call the entry editor uses,
+ *  so the engine's rules (draft only, no control or archived account, a closed period, someone else's newer edit) apply to each one and a refusal leaves that draft untouched. */
+function ChangeAccountDialog({ entries, accounts, settings, onClose, onDone }: {
+  entries: Entry[]; accounts: Account[]; settings: Settings; onClose: () => void; onDone: (failed: { date: string; memo: string; reason: string }[]) => Promise<void> | void;
+}) {
+  const controlIds = new Set([settings.receivablesAccountId, settings.depositsAccountId, settings.payablesAccountId, settings.prepaymentsAccountId]);
+  const used = new Map<string, number>(); // account id -> how many of the chosen entries use it
+  for (const e of entries) for (const id of new Set(e.lines.map((l) => l.accountId))) used.set(id, (used.get(id) ?? 0) + 1);
+  const fromOptions = [...used.entries()].map(([id, n]) => { const a = accounts.find((x) => x.id === id); return { value: id, label: a ? `${a.code} · ${a.name}` : id, hint: `${n} of ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}` }; }).sort((x, y) => x.label.localeCompare(y.label));
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const toOptions = accounts.filter((a) => !a.archived && !controlIds.has(a.id) && a.id !== from).map((a) => ({ value: a.id, label: `${a.code} · ${a.name}` }));
+  const affected = entries.filter((e) => e.lines.some((l) => l.accountId === from));
+  const apply = async () => {
+    setBusy(true);
+    const failed: { date: string; memo: string; reason: string }[] = [];
+    let changed = 0;
+    for (const e of affected) {
+      try {
+        await api<Entry>('PUT', `/api/entries/${e.id}`, {
+          date: e.date, memo: e.memo, baseRev: e.rev ?? 0,
+          lines: e.lines.map((l) => ({ accountId: l.accountId === from ? to : l.accountId, debit: l.debit, credit: l.credit, memo: l.memo })),
+        });
+        changed++;
+      } catch (err) { failed.push({ date: e.date, memo: e.memo, reason: err instanceof Error ? err.message : 'Could not be changed' }); }
+    }
+    if (changed) toast(`Changed the account on ${changed} ${changed === 1 ? 'entry' : 'entries'}.`);
+    setBusy(false);
+    await onDone(failed);
+  };
+  return (
+    <Modal title="Change account" dismissible={false} onClose={onClose}>
+      <p className="muted" style={{ marginTop: 0 }}>On the {entries.length} selected {entries.length === 1 ? 'draft' : 'drafts'}, every line on the first account moves to the second. Nothing is posted.</p>
+      <label className="f" htmlFor="chg-from">Replace this account</label>
+      <Combobox id="chg-from" value={from} onChange={(v) => { setFrom(v); if (v === to) setTo(''); }} options={fromOptions} placeholder="Choose an account used by the selection" style={{ width: '100%' }} autoFocus />
+      <label className="f" htmlFor="chg-to" style={{ marginTop: 10 }}>With this account</label>
+      <Combobox id="chg-to" value={to} onChange={setTo} options={toOptions} placeholder="Choose the new account" disabled={!from} style={{ width: '100%' }} />
+      {from && <p className="muted" style={{ marginBottom: 0 }}>{affected.length} {affected.length === 1 ? 'entry uses' : 'entries use'} this account and will change.</p>}
+      <ModalActions>
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onClose} disabled={busy}>Cancel</button><span className="spacer" />
+        <button className="btn primary" disabled={busy || !from || !to || affected.length === 0} onClick={() => void apply()}>{busy ? 'Changing…' : `Change ${affected.length || ''} ${affected.length === 1 ? 'entry' : 'entries'}`.replace(/\s+/g, ' ')}</button>
+      </ModalActions>
+    </Modal>
   );
 }
 
