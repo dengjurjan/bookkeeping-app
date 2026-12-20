@@ -37,6 +37,9 @@ test('a template is made from the New dialog, refused without a customer, then r
   await choose(w, dlg, 3, 'Acme Ltd');
   await choose(w, dlg, 4, /^4000 /);
   await w.user.click(within(dlg).getByText('Create template', { selector: 'button' }));
+  // New made it over the Recurring page and the dialog went away: the person is still on the list, which now shows the template; opening it is their own step
+  await waitFor(() => { if (screen.queryByRole('dialog')) throw new Error('the dialog is still open'); });
+  await w.user.click(await screen.findByText('Monthly retainer', { selector: 'td' }));
   await screen.findByRole('heading', { name: 'Monthly retainer' });
   let tpl = (await list())[0];
   assert.deepEqual([tpl.name, tpl.kind, tpl.frequency, tpl.mode, tpl.status], ['Monthly retainer', 'invoice', 'monthly', 'draft', 'active']);

@@ -63,7 +63,8 @@ test('a journal entry is made from the New dialog and is refused while out of ba
   const rev = all.find((e) => e.reversalOf)!;
   assert.equal(rev.reversalOf, e1.id); assert.equal(rev.date, '2026-05-20'); assert.equal(rev.status, 'posted');
   assert.equal(all.find((e) => e.id === e1.id).reversedBy, rev.number);
-  await shown(/reversed by/);
+  // the panel stays open after the reversal (it closes only when the person closes it): the entry in it says it was reversed, and so does the list
+  assert.ok((await screen.findAllByText(/reversed by/)).length >= 2, 'the open entry and the list both say it was reversed');
   await shown('reversal');
   assert.deepEqual(w.seenErrors, []);
 });

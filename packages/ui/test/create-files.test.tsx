@@ -145,9 +145,10 @@ test('a journal entry takes a file, and if it cannot the entry stays a saved dra
   const w = await start(t);
   await w.newMenu('Journal entry');
   await screen.findByText('New journal entry');
-  const combos = screen.getAllByRole('combobox');
-  await w.user.click(combos[0]); await w.user.click(await screen.findByRole('option', { name: /6100/ }));
-  await w.user.click(screen.getAllByRole('combobox')[1]); await w.user.click(await screen.findByRole('option', { name: /^1000 · / }));
+  // New opens over the page the person was on (the Dashboard, with its own Period box), so the fields are looked for inside the dialog
+  const dlg = () => within(screen.getByRole('dialog'));
+  await w.user.click(dlg().getAllByRole('combobox')[0]!); await w.user.click(await screen.findByRole('option', { name: /6100/ }));
+  await w.user.click(dlg().getAllByRole('combobox')[1]!); await w.user.click(await screen.findByRole('option', { name: /^1000 · / }));
   const money = screen.getAllByPlaceholderText('0.00');
   await w.user.type(money[0], '25');     // debit of line 1
   await w.user.type(money[3], '25');     // credit of line 2

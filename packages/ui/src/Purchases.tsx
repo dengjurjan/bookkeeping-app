@@ -2,6 +2,7 @@
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
 import { AddBtn } from './AddBtn.tsx';
 import { HandPostedPanel } from './HandPosted.tsx';
+import { useOverlayExit } from './NewOverlay.ts';
 import { ConflictNotice, WorkingHere, isConflict } from './Live.tsx';
 import { confirmBox } from './Confirm';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -31,6 +32,7 @@ const blankVendor = { name: '', email: '', phone: '', address: '', taxId: '', te
 export function Vendors({ fmt, go, params, defaultTerms, accounts, settings }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.vendorId ?? (params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Vendor[]>('/api/vendors');
   const [q, setQ] = useSearch();
@@ -205,6 +207,7 @@ export function PurchaseDocuments({ kind, fmt, go, params, accounts, settings, o
   const can = useCan()('sales.write');
   const base = BASE[kind];
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const [filter, setFilter] = useState('all');
   const list = useGet<(Bill | VendorCredit)[]>(`/api/${base}?status=${filter}`);
   const [q, setQ] = useSearch();
@@ -693,6 +696,7 @@ function BillWriteOffModal({ billId, balance, onDone, onClose }: { billId: strin
 export function BillPayments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const list = useGet<BillPayment[]>('/api/bill-payments');
   const [q, setQ] = useSearch();
   const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.vendorName, p.date, fd(p.date), p.method, p.status, fmt(p.amount), p.amount));

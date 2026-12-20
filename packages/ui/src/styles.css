@@ -723,3 +723,7 @@ nav .navhead .menutoggle { margin: -1px 0 6px 6px; }
   .app { display: block !important; }
   .recon-report .card { border: 0; padding: 0; }
 }
+
+/* The "New" menu makes things in an overlay over the page you are on (App.tsx, NewOverlay.ts). The screen that holds the form is mounted out of sight: only its dialog or panel shows. */
+.newhost { position: fixed; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.newhost dialog, .newhost aside { visibility: visible; pointer-events: auto; }

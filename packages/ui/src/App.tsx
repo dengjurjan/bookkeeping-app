@@ -49,7 +49,8 @@ import { MailScreen, MailboxesScreen, useMailBadge } from './Mail.tsx';
 import { PostmarkApp } from './MailClient.tsx';
 import { NavIcon } from './NavIcon.tsx';
 import { AppSwitcher, loadApp, saveApp, type AppName } from './AppSwitcher.tsx';
-import { ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
+import { useOverlayExit } from './NewOverlay.ts';
+import { BOOKS_CHANGED, ConflictNotice, LiveProvider, WorkingHere, confirmWithOthers, hereNote, isConflict, othersHere, useLiveTick } from './Live.tsx';
 import { ChooseMode, ConnectScreen, LinkBanner, LinkProblem, getMode, getSpokeStatus, useLinkWatch, type SpokeStatus } from './Spoke.tsx';
 
 type Tab = 'mail' | 'mailboxes' | 'dashboard' | 'customers' | 'invoices' | 'payments' | 'creditmemos' | 'vendors' | 'bills' | 'billpayments' | 'vendorcredits' | 'recurring' | 'bank' | 'data' | 'health' | 'journal' | 'accounts' | 'periods' | 'reports' | 'audit' | 'admin' | 'users' | 'computers' | 'company' | 'settings' | 'profile' | 'taxreturn';
@@ -183,6 +184,10 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   const [tab, setTab] = useState<Tab>('dashboard'); // you land on the dashboard when you sign in
   const [params, setParams] = useState<any>(null);
   const go = useCallback((t: string, p?: unknown) => { setTab(t as Tab); setParams(p ?? null); }, []);
+  // "New" in the menu makes the thing in an overlay on top of the page the person is on: the page, its search, scroll and open panel stay as they are.
+  const [making, setMaking] = useState<{ tab: Tab; n: number } | null>(null);
+  const startNew = useCallback((i: NewItem) => { if (i.tab === 'bank') { go(i.tab, { create: Date.now() }); return; } setMaking({ tab: i.tab, n: Date.now() }); }, [go]); // a statement import is a whole page of its own steps: it still opens that page
+  const endNew = useCallback(() => { setMaking(null); window.dispatchEvent(new Event(BOOKS_CHANGED)); }, []);
   const [devOpen, setDevOpen] = useState(false); // collapsed until someone opens it
   // The menu can be hidden to give the page the whole width. The choice is a convenience of this device, so it lives in the browser.
   const [menuPref, setMenuPref] = useState(() => { try { return localStorage.getItem('menuOpen') !== 'no'; } catch { return true; } });
@@ -344,7 +349,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {groups.map((g) => {
             if (g.title === 'Administration') { // one entry that opens the Administration overview; the pages themselves are reached from there
               const here = g.items.some(isCurrent);
-              return <Fragment key={g.title}>{!isReturn && !inTax && <NewMenu can={can} go={go} />}<div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
+              return <Fragment key={g.title}>{!isReturn && !inTax && <NewMenu can={can} onNew={startNew} />}<div className="navgroup bottom"><button className={'navtop' + (here ? ' on' : '')} title={g.title} aria-current={here ? 'page' : undefined} onClick={() => go('admin')}><NavIcon name={g.title} /><span>{g.title}</span></button></div></Fragment>;
             }
             if (g.items.length === 1) { const [t, text, p] = g.items[0]; return <button key={g.title} title={g.title} className={'navtop' + (isCurrent(g.items[0]) ? ' on' : '')} aria-current={isCurrent(g.items[0]) ? 'page' : undefined} onClick={() => go(t, p)}><NavIcon name={g.title} /><span>{text}</span></button>; }
             const hasCurrent = g.items.some(isCurrent);
@@ -420,6 +425,25 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'profile' && <ProfileScreen me={me} onChanged={setMeNow} />}
           {tab === 'company' && <CompanyTab kind={isReturn ? 'return' : 'books'} key={JSON.stringify(params)} switching={!!params?.switching} encryption={!!params?.encryption} onSwitched={onReboot} />}
           {tab === 'settings' && <SettingsScreen settings={settings} accounts={accounts} onSaved={(s) => setSettings(s)} />}
+          {/* last, so its panels sit on top of the page's own */}
+          {making && (() => {
+            const oparams = { create: making.n, overlay: true, onExit: endNew };
+            const ogo = (t: string, p?: unknown) => { setMaking(null); go(t, p); }; // following a link out of the overlay is the person's own choice to leave the page
+            const t = making.tab;
+            return <div className="newhost" key={making.n}>
+              {t === 'customers' && <Customers fmt={fmt} go={ogo} params={oparams} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
+              {t === 'vendors' && <Vendors fmt={fmt} go={ogo} params={oparams} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
+              {t === 'invoices' && <Documents kind="invoice" fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} />}
+              {t === 'creditmemos' && <Documents kind="credit_memo" fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} />}
+              {t === 'payments' && <Payments fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} />}
+              {t === 'bills' && <PurchaseDocuments kind="bill" fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} onAccountsChanged={reload} />}
+              {t === 'vendorcredits' && <PurchaseDocuments kind="vendor_credit" fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} />}
+              {t === 'billpayments' && <BillPayments fmt={fmt} go={ogo} params={oparams} accounts={accounts} settings={settings} />}
+              {t === 'recurring' && <Recurring accounts={accounts} go={ogo} create onExit={endNew} />}
+              {t === 'journal' && <Journal accounts={accounts} settings={settings} fmt={fmt} create onExit={endNew} />}
+              {t === 'accounts' && <Accounts accounts={accounts} onChanged={reload} create onExit={endNew} />}
+            </div>;
+          })()}
           </>)}
         </main>
         {mismatch && (
@@ -441,10 +465,11 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
 
 // ---------------------------------------------------------------- Journal
 
-function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; settings: Settings; fmt: (v: string) => string; create?: boolean }) {
+function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Account[]; settings: Settings; fmt: (v: string) => string; create?: boolean; onExit?: () => void }) {
   const can = useCan();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [open, setOpen] = useState<string | 'new' | null>(create ? 'new' : null);
+  useOverlayExit({ onExit }, open);
   const [q, setQ] = useSearch();
   const [error, setError] = useState<string | null>(null);
 
@@ -453,6 +478,8 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
     catch (e) { setError(e instanceof Error ? e.message : 'Failed to load'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // Something was made in the "New" overlay over this page: read the list again, keeping the search, the scroll and the open panel.
+  useEffect(() => { const again = () => { void load(); }; window.addEventListener(BOOKS_CHANGED, again); return () => window.removeEventListener(BOOKS_CHANGED, again); }, [load]);
   const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
@@ -502,6 +529,7 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
         onClose={() => { setOpen(null); void load(); }}>
         {(tab) => <EntryEditor key={open} tab={tab} accounts={accounts} settings={settings} fmt={fmt} entry={open === 'new' ? undefined : entries.find((e) => e.id === open)}
           onClose={() => { setOpen(null); void load(); }}
+          onSaved={load}
           onOpen={async (id) => { await load(); setOpen(id); }} />}
       </EntrySlideout>}
       {open === 'new' && (
@@ -518,8 +546,9 @@ function Journal({ accounts, settings, fmt, create }: { accounts: Account[]; set
 type DraftLine = { accountId: string; debit: string; credit: string; memo: string };
 const blankLine = (): DraftLine => ({ accountId: '', debit: '', credit: '', memo: '' });
 
-function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
+function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onSaved }: {
   accounts: Account[]; settings: Settings; fmt: (v: string) => string; entry?: Entry; /** Inside a tabbed slideout: which tab is showing. Leave out for the new-entry dialog. */ tab?: string; onClose: () => void; onOpen: (id: string) => void;
+  /** When given, saving, posting or reversing an existing entry calls this (to read the list and the entry again) and the panel stays open; only the person closes it. */ onSaved?: () => Promise<void> | void;
 }) {
   // Accounts that only sales and purchase documents may touch; the engine refuses manual entries to them, so do not offer them.
   const controlIds = new Set([settings.receivablesAccountId, settings.depositsAccountId, settings.payablesAccountId, settings.prepaymentsAccountId]);
@@ -581,6 +610,13 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
   const rev = useRef(entry?.rev ?? 0);
   const [conflict, setConflict] = useState<string | null>(null);
   const cf = useCreateFiles('journal_entry');
+  // The panel stays open after a save: when the saved entry comes back (a new revision, or posted), show what the engine now holds and use its revision for the next save.
+  useEffect(() => {
+    if (!entry) return;
+    rev.current = entry.rev ?? 0;
+    setDate(entry.date); setMemo(entry.memo);
+    setLines(entry.lines.map((l) => ({ accountId: l.accountId, debit: l.debit === '0' ? '' : l.debit, credit: l.credit === '0' ? '' : l.credit, memo: l.memo })));
+  }, [entry?.id, entry?.rev, entry?.status]);
   const save = async (andPost: boolean) => {
     setConflict(null);
     let kept = false;
@@ -591,12 +627,12 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen }: {
       if (!entry && !await cf.afterSave(saved.id, andPost)) { kept = true; return; } // saved, but a file did not go: the dialog says so and keeps the draft
       if (andPost) await api<Entry>('POST', `/api/entries/${saved.id}/post`);
     });
-    if (ok && !kept) onClose();
+    if (ok && !kept) { if (entry && onSaved) await onSaved(); else onClose(); }
   };
   const del = async () => { if (entry && await confirmBox('Delete this draft?') && await run(() => api('DELETE', `/api/entries/${entry.id}`))) onClose(); };
   const reverse = async () => {
     if (entry && await confirmBox(`Reverse entry ${entry.number} on ${fd(reverseDate)}? A new posted entry with debits and credits swapped will be added.`)
-      && await run(() => api('POST', `/api/entries/${entry.id}/reverse`, { date: reverseDate }))) onClose();
+      && await run(() => api('POST', `/api/entries/${entry.id}/reverse`, { date: reverseDate }))) { setCorrecting(false); if (onSaved) await onSaved(); else onClose(); }
   };
   const reverseAndReenter = async () => {
     if (!entry) return;
@@ -794,13 +830,14 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
     </>
   );
 }
-function Accounts({ accounts, onChanged, create }: { accounts: Account[]; onChanged: () => void; create?: boolean }) {
+function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]; onChanged: () => void; create?: boolean; onExit?: () => void }) {
   const w = useCan()('accounts.write');
   const [form, setForm] = useState({ code: '', name: '', type: '', bank: false });
   const [adding, setAdding] = useState(!!create);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [open, setOpen] = useState<string | null>(null);
+  useOverlayExit({ onExit }, adding || open);
   const [showArchived, setShowArchived] = useState(false);
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
   const add = async () => {
@@ -1615,8 +1652,8 @@ const NEW_GROUPS: { title: string; items: NewItem[] }[] = [
   { title: 'Sales', items: [{ label: 'Invoice', tab: 'invoices', perm: 'sales.write' }, { label: 'Customer', tab: 'customers', perm: 'sales.write' }, { label: 'Payment received', tab: 'payments', perm: 'sales.write' }, { label: 'Credit memo', tab: 'creditmemos', perm: 'sales.write' }] },
 ];
 
-/** One place, on every page, to start something new. It only opens the right screen on a blank form; what you may do is still decided by your role there. */
-function NewMenu({ can, go }: { can: (p: string) => boolean; go: (t: string, p?: unknown) => void }) {
+/** One place, on every page, to start something new. It only opens a blank form over the page you are on; what you may do is still decided by your role there. */
+function NewMenu({ can, onNew }: { can: (p: string) => boolean; onNew: (i: NewItem) => void }) {
   const [at, setAt] = useState<{ left: number; bottom: number } | null>(null); // where the pop-up sits while it is open
   const open = at !== null;
   const box = useRef<HTMLDivElement>(null);
@@ -1659,7 +1696,7 @@ function NewMenu({ can, go }: { can: (p: string) => boolean; go: (t: string, p?:
           {groups.map((g) => (
             <div key={g.title} role="group" aria-label={g.title}>
               <div className="newmenu-title">{g.title}</div>
-              {g.items.map((i) => <button key={i.label} role="menuitem" className="newmenu-item" onClick={() => { close(); go(i.tab, { create: Date.now() }); }}>{i.label}</button>)}
+              {g.items.map((i) => <button key={i.label} role="menuitem" className="newmenu-item" onClick={() => { close(); onNew(i); }}>{i.label}</button>)}
             </div>
           ))}
         </div>

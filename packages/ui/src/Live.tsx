@@ -14,6 +14,8 @@ const ViewersContext = createContext<Record<string, Who[]>>({});
 /** Changes whenever the books changed since the screen last looked. Add it to what a load depends on to reload with it. */
 export const useLiveTick = () => useContext(LiveContext);
 
+/** Said on the window when this window itself changed the books outside the page's own screen, so lists read again at once. */
+export const BOOKS_CHANGED = 'books:changed';
 export const POLL_MS = 4000;
 /** One id for this window, so the engine can tell two windows of the same person apart. */
 const WINDOW_ID = (() => { try { return crypto.randomUUID(); } catch { return `w-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`; } })();
@@ -79,7 +81,9 @@ export function LiveProvider({ children, meId }: { children: React.ReactNode; me
     const timer = window.setInterval(() => { void poll(); }, POLL_MS);
     const back = () => { if (document.hidden) return; if (dirty.current) { dirty.current = false; setTick((t) => t + 1); } void poll(); };
     document.addEventListener('visibilitychange', back);
-    return () => { stopped = true; ctl?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', back); };
+    const changedHere = () => setTick((t) => t + 1); // something was made in an overlay over this page (the "New" menu): read the page's lists again now
+    window.addEventListener(BOOKS_CHANGED, changedHere);
+    return () => { window.removeEventListener(BOOKS_CHANGED, changedHere); stopped = true; ctl?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', back); };
   }, []);
   const others = Object.fromEntries(Object.entries(viewers).map(([k, v]) => [k, v.filter((u) => u.id !== meId)]).filter(([, v]) => (v as Who[]).length > 0));
   return <LiveContext.Provider value={tick}><ViewersContext.Provider value={others}>{children}</ViewersContext.Provider></LiveContext.Provider>;

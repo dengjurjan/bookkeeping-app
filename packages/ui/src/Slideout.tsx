@@ -43,6 +43,8 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       if (document.querySelector('dialog[open]')) return; // a modal over the slideout takes Escape first
+      const all = document.querySelectorAll('aside.slideout'); // with panels on top of each other (a "New" overlay over a page's panel), only the top one answers
+      if (all.length > 1 && all[all.length - 1] !== self.current) return;
       close.current();
     };
     window.addEventListener('keydown', onKey);

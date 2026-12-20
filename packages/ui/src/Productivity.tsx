@@ -1,5 +1,6 @@
 // M7 screens: attachments on records, recurring templates, and data in and out.
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
+import { useOverlayExit } from './NewOverlay.ts';
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
 import { Field } from './Field.tsx';
@@ -209,13 +210,14 @@ const KIND = { invoice: 'Invoice', bill: 'Bill', journal_entry: 'Journal entry' 
 const FREQ = { weekly: 'Every week', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' } as const;
 type PLine = { description: string; quantity: string; unitPrice: string; accountId: string; debit: string; credit: string };
 
-export function Recurring({ accounts, go, create }: { accounts: Account[]; go: Go; create?: boolean }) {
+export function Recurring({ accounts, go, create, onExit }: { accounts: Account[]; go: Go; create?: boolean; onExit?: () => void }) {
   const canSales = useCan()('sales.write');
   const canEntries = useCan()('entries.write');
   const list = useGet<RecurringTemplate[]>('/api/recurring');
   const [q, setQ] = useSearch();
   const shown = (list.data ?? []).filter((t) => matches(q, t.name, KIND[t.kind], FREQ[t.frequency], t.nextDate, fd(t.nextDate), t.status, t.mode === 'post' ? 'posts it' : 'saves a draft'));
   const [view, setView] = useState<string | null>(create ? 'new' : null);
+  useOverlayExit({ onExit }, view);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (view && view !== 'new') return <TemplateForm id={view} accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => setView(i)} />;
@@ -237,7 +239,7 @@ export function Recurring({ accounts, go, create }: { accounts: Account[]; go: G
       <Err msg={error ?? list.error} />
       {view === 'new' && (
         <Modal title="New recurring template" dismissible={false} onClose={() => setView(null)}>
-          <TemplateForm id="new" accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => { list.reload(); setView(i); }} />
+          <TemplateForm id="new" accounts={accounts} go={go} onBack={() => { setView(null); list.reload(); }} onOpen={(i) => { list.reload(); setView(onExit ? null : i); }} />
         </Modal>
       )}
       <TimerCard due={dueTotal} onRan={() => list.reload()} />

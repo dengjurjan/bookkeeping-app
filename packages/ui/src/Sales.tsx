@@ -10,6 +10,7 @@ import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
 import { DateInput, fd, fdText } from './dates.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
+import { useOverlayExit } from './NewOverlay.ts';
 import { ConflictNotice, WorkingHere, isConflict, useLiveTick } from './Live.tsx';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
@@ -59,6 +60,7 @@ const blankCustomer = { name: '', email: '', phone: '', address: '', taxId: '', 
 export function Customers({ fmt, go, params, defaultTerms, accounts, settings }: { fmt: Fmt; go: Go; params?: any; defaultTerms: number; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.customerId ?? (params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const [showArchived, setShowArchived] = useState(false);
   const list = useGet<Customer[]>('/api/customers');
   const [q, setQ] = useSearch();
@@ -274,6 +276,7 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
   const can = useCan()('sales.write');
   const base = BASE[kind];
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const [filter, setFilter] = useState('all');
   const list = useGet<(Invoice | CreditMemo)[]>(`/api/${base}?status=${filter}`);
   const [q, setQ] = useSearch();
@@ -875,6 +878,7 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
 export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go: Go; params?: any; accounts: Account[]; settings: Settings }) {
   const can = useCan()('sales.write');
   const [view, setView] = useState<string | null>(params?.id ?? (params?.newFor || params?.create ? 'new' : null));
+  useOverlayExit(params, view);
   const list = useGet<Payment[]>('/api/payments');
   const [q, setQ] = useSearch();
   const shown = (list.data ?? []).filter((p) => matches(q, p.label, p.customerName, p.date, fd(p.date), p.method, p.status, fmt(p.amount), p.amount));
