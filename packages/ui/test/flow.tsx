@@ -22,8 +22,9 @@ const App3 = () => <><App /><Toaster /><StepUpHost /></>;
 export type Flow = Awaited<ReturnType<typeof start>>;
 
 /** The Administrator signs in and opens the company; `accounts` is the chart as the engine has it. */
-export async function start(t: { after: (f: () => Promise<void> | void) => void }, opts: { name?: string; seed?: (ws: any) => void; /** a tax return file for this tax year, opened in the Tax application */ taxYear?: number } = {}) {
+export async function start(t: { after: (f: () => Promise<void> | void) => void }, opts: { name?: string; seed?: (ws: any) => void; /** filled in after the engine is up and before any screen starts (for what needs waiting for, such as mail read by the capture rules) */ seedLater?: (ws: any) => Promise<void>; /** a tax return file for this tax year, opened in the Tax application */ taxYear?: number } = {}) {
   const e: Engine = await startEngine((ws) => { ws.create(opts.taxYear ? { name: opts.name ?? 'Doe 2025', kind: 'return', taxYear: opts.taxYear, filerName: 'Pat Doe', owner: ADMIN } : { name: opts.name ?? 'Flow Co', owner: ADMIN }); opts.seed?.(ws); ws.close(); });
+  await opts.seedLater?.(e.workspace);
   if (opts.taxYear) localStorage.setItem('app', 'tax');
   const realOpen = window.open; const realCreate = URL.createObjectURL; const realPrompt = (globalThis as any).prompt;
   const downloads: { name: string; blob: Blob }[] = [];

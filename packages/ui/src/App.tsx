@@ -270,11 +270,12 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   }, [settings]);
 
   const [extraCrumbs, setExtraCrumbs] = useState<ExtraCrumbs | null>(null);
-  if (fatal) return <main><div className="banner err">{fatal}</div><button data-icon="refresh" title="Try again" aria-label="Try again" className="btn" onClick={reload}>Try again</button></main>;
   // Books and Tax are separate applications over the same kind of file. A tax return file has no books: in Tax it opens on the return, and the menu holds only the return and the file's administration.
   const isReturn = settings?.kind === 'return';
   const inTax = appName === 'tax';
   useEffect(() => { if (inTax && isReturn && !['taxreturn', 'admin', 'audit', 'data', 'users', 'computers', 'company', 'profile', 'settings'].includes(tab)) setTab('taxreturn'); }, [inTax, isReturn, tab]);
+  // after every hook: a fatal error that arrives on a later render must not change how many hooks Main runs (React would crash the screen instead of showing this)
+  if (fatal) return <main><div className="banner err">{fatal}</div><button data-icon="refresh" title="Try again" aria-label="Try again" className="btn" onClick={reload}>Try again</button></main>;
   if (!settings) return <main className="muted">Loading…</main>;
   setDateFormat(settings.dateFormat); // every screen below writes its dates the way the company chose
 
