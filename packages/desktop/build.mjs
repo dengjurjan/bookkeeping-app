@@ -62,6 +62,8 @@ const deps = {
 writeFileSync(join(stage, 'package.json'), JSON.stringify({
   name: 'books-desktop', productName: product, version, description: `${product}: bookkeeping on your own computer`, author: process.env.BOOKS_AUTHOR || product,
   main: 'main.mjs', type: 'module', private: true, dependencies: deps,
+  // the same patched sub-package the root pins for the shipped updater (MI-112)
+  ...(rootPkg.overrides?.['electron-updater'] ? { overrides: { 'electron-updater': rootPkg.overrides['electron-updater'] } } : {}),
   // the Linux .deb needs a home page; a build can name its own (BOOKS_HOMEPAGE), else the repository it was built from
   ...((process.env.BOOKS_HOMEPAGE || process.env.GITHUB_REPOSITORY) ? { homepage: process.env.BOOKS_HOMEPAGE || `https://github.com/${process.env.GITHUB_REPOSITORY}` } : {}),
 }, null, 2));

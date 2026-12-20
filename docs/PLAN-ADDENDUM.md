@@ -249,7 +249,7 @@ D1 (SEC-9) async PDF and OCR everywhere, an RSS limit on the worker, a per-user 
 
 ### Phase E. Bring the app up to what was promised
 
-E1 the plan-promised features still missing: report PDF and Excel export, "not GAAP" label and full cash basis (KP-8), logo setting, language files, number blocks (needed before any sync), OFX. E2 the known problems KP-2 to KP-12 that you choose to keep (which to drop is yours, 6.3). E3 the loose ends LP-1 to LP-6, and a desktop rebuild so the running app has the monitor, open at start and migration 37. E4 UI tests (none exist) starting with the screens that guard rights: sign-in, unlock, Administrator, export, tax return. E5 accessibility: measure contrast (done, MI-82 and MI-107), scan the screens (done, MI-107), a screen-reader pass (a person).
+E1 the plan-promised features still missing: report PDF and Excel export, "not GAAP" label and full cash basis (KP-8), logo setting, language files (dropped: English only, MI-111), number blocks (needed before any sync), OFX. E2 the known problems KP-2 to KP-12 that you choose to keep (which to drop is yours, 6.3). E3 the loose ends LP-1 to LP-6, and a desktop rebuild so the running app has the monitor, open at start and migration 37. E4 UI tests (none exist) starting with the screens that guard rights: sign-in, unlock, Administrator, export, tax return. E5 accessibility: measure contrast (done, MI-82 and MI-107), scan the screens (done, MI-107), a screen-reader pass (a person).
 
 ### Phase F. Tax return (must conform to the rules)
 
