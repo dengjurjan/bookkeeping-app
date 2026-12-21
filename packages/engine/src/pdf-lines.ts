@@ -195,15 +195,17 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
   const unplaced: string[] = [];
   const notes: string[] = [];
   let section: 1 | -1 | null = null;
-  let inChecks = false; // under a CHECKS heading the lines are "number date amount", up to three to a line, and the number may be missing
+  let plainLabel = 'Debit'; // what an entry with no description is called, from the heading above it
   for (const line of lineTexts) {
-    if (inChecks && section !== null) {
-      const found = [...line.matchAll(new RegExp(String.raw`(?:(?<no>\d{1,8})\*?\s+)?(?<date>${MD})\s+(?<amt>${AMT})(?=\s|$)`, 'g'))];
-      if (found.length) {
+    // A table of "number date amount" entries, up to three to a line, the number sometimes missing (CHECKS, DEPOSITS): nothing but those, under a heading that says the direction
+    if (section !== null && !/[A-Za-z]/.test(line)) {
+      const re = new RegExp(String.raw`(?:(?<no>\d{1,8})\*?\s+)?(?<date>${MD})\s+(?<amt>${AMT})(?=\s|$)`, 'g');
+      const found = [...line.matchAll(re)];
+      if (found.length && line.replace(re, '').trim() === '') {
         for (const f of found) {
           const iso = placeYear(f.groups!.date!, per);
           if (!iso) { unplaced.push(line); continue; }
-          rows.push([iso, f.groups!.no ? `Check ${f.groups!.no}` : 'Check', `${section < 0 ? '-' : ''}${plain(f.groups!.amt!)}`]);
+          rows.push([iso, f.groups!.no ? `${plainLabel} ${f.groups!.no}` : plainLabel, `${section < 0 ? '-' : ''}${plain(f.groups!.amt!)}`]);
         }
         continue;
       }
@@ -215,8 +217,8 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
         if (/\b(description|date|amount)\b/i.test(line)) continue; // a column header, not a heading
         // a line that ends in a date and something number-like is a transaction whose amount could not be read: it must not be taken for a heading ("CREDIT CRD AUTOPAY" is not a credits heading)
         if (new RegExp(String.raw`\s${MD}\s+\S*\d\S*$`).test(line)) { unplaced.push(line); continue; }
-        if (SECTION_END.test(line)) { section = null; inChecks = false; continue; }
-        inChecks = /^checks?\b/i.test(line);
+        if (SECTION_END.test(line)) { section = null; continue; }
+        plainLabel = /^checks?\b/i.test(line) ? 'Check' : /^deposits?\b/i.test(line) ? 'Deposit' : /^withdrawals?\b/i.test(line) ? 'Withdrawal' : /^(?:other )?credits?\b/i.test(line) ? 'Credit' : 'Debit';
         const inn = SECTION_IN.test(line), out = SECTION_OUT.test(line);
         if (inn && !out) section = 1; else if (out && !inn) section = -1;
         else if (inn && out) { /\bdebits?|withdrawals?|checks?\b/i.test(line) && /\bcredits?|deposits?\b/i.test(line) ? (section = null) : void 0; }

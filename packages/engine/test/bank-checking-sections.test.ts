@@ -77,3 +77,15 @@ test('when the lines read do not agree with the statement\'s own printed counts 
   const whole = readStatementLines([...head, 'TEST CAFE 04/10 50.00']);
   assert.deepEqual(whole.notes, [], 'nothing to say when everything agrees');
 });
+
+test('a DEPOSITS table (date and amount only, the number missing) is read as credits, the same way as a CHECKS table, and the daily-balance table is never read as entries', () => {
+  const r = readStatementLines([
+    'LAST STATEMENT 05/15/26 1,000.00', '2 CREDITS 600.00', '1 DEBITS 80.00', 'THIS STATEMENT 06/15/26 1,520.00', 'TOTAL DAYS IN STATEMENT PERIOD 05/16/26 THROUGH 06/15/26: 31',
+    'DEPOSITS', 'DEPOSIT # DATE AMOUNT DEPOSIT # DATE AMOUNT DEPOSIT # DATE AMOUNT', '06/03 500.00',
+    'OTHER CREDITS', 'DESCRIPTION DATE AMOUNT', 'TEST PAYROLL 0AB12 06/05 100.00',
+    'OTHER DEBITS', 'DESCRIPTION DATE AMOUNT', 'TEST SHOP PURCHASE 06/09 80.00',
+    'DAILY BALANCE', 'DATE BALANCE DATE BALANCE DATE BALANCE', '05/16 1,000.00 06/03 1,500.00 06/09 1,520.00',
+  ]);
+  assert.deepEqual(r.rows.map((x) => [x[1], x[2]]), [['Deposit', '500.00'], ['TEST PAYROLL 0AB12', '100.00'], ['TEST SHOP PURCHASE', '-80.00']]);
+  assert.deepEqual(r.notes, []);
+});
