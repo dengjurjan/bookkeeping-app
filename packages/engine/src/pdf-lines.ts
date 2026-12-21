@@ -195,7 +195,19 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
   const unplaced: string[] = [];
   const notes: string[] = [];
   let section: 1 | -1 | null = null;
+  let inChecks = false; // under a CHECKS heading the lines are "number date amount", up to three to a line, and the number may be missing
   for (const line of lineTexts) {
+    if (inChecks && section !== null) {
+      const found = [...line.matchAll(new RegExp(String.raw`(?:(?<no>\d{1,8})\*?\s+)?(?<date>${MD})\s+(?<amt>${AMT})(?=\s|$)`, 'g'))];
+      if (found.length) {
+        for (const f of found) {
+          const iso = placeYear(f.groups!.date!, per);
+          if (!iso) { unplaced.push(line); continue; }
+          rows.push([iso, f.groups!.no ? `Check ${f.groups!.no}` : 'Check', `${section < 0 ? '-' : ''}${plain(f.groups!.amt!)}`]);
+        }
+        continue;
+      }
+    }
     const m = TAIL_DATE_AMT.exec(line) ?? HEAD_DATE_AMT.exec(line);
     if (!m?.groups) {
       // a heading changes the direction; a line with an amount but no date (a total, a balance) is not a transaction
@@ -203,7 +215,8 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
         if (/\b(description|date|amount)\b/i.test(line)) continue; // a column header, not a heading
         // a line that ends in a date and something number-like is a transaction whose amount could not be read: it must not be taken for a heading ("CREDIT CRD AUTOPAY" is not a credits heading)
         if (new RegExp(String.raw`\s${MD}\s+\S*\d\S*$`).test(line)) { unplaced.push(line); continue; }
-        if (SECTION_END.test(line)) { section = null; continue; }
+        if (SECTION_END.test(line)) { section = null; inChecks = false; continue; }
+        inChecks = /^checks?\b/i.test(line);
         const inn = SECTION_IN.test(line), out = SECTION_OUT.test(line);
         if (inn && !out) section = 1; else if (out && !inn) section = -1;
         else if (inn && out) { /\bdebits?|withdrawals?|checks?\b/i.test(line) && /\bcredits?|deposits?\b/i.test(line) ? (section = null) : void 0; }
@@ -220,6 +233,17 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
     const sign = section !== null ? (explicit ? (section * -1 as 1 | -1) : section) : explicit;
     if (!iso || sign === null) { unplaced.push(line); continue; }
     rows.push([iso, clean(desc), `${sign < 0 ? '-' : ''}${plain(amt)}`]);
+  }
+  // the statement prints how many credits and debits it holds and what they add up to: if the lines read do not agree, something was missed or misread
+  const cents = (s: string) => Math.round(Number(s) * 100);
+  const money = (c: number) => (c / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  for (const [word, printed, pick] of [['credit', h.credits, (c: number) => c > 0], ['debit', h.debits, (c: number) => c < 0]] as const) {
+    if (!printed) continue;
+    const mine = rows.map((r) => cents(r[2]!)).filter(pick);
+    const total = mine.reduce((a, c) => a + Math.abs(c), 0);
+    const countOff = printed.count !== null && printed.count !== mine.length;
+    if (countOff || total !== cents(printed.total))
+      notes.push(`The statement says ${printed.count !== null ? `${printed.count} ` : ''}${word}s totalling ${money(cents(printed.total))}, but ${mine.length} totalling ${money(total)} were read. Check the lines against the statement before importing.`);
   }
   if (unplaced.length) notes.push(`${unplaced.length} line${unplaced.length === 1 ? '' : 's'} looked like transactions but could not be placed (no credit/debit heading above, or a date outside the statement period), so they are not included.`);
   return { rows, hints: h, notes, unplaced };

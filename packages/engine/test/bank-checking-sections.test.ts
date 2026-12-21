@@ -53,3 +53,27 @@ test('a checking statement that paid a card company is still a bank statement: t
   // a real card statement is still a card
   assert.equal(readHints('Visa credit card statement\nCard ending in 7777\nMinimum Payment Due 25.00 New Balance 400.00', 'card.pdf').kind, 'card');
 });
+
+test('a CHECKS section (number, date, amount, up to three to a line, the number sometimes missing) is read as debits and agrees with the statement\'s totals', () => {
+  const r = readStatementLines([
+    'LAST STATEMENT 03/15/26 1,000.00', '1 CREDITS 100.00', '5 DEBITS 177.00', 'THIS STATEMENT 04/15/26 923.00',
+    'TOTAL DAYS IN STATEMENT PERIOD 03/16/26 THROUGH 04/15/26: 31',
+    'OTHER CREDITS', 'DESCRIPTION DATE AMOUNT', 'TEST PAYROLL 0AB12 04/01 100.00',
+    'CHECKS', 'CHECK # DATE AMOUNT CHECK # DATE AMOUNT CHECK # DATE AMOUNT',
+    '04/03 7.00', '1001 04/05 20.00 1002 04/06 30.00 1003* 04/07 40.00',
+    'OTHER DEBITS', 'DESCRIPTION DATE AMOUNT', 'TEST SHOP PURCHASE 04/09 80.00',
+  ]);
+  assert.deepEqual(r.rows.map((x) => [x[1], x[2]]), [['TEST PAYROLL 0AB12', '100.00'], ['Check', '-7.00'], ['Check 1001', '-20.00'], ['Check 1002', '-30.00'], ['Check 1003', '-40.00'], ['TEST SHOP PURCHASE', '-80.00']]);
+  assert.equal(r.rows.filter((x) => Number(x[2]) < 0).reduce((a, x) => a + Math.abs(Number(x[2])), 0), 177);
+  assert.deepEqual(r.unplaced, []);
+});
+
+test('when the lines read do not agree with the statement\'s own printed counts and totals, the import says so in plain words', () => {
+  const head = ['LAST STATEMENT 03/15/26 1,000.00', '1 CREDITS 100.00', '2 DEBITS 80.00', 'THIS STATEMENT 04/15/26 1,020.00', 'TOTAL DAYS IN STATEMENT PERIOD 03/16/26 THROUGH 04/15/26: 31',
+    'OTHER CREDITS', 'DESCRIPTION DATE AMOUNT', 'TEST PAYROLL 0AB12 04/01 100.00', 'OTHER DEBITS', 'DESCRIPTION DATE AMOUNT', 'TEST SHOP PURCHASE 04/09 30.00'];
+  const short = readStatementLines(head);
+  assert.equal(short.notes.length, 1);
+  assert.match(short.notes[0]!, /The statement says 2 debits totalling 80\.00, but 1 totalling 30\.00 were read/);
+  const whole = readStatementLines([...head, 'TEST CAFE 04/10 50.00']);
+  assert.deepEqual(whole.notes, [], 'nothing to say when everything agrees');
+});
