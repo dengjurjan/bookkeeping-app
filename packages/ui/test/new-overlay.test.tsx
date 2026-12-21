@@ -123,15 +123,20 @@ test('New > Account from the Invoices page, and Cancel or Escape on a New dialog
   await newMenu(w, 'Account');
   dlg = await screen.findByRole('dialog', { name: 'New account' });
   const accountsBefore = (await api<any[]>('GET', '/api/accounts')).length;
-  // a code that exists is refused by the engine, and the reason is shown (as a message over everything, so the hidden page behind the overlay is no problem)
-  await w.user.type(within(dlg).getByPlaceholderText('Code'), '6100');
+  // a code that exists is warned about as it is typed, the same as in the bank import's Add account, and the button stays off
+  const code = within(dlg).getByPlaceholderText<HTMLInputElement>('Code');
+  await w.user.type(code, '610');
+  assert.equal(code.getAttribute('aria-invalid'), null, 'a code that is free is not warned about');
+  await w.user.type(code, '0');
+  await waitFor(() => { if (code.getAttribute('aria-invalid') !== 'true') throw new Error('no warning for a code in use'); });
+  const why = document.getElementById(code.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+  assert.match(why, /Code 6100 is already used by another account/);
   await w.user.type(within(dlg).getByPlaceholderText('Name'), 'Duplicate');
   await w.user.click(within(dlg).getAllByRole('combobox')[0]!);
   await w.user.click(await screen.findByRole('option', { name: /expense/i }));
-  await w.user.click(within(dlg).getByText('Create account', { selector: 'button' }));
-  await waitFor(() => { if (!w.seenErrors.some((m) => /already exists/.test(m))) throw new Error('the refusal is not shown'); });
+  assert.equal(within(dlg).getByText('Create account', { selector: 'button' }).hasAttribute('disabled'), true);
   assert.ok(screen.getByRole('dialog', { name: 'New account' }), 'the dialog stays so the person can correct it');
-  assert.equal((await api<any[]>('GET', '/api/accounts')).length, accountsBefore);
+  assert.equal((await api<any[]>('GET', '/api/accounts')).length, accountsBefore, 'nothing was made');
   w.seenErrors.length = 0;
   await w.user.clear(within(dlg).getByPlaceholderText('Code'));
   await w.user.clear(within(dlg).getByPlaceholderText('Name'));

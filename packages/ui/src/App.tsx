@@ -934,6 +934,9 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   };
   const act = async (fn: () => Promise<unknown>) => { setError(null); setIssues([]); try { await fn(); onChanged(); } catch (e) { fail(e); } };
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
+  // As the code is typed: the same warning the import's Add account gives (the engine still checks it when the account is made).
+  const codeTaken = form.code.trim() !== '' && accounts.some((a) => a.code === form.code.trim());
+  const codeProblem = codeTaken ? `Code ${form.code.trim()} is already used by another account` : undefined;
   const [q, setQ] = useSearch();
   const shown = accounts.filter((a) => (showArchived || !a.archived) && matches(q, a.code, a.name, a.type));
   const frame = useRef<HTMLDivElement>(null);
@@ -967,7 +970,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
           <form id="new-account-form" onSubmit={(e) => { e.preventDefault(); void add(); }}>
             <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
               <div style={{ width: 90 }}><label className="f">Code</label>
-                <Field bare error={iss('code')}><input placeholder="Code" autoFocus value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} style={{ width: '100%' }} /></Field></div>
+                <Field bare error={codeProblem ?? iss('code')}><input placeholder="Code" autoFocus value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} style={{ width: '100%' }} /></Field></div>
               <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
                 <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} style={{ width: '100%' }} /></Field></div>
               <div><label className="f">Type</label>
@@ -981,7 +984,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
             {!form.type && <p className="muted" style={{ fontSize: 12, margin: '10px 0 0' }}>Bank and cash accounts are assets. A credit card is a liability.</p>}
             <ModalActions>
               <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={() => { setAdding(false); setIssues([]); }}>Cancel</button><span className="spacer" />
-              <button type="submit" form="new-account-form" className="btn primary">Create account</button>
+              <button type="submit" form="new-account-form" className="btn primary" disabled={codeTaken}>Create account</button>
             </ModalActions>
           </form>
         </Modal>

@@ -1,5 +1,14 @@
 import { useLayoutEffect, useRef } from 'react';
 
+/** Whether anything after the card takes room on the page. A slide-out or a dialog is laid over the page (fixed or absolute), so it does not count. */
+const followedInFlow = (el: HTMLElement): boolean => {
+  for (let s = el.nextElementSibling; s; s = s.nextElementSibling) {
+    const cs = getComputedStyle(s);
+    if (cs.display !== 'none' && cs.position !== 'fixed' && cs.position !== 'absolute') return true;
+  }
+  return false;
+};
+
 /**
  * A card that keeps to its natural height until the page would run past the window (and nothing else follows it). Then it takes exactly the height left below it and the
  * table inside (wrapped in `.scrolltable`) scrolls with its header fixed, so the page itself never scrolls and nothing sits out of reach.
@@ -17,7 +26,7 @@ export function FitCard({ children, style, always }: { children: React.ReactNode
       const top = el.getBoundingClientRect().top + window.scrollY; // from the page's own top, wherever it is scrolled to
       const avail = window.innerHeight - top - bottom;
       // only the last thing on a page can take the height that is left; a card with more below it lets the page scroll instead
-      if (!el.nextElementSibling && (always || document.documentElement.scrollHeight > window.innerHeight + 1) && avail >= 220) { el.style.height = `${avail}px`; el.classList.add('fit'); }
+      if (!followedInFlow(el) && (always || document.documentElement.scrollHeight > window.innerHeight + 1) && avail >= 220) { el.style.height = `${avail}px`; el.classList.add('fit'); }
       requestAnimationFrame(() => { busy = false; });
     };
     measure();
