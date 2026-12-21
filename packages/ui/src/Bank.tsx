@@ -246,7 +246,7 @@ function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description:
       <p className="sub" style={{ marginTop: 0 }}>For “{line.description}”. The account is created when you make the draft entries, not before.</p>
       <form id="add-account-form" onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
         <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <div style={{ width: 90 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><input placeholder="Code" value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></Field></div>
+          <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><input placeholder="Code" value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></Field></div>
           <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} /></div>
           <div><label className="f">Type</label>
             <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(freeCode(t, taken)); }}>
@@ -372,7 +372,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
           <table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
             {created.map((n) => <tr key={n.key}>
-              <td><input placeholder="Code" style={{ width: 80 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
+              <td><input placeholder="Code" style={{ width: 130 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
               <td><input placeholder="Name" style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
           </tbody></table></div>)}

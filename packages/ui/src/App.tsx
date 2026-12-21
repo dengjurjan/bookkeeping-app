@@ -900,7 +900,7 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
       </SlideoutActions>
       {a.archived && <div className="banner warn">This account is archived. Restore it to use it again.</div>}
       <div className="grid2">
-        <div><label className="f">Code</label><Field bare error={iss('code')}><input placeholder="Code" style={{ width: 120 }} value={code} disabled={!w} onChange={(e) => setCode(e.target.value)} /></Field></div>
+        <div><label className="f">Code</label><Field bare error={iss('code')}><input placeholder="Code" style={{ width: 140 }} value={code} disabled={!w} onChange={(e) => setCode(e.target.value)} /></Field></div>
         <div><label className="f">Name</label><Field bare error={iss('name')}><input placeholder="Name" style={{ width: '100%' }} value={name} disabled={!w} onChange={(e) => setName(e.target.value)} /></Field></div>
         <div><label className="f">Type</label><div>{a.type}</div><div className="muted" style={{ fontSize: 12 }}>Fixed once there is history.</div></div>
         <div><label className="f">Cash flow</label>
@@ -977,7 +977,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
           <p className="sub" style={{ marginTop: 0 }}>Accounts are where every transaction is recorded. Pick the type carefully: it cannot be changed once the account has history.</p>
           <form id="new-account-form" onSubmit={(e) => { e.preventDefault(); void add(); }}>
             <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-              <div style={{ width: 90 }}><label className="f">Code</label>
+              <div style={{ width: 140 }}><label className="f">Code</label>
                 <Field bare error={codeProblem ?? iss('code')}><input placeholder="Code" autoFocus value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} style={{ width: '100%' }} /></Field></div>
               <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
                 <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} style={{ width: '100%' }} /></Field></div>
