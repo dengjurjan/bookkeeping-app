@@ -31,7 +31,7 @@ export type LinesRead = {
   unplaced: string[];
 };
 
-const AMT = String.raw`\(?[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?(?:\s?CR)?`;
+const AMT = String.raw`\(?[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d*)\.\d{2}\)?-?(?:\s?CR)?`; // \"12.34\", \"1,234.56\" and \".32\" (some banks leave the 0 off)
 const MD = String.raw`\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?`;
 const TAIL_DATE_AMT = new RegExp(String.raw`^(?<desc>.+?)\s+(?<date>${MD})\s+(?<amt>${AMT})$`);
 const HEAD_DATE_AMT = new RegExp(String.raw`^(?<date>${MD})\*?\s+(?<desc>.+?)\s+(?<amt>${AMT})$`);
@@ -41,7 +41,7 @@ const SECTION_OUT = /\b(debits?|withdrawals?|checks?|purchases?|subtractions?|mo
 /** Headings that end a credits/debits section: what follows (interest notes, daily balances) is not transactions. */
 const SECTION_END = /^(interest\b|daily (ledger )?balances?|balance (summary|by date|history)|account summary|important|notice|how to balance)/i;
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
-const plain = (a: string) => a.replace(/cr$/i, '').replace(/[,$()\s+]/g, '').replace(/^-/, '').replace(/-$/, '');
+const plain = (a: string) => a.replace(/cr$/i, '').replace(/[,$()\s+]/g, '').replace(/^-/, '').replace(/-$/, '').replace(/^\./, '0.');
 const isNeg = (a: string) => /^\(.*\)$/.test(a) || a.startsWith('-') || a.endsWith('-') || /\dcr$/i.test(a.replace(/\s/g, ''));
 const signedPlain = (a: string) => (isNeg(a) ? '-' : '') + plain(a);
 
@@ -201,6 +201,8 @@ export function readStatementLines(lineTexts: string[]): LinesRead {
       // a heading changes the direction; a line with an amount but no date (a total, a balance) is not a transaction
       if (!new RegExp(AMT).test(line)) {
         if (/\b(description|date|amount)\b/i.test(line)) continue; // a column header, not a heading
+        // a line that ends in a date and something number-like is a transaction whose amount could not be read: it must not be taken for a heading ("CREDIT CRD AUTOPAY" is not a credits heading)
+        if (new RegExp(String.raw`\s${MD}\s+\S*\d\S*$`).test(line)) { unplaced.push(line); continue; }
         if (SECTION_END.test(line)) { section = null; continue; }
         const inn = SECTION_IN.test(line), out = SECTION_OUT.test(line);
         if (inn && !out) section = 1; else if (out && !inn) section = -1;

@@ -17,14 +17,16 @@ const INSTITUTIONS = [
   'Venmo', 'PayPal', 'Stripe', 'Square', 'Bluevine', 'Novo', 'Relay', 'First Republic', 'Silicon Valley Bank', 'Synchrony', 'Barclaycard',
 ];
 const CARD_WORDS = /\b(credit card|amex|american express|discover|barclaycard|synchrony|card ending|card number|visa|mastercard|master card|american express|amex|discover card|minimum payment( due)?|payment due date|new balance|credit limit|available credit|statement closing date)\b/i;
-const BANK_WORDS = /\b(checking|savings|current account|routing number|beginning balance|ending balance|opening balance|closing balance|deposits? and (other )?credits|withdrawals)\b/i;
+const BANK_WORDS = /\b(checking|savings|current account|routing number|beginning balance|ending balance|opening balance|closing balance|deposits? and (other )?credits|withdrawals|available balance|other credits|other debits|overdraft fees?|returned item fees?)\b/i;
 
 /** Titles words that are not part of a bank's name. */
 const NOT_NAME = /^(the|your|this|monthly|account|statement|business|personal|online|member|page|summary)$/i;
 
 export function readHints(textIn: string, filename: string): StatementHints {
   const text = textIn.slice(0, 12000);
-  const both = `${filename}\n${text}`;
+  // what the statement says about itself, not what its transactions are called: a checking account that paid "AMEX EPAYMENT" is not a card
+  const prose = text.split(/\r?\n/).filter((l) => !/\s\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\s+[-$(]*[\d,]*\.\d{2}\)?\s*$/.test(l) && !/^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\*?\s.*[\d,]*\.\d{2}\)?\s*$/.test(l)).join('\n');
+  const both = `${filename}\n${prose}`;
 
   // card or bank: the card words win only when the bank words do not outnumber them
   const cardHits = (both.match(new RegExp(CARD_WORDS.source, 'gi')) ?? []).length + (/(^|[^A-Za-z])card([^A-Za-z]|$)/i.test(filename) ? 1 : 0);
