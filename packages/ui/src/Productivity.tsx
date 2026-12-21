@@ -1,5 +1,6 @@
 // M7 screens: attachments on records, recurring templates, and data in and out.
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
+import { DataList } from './DataTable.tsx';
 import { useOverlayExit } from './NewOverlay.ts';
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
@@ -130,10 +131,12 @@ export function CreateFilesField({ cf }: { cf: CreateFiles }) {
         <input ref={input} type="file" multiple aria-label="Choose files to attach" style={{ display: 'none' }} onChange={(e) => { cf.add(e.target.files); if (input.current) input.current.value = ''; }} />
         <button type="button" className="btn" onClick={() => input.current?.click()}>Attach a file</button></div>
       <Err msg={cf.problem} />
-      {cf.files.length > 0 && <table style={{ marginTop: 6 }}><tbody>{cf.files.map((f, i) => (
-        <tr key={`${f.name}${f.size}`}><td>{f.name}</td><td className="muted">{kb(f.size)}</td>
-          <td className="num"><button type="button" data-icon="x" title="Remove" aria-label={`Remove ${f.name}`} className="btn" onClick={() => cf.remove(i)}>Remove</button></td></tr>))}
-      </tbody></table>}
+      {cf.files.length > 0 && <DataList inline rowKey={(f) => `${f.name}${f.size}`} rows={cf.files}
+        columns={[
+        { key: 'c0', cell: (f) => <>{f.name}</> },
+        { key: 'c1', className: 'muted', cell: (f) => <>{kb(f.size)}</> },
+        { key: 'c2', align: 'right', cell: (f) => <><button type="button" data-icon="x" title="Remove" aria-label={`Remove ${f.name}`} className="btn" onClick={() => cf.remove(cf.files.indexOf(f))}>Remove</button></> },
+        ]} />}
       <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>PDF, images, text, CSV, Word and Excel files up to 10 MB each.</p>
     </div>
   );
@@ -192,12 +195,13 @@ export function Attachments({ kind, id, perm = 'sales.write', bare }: { kind: st
           <button className="btn" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Attach a file'}</button></>}</div>
       <Err msg={error ?? list.error} />
       {rows.length > 0 && (
-        <table style={{ marginTop: 6 }}><tbody>{rows.map((a) => (
-          <tr key={a.id}><td>{mayOpen ? <a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a> : a.filename}</td>
-            <td className="muted">{kb(a.size)} · {fd(a.createdAt.slice(0, 10))} · {a.createdBy}</td>
-            <td className="num">{a.canDelete ? <button data-icon="trash" title="Remove" aria-label="Remove" className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
-              : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</td></tr>))}
-        </tbody></table>
+        <DataList inline rowKey={(a) => a.id} rows={rows}
+          columns={[
+          { key: 'c0', cell: (a) => <>{mayOpen ? <a href="#file" title={canPreview(a) ? 'Preview' : 'Download'} onClick={(e) => { e.preventDefault(); if (canPreview(a)) setView(a); else downloadFile(`/api/attachments/${a.id}/download`, a.filename).catch((x) => fail(x, setError)); }}>{a.filename}</a> : a.filename}</> },
+          { key: 'c1', className: 'muted', cell: (a) => <>{kb(a.size)} · {fd(a.createdAt.slice(0, 10))} · {a.createdBy}</> },
+          { key: 'c2', align: 'right', cell: (a) => <>{a.canDelete ? <button data-icon="trash" title="Remove" aria-label="Remove" className="btn" disabled={!can} onClick={async () => { if (!await confirmBox(`Remove ${a.filename}?`)) return; try { await api('DELETE', `/api/attachments/${a.id}`); list.reload(); } catch (x) { fail(x, setError); } }}>Remove</button>
+              : <span className="muted" title="Files on a posted record are kept as evidence">kept</span>}</> },
+          ]} />
       )}
       <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>PDF, images, text, CSV, Word and Excel files up to 10 MB. Once the record is posted, its files stay as evidence.</p>
     </div>
@@ -249,17 +253,16 @@ export function Recurring({ accounts, go, create, onExit }: { accounts: Account[
       </div>
       <FitCard>
         {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No templates yet.</span>) : (
-          <div className="scrolltable"><table>
-            <thead><tr><th>Name</th><th>Makes</th><th>Repeats</th><th>Next</th><th>Then</th><th>Status</th><th className="num">Due</th></tr></thead>
-            <tbody>{shown.map((t) => (
-              <tr key={t.id} className="click" onClick={() => setView(t.id)}>
-                <td>{t.name}</td><td>{KIND[t.kind]}</td><td className="muted">{FREQ[t.frequency]}</td><td>{t.status === 'finished' ? '—' : fd(t.nextDate)}</td>
-                <td className="muted">{t.mode === 'post' ? 'posts it' : 'saves a draft'}</td>
-                <td><span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>{t.lastError && <span className="chip rev" title={t.lastError}>stopped</span>}</td>
-                <td className="num">{t.due || ''}</td>
-              </tr>))}
-            </tbody>
-          </table></div>
+          <DataList rowKey={(t) => t.id} rows={shown} onRowClick={(_, t) => setView(t.id)}
+          columns={[
+            { key: 'c0', header: 'Name', sort: 'text', value: (t) => t.name, cell: (t) => <>{t.name}</> },
+            { key: 'c1', header: 'Makes', sort: 'text', value: (t) => KIND[t.kind], cell: (t) => <>{KIND[t.kind]}</> },
+            { key: 'c2', header: 'Repeats', className: 'muted', cell: (t) => <>{FREQ[t.frequency]}</> },
+            { key: 'c3', header: 'Next', sort: 'date', value: (t) => t.status === 'finished' ? '' : t.nextDate, cell: (t) => <>{t.status === 'finished' ? '—' : fd(t.nextDate)}</> },
+            { key: 'c4', header: 'Then', className: 'muted', cell: (t) => <>{t.mode === 'post' ? 'posts it' : 'saves a draft'}</> },
+            { key: 'c5', header: 'Status', sort: 'text', value: (t) => t.status, cell: (t) => <><span className={'chip ' + (t.status === 'active' ? 'posted' : 'draft')}>{t.status}</span>{t.lastError && <span className="chip rev" title={t.lastError}>stopped</span>}</> },
+            { key: 'c6', header: 'Due', align: 'right', cell: (t) => <>{t.due || ''}</> },
+          ]} />
         )}
       </FitCard>
     </>
@@ -415,11 +418,14 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
       </>)}
       {t && (runs.data ?? []).length > 0 && (
         <div className="card" style={{ marginTop: 12 }}><b>What it has created</b>
-          <table style={{ marginTop: 6 }}><tbody>{(runs.data ?? []).map((r) => (
-            <tr key={r.id} className={r.docExists ? 'click' : ''} onClick={() => r.docExists && go(destination(r), r.docKind === 'journal_entry' ? undefined : { id: r.docId })}>
-              <td>{fd(r.date)}</td><td className="muted">{KIND[r.docKind as keyof typeof KIND]}</td><td><span className={'chip ' + (r.status === 'posted' ? 'posted' : 'draft')}>{r.status}</span></td>
-              <td className="muted">{r.docExists ? r.note : 'draft was discarded'}</td></tr>))}
-          </tbody></table>
+          <DataList inline rowKey={(r) => r.id} rows={runs.data ?? []}
+            rowProps={(r) => r.docExists ? { className: 'click', onClick: () => go(destination(r), r.docKind === 'journal_entry' ? undefined : { id: r.docId }) } : {}}
+            columns={[
+            { key: 'c0', cell: (r) => <>{fd(r.date)}</> },
+            { key: 'c1', className: 'muted', cell: (r) => <>{KIND[r.docKind as keyof typeof KIND]}</> },
+            { key: 'c2', cell: (r) => <><span className={'chip ' + (r.status === 'posted' ? 'posted' : 'draft')}>{r.status}</span></> },
+            { key: 'c3', className: 'muted', cell: (r) => <>{r.docExists ? r.note : 'draft was discarded'}</> },
+            ]} />
         </div>
       )}
     </div>
@@ -614,7 +620,11 @@ export function DataScreen({ fmt }: { fmt: Fmt }) {
           <div style={{ marginTop: 10 }}>
             {preview.errors.length === 0 ? <div className="banner ok">All {preview.rows} rows are fine ({preview.created} would be created). Nothing has been changed yet.{preview.preview.length > 0 && <div className="muted">For example: {preview.preview.join(' · ')}</div>}</div>
               : <div className="banner err">{preview.errors.length} problem{preview.errors.length === 1 ? '' : 's'} found. Nothing was imported.</div>}
-            {preview.errors.length > 0 && <table style={{ marginTop: 6 }}><thead><tr><th>Row</th><th>Problem</th></tr></thead><tbody>{preview.errors.slice(0, 100).map((e, i) => <tr key={i}><td>{e.row}</td><td>{e.message}</td></tr>)}</tbody></table>}
+            {preview.errors.length > 0 && <DataList inline rowKey={(e) => `${e.row}:${e.message}`} rows={preview.errors.slice(0, 100)}
+            columns={[
+              { key: 'c0', header: 'Row', cell: (e) => <>{e.row}</> },
+              { key: 'c1', header: 'Problem', cell: (e) => <>{e.message}</> },
+            ]} />}
             {preview.errors.length > 100 && <div className="muted">Showing the first 100.</div>}
           </div>
         )}

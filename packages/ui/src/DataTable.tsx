@@ -1,4 +1,4 @@
-import { useMemo, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { parseAmount } from '@shared';
 
 /**
@@ -61,23 +61,30 @@ export function useDataTable<R>(rows: R[], columns: Column<R>[], initial: SortSt
   return { rows: sorted, columns, sort, toggle };
 }
 
-export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSelected, rowProps, multiselectable, caption }: {
+export type DataTableProps<R> = {
   table: DataTableState<R>;
   rowKey: (row: R) => string;
-  /** Shown in place of the table when there are no rows. */
+  /** Shown in one row under the headers when there are no rows. */
   empty?: ReactNode;
   onRowClick?: (ev: MouseEvent<HTMLTableRowElement>, row: R) => void;
   isSelected?: (row: R) => boolean;
   rowProps?: (row: R) => HTMLAttributes<HTMLTableRowElement>;
   multiselectable?: boolean;
   caption?: string;
-}) {
+  /** For a small list inside a card or a panel: no frame and no scrolling of its own, just the table. A table with no header text at all has no header row. */
+  inline?: boolean;
+  /** A row of its own under a row, spanning the columns, for what that row has open (a panel to decide a line); nothing when it returns nothing. */
+  detail?: (row: R) => ReactNode;
+};
+
+export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSelected, rowProps, multiselectable, caption, inline, detail }: DataTableProps<R>) {
   const { rows, columns, sort, toggle } = table;
-  if (rows.length === 0 && emptyText !== undefined) return <>{typeof emptyText === 'string' ? <span className="muted">{emptyText}</span> : emptyText}</>;
-  return (
-    <div className="scrolltable"><table aria-multiselectable={multiselectable || undefined}>
+  const none = rows.length === 0 && emptyText !== undefined; // the headers stay and one row says why there is nothing
+  const headed = columns.some((c) => c.header !== undefined && c.header !== null && c.header !== '');
+  const grid = (
+    <table className={inline ? 'inlinetable' : undefined} aria-multiselectable={multiselectable || undefined}>
       {caption && <caption className="sronly">{caption}</caption>}
-      <thead><tr>
+      {headed && <thead><tr>
         {columns.map((c) => {
           const cls = c.align === 'right' ? 'num' : undefined;
           if (!c.sort || !c.value) return <th key={c.key} className={cls} style={c.style}>{c.header}</th>;
@@ -90,19 +97,31 @@ export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSe
             </th>
           );
         })}
-      </tr></thead>
+      </tr></thead>}
       <tbody>
+        {none && <tr><td colSpan={columns.length}>{typeof emptyText === 'string' ? <span className="muted">{emptyText}</span> : emptyText}</td></tr>}
         {rows.map((r) => {
           const on = isSelected?.(r) ?? false;
           const extra = rowProps?.(r);
+          const more = detail?.(r);
           return (
-            <tr key={rowKey(r)} {...extra} className={[onRowClick ? 'click' : '', on ? 'selected' : '', extra?.className ?? ''].filter(Boolean).join(' ') || undefined}
-              aria-selected={isSelected ? on : undefined} onClick={onRowClick ? (ev) => onRowClick(ev, r) : extra?.onClick}>
-              {columns.map((c) => <td key={c.key} className={[c.align === 'right' ? 'num' : '', c.className ?? ''].filter(Boolean).join(' ') || undefined} style={c.style}>{c.cell(r)}</td>)}
-            </tr>
+            <Fragment key={rowKey(r)}>
+              <tr {...extra} className={[onRowClick ? 'click' : '', on ? 'selected' : '', extra?.className ?? ''].filter(Boolean).join(' ') || undefined}
+                aria-selected={isSelected ? on : undefined} onClick={onRowClick ? (ev) => onRowClick(ev, r) : extra?.onClick}>
+                {columns.map((c) => <td key={c.key} className={[c.align === 'right' ? 'num' : '', c.className ?? ''].filter(Boolean).join(' ') || undefined} style={c.style}>{c.cell(r)}</td>)}
+              </tr>
+              {more && <tr><td colSpan={columns.length}>{more}</td></tr>}
+            </Fragment>
           );
         })}
       </tbody>
-    </table></div>
+    </table>
   );
+  return inline ? grid : <div className="scrolltable">{grid}</div>;
+}
+
+/** A DataTable that keeps its own sort: for a list inside a screen that has other things to do and no reason to hold a table's state. */
+export function DataList<R>({ rows, columns, initial, ...rest }: { rows: R[]; columns: Column<R>[]; initial?: SortState } & Omit<DataTableProps<R>, 'table'>) {
+  const table = useDataTable(rows, columns, initial);
+  return <DataTable table={table} {...rest} />;
 }

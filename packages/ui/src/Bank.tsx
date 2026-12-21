@@ -16,6 +16,7 @@ import { useCan } from './Auth.tsx';
 import { Err, fail, useGet, type Fmt, type Go } from './Sales.tsx';
 import { useFit } from './fit.ts';
 import { FitCard } from './FitCard.tsx';
+import { DataList } from './DataTable.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
 import { Combobox, type ComboOption } from './Combobox.tsx';
 import { Field, issueAt } from './Field.tsx';
@@ -134,19 +135,22 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
           ? <p className="muted" style={{ margin: 0 }}>No statements yet. Drop a CSV, OFX or PDF statement anywhere on this page: it works out which account it belongs to (and creates one if needed) and starts the import.</p>
-          : <div className="scrolltable"><table><thead><tr><th>Account</th><th>File</th><th>Period</th><th className="num">Opening</th><th className="num">Closing</th><th className="num">Lines</th><th>Waiting</th><th /></tr></thead><tbody>
-            {!statements.data.some((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')) && <tr><td colSpan={8} className="muted">Nothing matches “{needle.trim()}”.</td></tr>}
-            {statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided')).map((s) => (
-              <tr key={s.id} style={open === s.id ? { background: 'var(--hover, rgba(0,0,0,.04))' } : undefined}>
-                <td>{s.account}</td><td>{s.filename}</td><td>{fd(s.periodFrom)} → {fd(s.periodTo)}</td>
-                <td className="num">{fmt(s.opening)}</td><td className="num">{fmt(s.closing)}</td><td className="num">{s.lineCount}{s.skippedCount ? ` (+${s.skippedCount} repeated)` : ''}</td>
-                <td>{s.counts.new > 0 ? <span className="chip draft">{s.counts.new} waiting</span> : s.counts.reversed === 0 ? <span className="chip posted">all decided</span> : null}{s.counts.reversed > 0 && <span className="chip rev" title="Lines whose entry was posted and then reversed: open the lines to release them"> {s.counts.reversed} entry reversed</span>}</td>
-                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
+          : <DataList inline={false} rowKey={(s) => s.id} isSelected={(s) => open === s.id} empty={<>Nothing matches “{needle.trim()}”.</>}
+            rows={statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided'))}
+            columns={[
+            { key: 'c0', header: 'Account', sort: 'text', value: (s) => s.account, cell: (s) => <>{s.account}</> },
+            { key: 'c1', header: 'File', sort: 'text', value: (s) => s.filename, cell: (s) => <>{s.filename}</> },
+            { key: 'c2', header: 'Period', sort: 'date', value: (s) => s.periodFrom, cell: (s) => <>{fd(s.periodFrom)} → {fd(s.periodTo)}</> },
+            { key: 'c3', header: 'Opening', align: 'right', sort: 'amount', value: (s) => s.opening, cell: (s) => <>{fmt(s.opening)}</> },
+            { key: 'c4', header: 'Closing', align: 'right', sort: 'amount', value: (s) => s.closing, cell: (s) => <>{fmt(s.closing)}</> },
+            { key: 'c5', header: 'Lines', align: 'right', cell: (s) => <>{s.lineCount}{s.skippedCount ? ` (+${s.skippedCount} repeated)` : ''}</> },
+            { key: 'c6', header: 'Waiting', cell: (s) => <>{s.counts.new > 0 ? <span className="chip draft">{s.counts.new} waiting</span> : s.counts.reversed === 0 ? <span className="chip posted">all decided</span> : null}{s.counts.reversed > 0 && <span className="chip rev" title="Lines whose entry was posted and then reversed: open the lines to release them"> {s.counts.reversed} entry reversed</span>}</> },
+            { key: 'c7', style: { whiteSpace: 'nowrap', textAlign: 'right' }, cell: (s) => <><div style={{ display: 'inline-flex', gap: 6 }}>
                   <button className="btn" onClick={() => { setOnlyWaiting(false); setOpen(s.id); }}>Lines</button>
                   <button className="btn" onClick={() => downloadFile(`/api/bank/statements/${s.id}/file`, s.filename).catch((e) => fail(e, setError))}>Original</button>
                   <button data-icon="trash" aria-label="Remove" className="btn" disabled={!can('bank.write') || !s.removable} title={!s.removable ? 'Undo the decisions on its lines first' : can('bank.write') ? '' : 'Your role cannot remove statements'} onClick={() => void remove(s)}>Remove</button>
-                </div></td></tr>))}
-          </tbody></table></div>}
+                </div></> },
+            ]} />}
       </FitCard>
     </div>
   );
@@ -193,30 +197,29 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
     <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
       <Err msg={error ?? lines.error} />
       {!lines.data ? <p className="muted">Loading…</p> : lines.data.lines.length === 0 ? <p className="muted">Nothing here.</p> : shown.length === 0 ? <NoMatches query={needle} /> :
-        <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Decision</th><th /></tr></thead><tbody>
-          {shown.map((l) => (
-            <Fragment key={l.id}>
-              <tr>
-                <td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td>{l.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>{l.attention ? <span className="chip rev" title="The entry made from this line was posted and then reversed, so this line no longer stands for anything in your books. Release it to match it or make an entry again.">Entry reversed</span> : stateChip(l.state)}{' '}
+        <DataList rowKey={(l) => l.id} rows={shown}
+          detail={(l) => active?.id === l.id ? <>
+            {active.how === 'match' && <MatchPanel line={l} fmt={fmt} go={go} onDone={done} onCancel={() => setActive(null)} />}
+                {active.how === 'code' && <CodePanel line={l} accounts={accounts} onDone={done} onCancel={() => setActive(null)} />}
+                {active.how === 'ignore' && <IgnorePanel line={l} onDone={done} onCancel={() => setActive(null)} />}
+          </> : null}
+          columns={[
+          { key: 'c0', header: 'Date', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{fd(l.date)}</> },
+          { key: 'c1', header: 'Description', cell: (l) => <>{l.description}</> },
+          { key: 'c2', header: 'Amount', align: 'right', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{fmt(l.amount)}</> },
+          { key: 'c3', header: 'Decision', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{l.attention ? <span className="chip rev" title="The entry made from this line was posted and then reversed, so this line no longer stands for anything in your books. Release it to match it or make an entry again.">Entry reversed</span> : stateChip(l.state)}{' '}
                   {l.match && <span className="muted">{l.match.kind === 'payment' ? 'payment' : 'bill payment'} #{l.match.number} · {l.match.party}</span>}
                   {l.entry && <button className="btn" style={{ marginLeft: 4 }} onClick={() => go('journal', { entryId: l.entry!.id })}>{l.entry.fromReceipt ? 'Receipt: ' : ''}{l.entry.number ? `Entry #${l.entry.number} (${l.entry.status})` : 'Draft entry'}</button>}
-                  {l.note && <span className="muted"> {l.note}</span>}</td>
-                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
+                  {l.note && <span className="muted"> {l.note}</span>}</> },
+          { key: 'c4', style: { whiteSpace: 'nowrap', textAlign: 'right' }, cell: (l) => <><div style={{ display: 'inline-flex', gap: 6 }}>
                   {l.state === 'new' && <>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'match' })}>Match</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'code' })}>Make entry</button>
                     <button className="btn" disabled={!can} onClick={() => setActive({ id: l.id, how: 'ignore' })}>Ignore</button></>}
                   {l.attention && <button data-icon="undo" className="btn primary" disabled={!can} title={can ? 'Lets go of the reversed entry (it and its reversal stay in your books) so the line waits for a decision again' : 'Your role cannot decide bank lines'} onClick={() => void undo(l, 'Released.')}>Release line</button>}
                   {l.state !== 'new' && !l.attention && <button data-icon="undo" aria-label="Undo" className="btn" disabled={!can || (l.entry?.status === 'posted' && !l.entry.fromReceipt)} title={l.entry?.status === 'posted' && !l.entry.fromReceipt ? 'The entry is posted; reverse it in the journal instead' : l.entry?.fromReceipt ? 'Lets go of the receipt. The receipt’s entry stays as it is.' : ''} onClick={() => void undo(l)}>Undo</button>}
-                </div></td></tr>
-              {active?.id === l.id && <tr><td colSpan={5}>
-                {active.how === 'match' && <MatchPanel line={l} fmt={fmt} go={go} onDone={done} onCancel={() => setActive(null)} />}
-                {active.how === 'code' && <CodePanel line={l} accounts={accounts} onDone={done} onCancel={() => setActive(null)} />}
-                {active.how === 'ignore' && <IgnorePanel line={l} onDone={done} onCancel={() => setActive(null)} />}
-              </td></tr>}
-            </Fragment>))}
-        </tbody></table></div>}
+                </div></> },
+          ]} />}
       {lines.data && lines.data.total > lines.data.lines.length && <div className="muted">Showing the first {lines.data.lines.length} of {lines.data.total}. The search looks only at these.</div>}
     </div>
     </>
@@ -408,7 +411,14 @@ function MatchPanel({ line, fmt, go, onDone, onCancel }: { line: BankLine; fmt: 
       <Err msg={error ?? sug.error} />
       <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'}, and receipts read from mail, for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet. A receipt already has its entry, so linking it makes no second one.</div>
       {!sug.data ? <span className="muted">Looking…</span> : sug.data.length === 0 ? <p className="muted">Nothing in the books fits. Make an entry for this line instead.</p> :
-        <table><tbody>{sug.data.map((s) => <tr key={s.id}><td>{s.kind === 'payment' ? 'Payment' : s.kind === 'bill_payment' ? 'Bill payment' : s.kind === 'receipt' ? 'Receipt' : 'Invoice'}{s.number ? ` #${s.number}` : s.kind === 'bill' ? ' (draft)' : ''}</td><td>{s.party}</td><td>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</td><td>{s.reference}</td><td>{s.kind === 'bill' ? <><span className="muted small">Not paid yet. Record the payment on the bill, then it matches here. </span><button className="btn" onClick={() => go('bills', { id: s.id })}>Open bill</button></> : <button className="btn primary" onClick={() => void pick(s)}>{s.kind === 'receipt' ? 'Link' : 'Match'}</button>}</td></tr>)}</tbody></table>}
+        <DataList inline rowKey={(s) => s.id} rows={sug.data}
+          columns={[
+          { key: 'c0', cell: (s) => <>{s.kind === 'payment' ? 'Payment' : s.kind === 'bill_payment' ? 'Bill payment' : s.kind === 'receipt' ? 'Receipt' : 'Invoice'}{s.number ? ` #${s.number}` : s.kind === 'bill' ? ' (draft)' : ''}</> },
+          { key: 'c1', cell: (s) => <>{s.party}</> },
+          { key: 'c2', cell: (s) => <>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</> },
+          { key: 'c3', cell: (s) => <>{s.reference}</> },
+          { key: 'c4', cell: (s) => <>{s.kind === 'bill' ? <><span className="muted small">Not paid yet. Record the payment on the bill, then it matches here. </span><button className="btn" onClick={() => go('bills', { id: s.id })}>Open bill</button></> : <button className="btn primary" onClick={() => void pick(s)}>{s.kind === 'receipt' ? 'Link' : 'Match'}</button>}</> },
+          ]} />}
       <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" style={{ marginTop: 6 }} onClick={onCancel}>Cancel</button>
     </div>
   );
@@ -632,9 +642,15 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
               {gapIssue && <div style={{ marginTop: 6 }}><label className="f">This statement does not start where the last one ended. Why?</label><input placeholder="Reason" style={{ width: '100%' }} maxLength={300} value={gapReason} onChange={(e) => setGapReason(e.target.value)} /></div>}
               <button className="btn" style={{ marginTop: 8 }} disabled={busy} onClick={() => void recheck()}>Check again</button>
             </div>)}
-          {preview.lines.length > 0 && <div className="scrolltable"><table style={{ marginTop: 0 }}><thead><tr><th>#</th><th>Date</th><th>Description</th><th className="num">Amount</th><th className="num">Balance</th><th /></tr></thead><tbody>
-            {preview.lines.map((l) => <tr key={l.seq}><td>{l.seq}</td><td>{fd(l.date)}</td><td>{l.description}</td><td className="num">{fmt(l.amount)}</td><td className="num">{l.balance === null ? '' : fmt(l.balance)}</td><td>{l.duplicate && <span className="chip rev">already imported</span>}</td></tr>)}
-          </tbody></table></div>}
+          {preview.lines.length > 0 && <DataList rowKey={(l) => String(l.seq)} rows={preview.lines}
+            columns={[
+            { key: 'c0', header: '#', cell: (l) => <>{l.seq}</> },
+            { key: 'c1', header: 'Date', cell: (l) => <>{fd(l.date)}</> },
+            { key: 'c2', header: 'Description', cell: (l) => <>{l.description}</> },
+            { key: 'c3', header: 'Amount', align: 'right', cell: (l) => <>{fmt(l.amount)}</> },
+            { key: 'c4', header: 'Balance', align: 'right', cell: (l) => <>{l.balance === null ? '' : fmt(l.balance)}</> },
+            { key: 'c5', cell: (l) => <>{l.duplicate && <span className="chip rev">already imported</span>}</> },
+            ]} />}
           {preview.lineCount > preview.linesShown && <div className="muted">Showing the first {preview.linesShown} of {preview.lineCount}.</div>}
         </div>
       </div>}

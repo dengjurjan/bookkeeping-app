@@ -88,7 +88,8 @@ export async function api<T>(method: string, path: string, body?: unknown, retry
       if (pw) return api<T>(method, path, body, { ...retry, confirm: pw });
       throw new ApiFailure('step_up_cancelled', 'Cancelled. Nothing was changed.');
     } // the proof ended (idle, restart): ask for a new one once
-    if (res.status === 401 && (code === 'login_required' || code === 'session_expired')) { setToken(null); notify('auth'); }
+    // Only when the sign-in this request used is still the current one: a slow answer to a request made before a new sign-in must not end the new one.
+    if (res.status === 401 && (code === 'login_required' || code === 'session_expired') && getToken() === token) { setToken(null); notify('auth'); }
     if (res.status === 423) notify('company');
     if (code === 'device_removed') window.dispatchEvent(new Event('books:link')); // spoke mode: the server no longer knows this computer
     throw new ApiFailure(code, e?.message ?? `Request failed (${res.status})`, e?.issues ?? []);

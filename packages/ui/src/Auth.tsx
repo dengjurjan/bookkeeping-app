@@ -6,6 +6,7 @@ import { Toggle } from './Toggle.tsx';
 import { Combobox } from './Combobox.tsx';
 import { ListBar, matches, useSearch } from './ListBar.tsx';
 import { Avatar } from './Avatar.tsx';
+import { DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Notify, toast } from './Toast.tsx';
 import { ProfileEditor } from './Profile.tsx';
 import { api, ApiFailure, getToken, setToken, type Issue, type PublicUser, type SessionInfo } from './api.ts';
@@ -152,6 +153,14 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
   const whyNot = (u: PublicUser): string | null =>
     u.active && u.role === 'owner' && activeOwners === 1 ? 'There must always be at least one active owner.'
     : u.active && u.autoSignIn ? 'This user signs in automatically. Choose another automatic user, or turn automatic sign-in off, first.' : null;
+  const shownUsers = users.filter((u) => matches(q, u.name, u.username, u.role, u.active ? 'active' : 'inactive'));
+  const userColumns: Column<PublicUser>[] = [
+    { key: 'name', header: 'Name', sort: 'text', value: (u) => u.name, cell: (u) => <span className="who-cell"><Avatar user={u} size={26} /><span className="who-text"><span>{u.name}</span><span className="muted who-user">{u.username}</span></span></span> },
+    { key: 'role', header: 'Role', sort: 'text', value: (u) => u.role, cell: (u) => u.role },
+    { key: 'connector', header: 'Mailbox connector', cell: (u) => u.role === 'owner' || u.connector ? <span className="chip posted">{u.role === 'owner' ? 'Always may' : 'May connect'}</span> : <span className="muted">No</span> },
+    { key: 'status', header: 'Status', cell: (u) => !u.active ? <span className="chip draft">inactive</span> : u.autoSignIn ? <span className="chip posted">signs in automatically</span> : u.hasPassword ? <span className="muted">active</span> : <span className="muted">active · no password yet</span> },
+  ];
+  const userTable = useDataTable(shownUsers, userColumns);
 
   return (
     <>
@@ -160,21 +169,7 @@ export function Users({ me, onChanged, onProfile }: { me: PublicUser; onChanged:
       <Problem error={error} issues={issues} />
       {adding && <NewUserModal onClose={() => setAdding(false)} onAdded={async (name) => { setAdding(false); toast(`Added ${name}.`); await load(); onChanged(); }} />}
       <FitCard>
-        <div className="scrolltable"><table>
-          <thead><tr><th>Name</th><th>Role</th><th>Mailbox connector</th><th>Status</th></tr></thead>
-          <tbody>
-            {users.filter((u) => matches(q, u.name, u.username, u.role, u.active ? 'active' : 'inactive')).map((u) => (
-              <tr key={u.id} className={'click' + (view === u.id ? ' selected' : '')} aria-selected={view === u.id} onClick={() => openUser(u.id)}>
-                <td><span className="who-cell"><Avatar user={u} size={26} /><span className="who-text"><span>{u.name}</span><span className="muted who-user">{u.username}</span></span></span></td>
-                <td>{u.role}</td>
-                <td>{u.role === 'owner' || u.connector ? <span className="chip posted">{u.role === 'owner' ? 'Always may' : 'May connect'}</span> : <span className="muted">No</span>}</td>
-                <td>
-                  {!u.active ? <span className="chip draft">inactive</span> : u.autoSignIn ? <span className="chip posted">signs in automatically</span> : u.hasPassword ? <span className="muted">active</span> : <span className="muted">active · no password yet</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+        <DataTable table={userTable} rowKey={(u) => u.id} isSelected={(u) => view === u.id} onRowClick={(_, u) => openUser(u.id)} />
       </FitCard>
       {shown && (
         <Slideout title={shown.name} tone={shown.active ? undefined : 'draft'} onClose={() => setView(null)}

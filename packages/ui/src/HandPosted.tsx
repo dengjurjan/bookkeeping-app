@@ -1,6 +1,7 @@
 // KP-2: a receivable or payable that was posted by hand (before the sub-ledgers, or in an imported old file) is moved onto customers or vendors.
 // Nothing here works out money. The engine adds up the chosen lines, builds the before/after proof, and says whether it ties; the button that
 // does it stays off until it does. The screen shows what the engine returns.
+import { DataList } from './DataTable.tsx';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { api, type ClearingListItem, type ClearingOptions, type ClearingPreview, type ClearingSide, type Customer, type Issue, type Vendor } from './api.ts';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -47,13 +48,15 @@ export function HandPostedPanel({ side, fmt, onChanged }: { side: ClearingSide; 
         </p>
       ) : <p className="muted" style={{ margin: '6px 0' }}>Every amount on {w.what} is owned by a {w.party}.</p>}
       {cleared.length > 0 && (
-        <table style={{ marginTop: 6 }}>
-          <thead><tr><th>No.</th><th>Date</th><th>Reason</th><th>Status</th><th className="num">Amount</th><th /></tr></thead>
-          <tbody>{cleared.map((c) => (
-            <tr key={c.id}><td>{c.label}</td><td>{fd(c.date)}</td><td>{c.reason}</td><td><Chip s={c.status} /></td><td className="num">{fmt(c.amount)}</td>
-              <td>{c.status === 'posted' && <button className="btn" disabled={!can} onClick={() => setVoiding(c)}>Void…</button>}</td></tr>))}
-          </tbody>
-        </table>
+        <DataList inline rowKey={(c) => c.id} rows={cleared}
+          columns={[
+          { key: 'c0', header: 'No.', cell: (c) => <>{c.label}</> },
+          { key: 'c1', header: 'Date', cell: (c) => <>{fd(c.date)}</> },
+          { key: 'c2', header: 'Reason', cell: (c) => <>{c.reason}</> },
+          { key: 'c3', header: 'Status', cell: (c) => <><Chip s={c.status} /></> },
+          { key: 'c4', header: 'Amount', align: 'right', cell: (c) => <>{fmt(c.amount)}</> },
+          { key: 'c5', cell: (c) => <>{c.status === 'posted' && <button className="btn" disabled={!can} onClick={() => setVoiding(c)}>Void…</button>}</> },
+          ]} />
       )}
       {open && <ClearModal side={side} opts={o} fmt={fmt} onClose={() => setOpen(false)} onDone={() => { setOpen(false); reload(); }} />}
       {voiding && (

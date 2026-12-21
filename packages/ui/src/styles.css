@@ -336,6 +336,7 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .scrolltable { flex: 1; min-height: 120px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 0; }
 .scrolltable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 .scrolltable .btn { white-space: nowrap; }
+.inlinetable { margin-top: 6px; }
 /* A sortable column header: a button that looks like the header text, with an arrow once it is sorting. */
 .sorthead { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; display: inline-flex; align-items: center; gap: 4px; }
 .sorthead:hover { color: var(--ink); }

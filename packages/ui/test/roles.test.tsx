@@ -8,7 +8,8 @@ import { start } from './flow.tsx';
 
 /** What the engine says to a call made as the person now signed in. */
 const refused = async (m: string, p: string, body?: unknown) => { try { await api(m, p, body); return null; } catch (e) { return e instanceof ApiFailure ? `${(e as ApiFailure).code}` : String(e); } };
-const buttons = (root: ParentNode = document) => [...root.querySelectorAll('button')] as HTMLButtonElement[];
+/** The buttons that do something: a sortable column header is a button too, and its text ("Customer", "Date") is the column's name, not an action. */
+const buttons = (root: ParentNode = document) => [...root.querySelectorAll('button:not(.sorthead)')] as HTMLButtonElement[];
 const named = (label: string | RegExp, root: ParentNode = document) => buttons(root).filter((b) => typeof label === 'string' ? (b.textContent ?? '').trim() === label : label.test((b.textContent ?? '').trim()));
 /** The button is not there, or it is switched off. */
 const cannot = (label: string | RegExp, root: ParentNode = document) => named(label, root).every((b) => b.disabled);

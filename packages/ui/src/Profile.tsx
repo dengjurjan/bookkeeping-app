@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { DataList } from './DataTable.tsx';
 import { api, ApiFailure, getToken, setToken, type Issue, type PublicUser } from './api.ts';
 import { passwordIssue } from '@shared';
 import { VerifyPasswordModal } from './Company.tsx';
@@ -112,10 +113,12 @@ function SignIns() {
       <p className="muted" style={{ margin: '4px 0 10px' }}>A sign-in ends by itself after two hours without use, and after twelve hours in all.</p>
       <Notify kind="err" message={error} />
       {data && (
-        <table>
-          <thead><tr><th>Signed in</th><th>Last used</th><th /></tr></thead>
-          <tbody>{data.map((s, i) => <tr key={i}><td>{ago(s.createdAt)}</td><td>{ago(s.lastSeenAt)}</td><td>{s.current && <span className="chip posted">this window</span>}</td></tr>)}</tbody>
-        </table>
+        <DataList rowKey={(s) => String(data.indexOf(s))} rows={data}
+        columns={[
+          { key: 'c0', header: 'Signed in', cell: (s) => <>{ago(s.createdAt)}</> },
+          { key: 'c1', header: 'Last used', cell: (s) => <>{ago(s.lastSeenAt)}</> },
+          { key: 'c2', cell: (s) => <>{s.current && <span className="chip posted">this window</span>}</> },
+        ]} />
       )}
       <div style={{ paddingTop: 10 }}>
         <button className="btn" disabled={others === 0} onClick={async () => {

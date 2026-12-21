@@ -3,6 +3,7 @@ import { fd } from './dates.tsx';
 import { AddBtn } from './AddBtn.tsx';
 import { AutoBackups } from './AutoBackups.tsx';
 import { confirmBox } from './Confirm.tsx';
+import { DataList } from './DataTable.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue, rememberSignIn, forgetSignIn, prepareSwitchTo } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
@@ -258,26 +259,20 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
       <div className="card">
         <div className="row"><b>{kind === 'return' ? 'Tax returns' : 'Company files'}</b><span className="spacer" />{canDelete && chosen.length > 0 && <button className="btn danger" onClick={() => setRemovingMany(true)}>Delete selected ({chosen.length})</button>}{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}{kind !== 'books' && <AddBtn noun="Tax return" onClick={() => setCreating('return')} />}{kind !== 'return' && <AddBtn noun="Company" onClick={() => setCreating('books')} />}</div>
         {shown.length === 0 ? <p className="muted">{kind === 'return' ? 'No tax returns yet. Create the first one with New tax return.' : 'No company files yet. Create the first one with New company.'}</p> : (
-          <table style={{ marginTop: 8 }}>
-            <thead><tr>{canDelete && <th style={{ width: 28 }}><input type="checkbox" aria-label="Select all that can be deleted" disabled={deletable.length === 0} checked={deletable.length > 0 && chosen.length === deletable.length} onChange={(e) => setPicked(e.target.checked ? new Set(deletable.map((f) => f.file)) : new Set())} /></th>}<th>{kind === 'return' ? 'Tax return' : 'Company'}</th><th>File and folder</th><th>Last changed</th><th className="num">Size</th><th /></tr></thead>
-            <tbody>
-              {shown.map((f) => (
-                <tr key={f.file}>
-                  {canDelete && <td><input type="checkbox" aria-label={`Select ${f.name ?? f.file}`} disabled={f.current || f.open} checked={picked.has(f.file)} onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(f.file); else n.delete(f.file); return n; })} /></td>}
-                  <td>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</td>
-                  <td className="muted"><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></td><td className="muted">{f.missing ? '—' : when(f.modified)}</td><td className="num">{f.missing ? '—' : size(f.sizeBytes)}</td>
-                  <td className="num">
-                    {f.current && !startup ? <span className="chip posted" title="The company you are working in">active</span> : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+          <DataList rowKey={(f) => f.file} rows={shown}
+          columns={[
+            ...(canDelete ? [{ key: 'pick', header: <input type="checkbox" aria-label="Select all that can be deleted" disabled={deletable.length === 0} checked={deletable.length > 0 && chosen.length === deletable.length} onChange={(e) => setPicked(e.target.checked ? new Set(deletable.map((f) => f.file)) : new Set())} />, cell: (f: typeof shown[number]) => <input type="checkbox" aria-label={`Select ${f.name ?? f.file}`} disabled={f.current || f.open} checked={picked.has(f.file)} onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(f.file); else n.delete(f.file); return n; })} /> }] : []),
+            { key: 'c0', header: kind === 'return' ? 'Tax return' : 'Company', cell: (f) => <>{f.name ?? <span className="muted">Locked</span>} {f.encrypted && <span className="chip draft" title="Encrypted with a password">🔒 encrypted</span>}</> },
+            { key: 'c1', header: 'File and folder', className: 'muted', cell: (f) => <><div>{f.file}</div><div style={{ fontSize: 12, wordBreak: 'break-all' }}>{f.folder}{f.missing && <strong style={{ color: 'var(--bad, #b00020)' }}> — not reachable right now (connect the drive)</strong>}</div></> },
+            { key: 'c2', header: 'Last changed', className: 'muted', cell: (f) => <>{f.missing ? '—' : when(f.modified)}</> },
+            { key: 'c3', header: 'Size', align: 'right', cell: (f) => <>{f.missing ? '—' : size(f.sizeBytes)}</> },
+            { key: 'c4', align: 'right', cell: (f) => <>{f.current && !startup ? <span className="chip posted" title="The company you are working in">active</span> : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                       {f.open && <span className="chip draft" title="Open and watching its mailboxes. Switch to it to work in it.">open in background</span>}{' '}
                       <button className="btn" disabled={f.missing} onClick={() => open(f)}>{f.open ? 'Switch to' : 'Open'}</button>
                       {f.open && <button type="button" data-icon="x" className="btn" title="Close this company: it stops watching its mailboxes and its file password is asked again" aria-label={`Close ${f.name ?? f.file}`} onClick={() => void closeFile(f)}>Close</button>}
                     </span>}
-                    {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current || f.open} title={f.current ? 'Open another company first, then delete this one' : f.open ? 'Close this company first, then delete it' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current || f.open} title={f.current ? 'Open another company first, then delete this one' : f.open ? 'Close this company first, then delete it' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}</> },
+          ]} />
         )}
       </div>
       {unlocking && (() => {
@@ -387,25 +382,8 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
           <button className="btn primary" onClick={() => run(async () => { const r = await api<{ file: string }>('POST', '/api/company/backups', {}); void r; }, 'Backup saved and checked.')}>Back up now</button></div>
         <p className="muted" style={{ margin: '4px 0 8px' }}>Every backup is checked after it is written. A restore always creates a new company file. It never overwrites the one you have open.</p>
         {backups.length === 0 ? <span className="muted">No backups yet.</span> : (
-          <table>
-            <thead><tr><th>Backup</th><th>Kind</th><th>Made</th><th className="num">Size</th><th /></tr></thead>
-            <tbody>
-              {backups.map((b) => (
-                <tr key={b.file}>
-                  <td>{b.file} {b.encrypted && <span className="chip draft">🔒</span>}</td><td><span className={'chip' + (b.kind === 'safety' ? (b.healthOk === false ? ' rev' : ' draft') : '')} title={KIND_HINT[b.kind]}>{KIND[b.kind]}{b.kind === 'safety' && b.reason ? ` · before ${REASON[b.reason]}` : ''}</span></td><td className="muted">{when(b.modified)}</td><td className="num">{size(b.sizeBytes)}</td>
-                  <td className="num">
-                    <button data-icon="download" title="Download" aria-label="Download" className="btn" onClick={() => downloadFile(`/api/company/backups/${encodeURIComponent(b.file)}`, b.file).catch((e) => fail(e, setError))}>Download</button>{' '}
-                    {b.kind === 'safety' && <><button data-icon="trash" title="Remove" aria-label="Remove" className="btn danger" onClick={async () => {
-                      const why = b.healthOk === false ? 'The books did not check out after that, so this copy is being kept for you.' : b.healthOk === null ? 'The books have not been checked since, so this copy is still waiting to be proved unnecessary.' : 'The books checked out afterwards; it is removed by itself once a later backup has been made and checked.';
-                      if (!(await confirmBox(`Remove this safety copy? It was made on ${when(b.modified)} before ${REASON[b.reason ?? 'period_close']}. ${why} This cannot be undone.`, { label: 'Remove', danger: true }))) return;
-                      await run(async () => { await api('DELETE', `/api/company/backups/safety/${encodeURIComponent(b.file)}`); }, 'The safety copy was removed.');
-                    }}>Remove</button>{' '}</>}
-                    <button className="btn" onClick={() => { setRestoring(restoring === b.file ? null : b.file); setRestore({ name: `${live.name} (restored)`, password: '' }); }}>Restore…</button>
-                  </td>
-                </tr>
-              ))}
-              {restoring && (
-                <tr><td colSpan={5}>
+          <DataList inline rowKey={(b) => b.file} rows={backups}
+          detail={(b) => restoring === b.file ? <>
                   <div className="row" style={{ alignItems: 'flex-end' }}>
                     <div><label className="f">Name for the restored company</label><input placeholder="Name for the restored company" style={{ width: 260 }} value={restore.name} onChange={(e) => setRestore({ ...restore, name: e.target.value })} /></div>
                     {backups.find((x) => x.file === restoring)?.encrypted && <div><label className="f">Backup password</label><PasswordInput placeholder="Password" autoComplete="off" value={restore.password} onChange={(e) => setRestore({ ...restore, password: e.target.value })} /></div>}
@@ -419,10 +397,20 @@ export function CompanyScreen({ info, onSwitched, startSwitching = false, startT
                       } catch (e) { fail(e, setError); }
                     }}>Restore as new company</button>
                   </div>
-                </td></tr>
-              )}
-            </tbody>
-          </table>
+                </> : null}
+          columns={[
+            { key: 'c0', header: 'Backup', cell: (b) => <>{b.file} {b.encrypted && <span className="chip draft">🔒</span>}</> },
+            { key: 'c1', header: 'Kind', cell: (b) => <><span className={'chip' + (b.kind === 'safety' ? (b.healthOk === false ? ' rev' : ' draft') : '')} title={KIND_HINT[b.kind]}>{KIND[b.kind]}{b.kind === 'safety' && b.reason ? ` · before ${REASON[b.reason]}` : ''}</span></> },
+            { key: 'c2', header: 'Made', className: 'muted', cell: (b) => <>{when(b.modified)}</> },
+            { key: 'c3', header: 'Size', align: 'right', cell: (b) => <>{size(b.sizeBytes)}</> },
+            { key: 'c4', align: 'right', cell: (b) => <><button data-icon="download" title="Download" aria-label="Download" className="btn" onClick={() => downloadFile(`/api/company/backups/${encodeURIComponent(b.file)}`, b.file).catch((e) => fail(e, setError))}>Download</button>{' '}
+                    {b.kind === 'safety' && <><button data-icon="trash" title="Remove" aria-label="Remove" className="btn danger" onClick={async () => {
+                      const why = b.healthOk === false ? 'The books did not check out after that, so this copy is being kept for you.' : b.healthOk === null ? 'The books have not been checked since, so this copy is still waiting to be proved unnecessary.' : 'The books checked out afterwards; it is removed by itself once a later backup has been made and checked.';
+                      if (!(await confirmBox(`Remove this safety copy? It was made on ${when(b.modified)} before ${REASON[b.reason ?? 'period_close']}. ${why} This cannot be undone.`, { label: 'Remove', danger: true }))) return;
+                      await run(async () => { await api('DELETE', `/api/company/backups/safety/${encodeURIComponent(b.file)}`); }, 'The safety copy was removed.');
+                    }}>Remove</button>{' '}</>}
+                    <button className="btn" onClick={() => { setRestoring(restoring === b.file ? null : b.file); setRestore({ name: `${live.name} (restored)`, password: '' }); }}>Restore…</button></> },
+          ]} />
         )}
       </div></>}
 

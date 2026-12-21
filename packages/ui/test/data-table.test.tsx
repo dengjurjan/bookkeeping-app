@@ -2,9 +2,9 @@
 // and the Journal list (the first screen on it) sorting by a header, cycling back to the original order, and a Shift-click range following the order on screen.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { screen, waitFor } from '@testing-library/react';
+import { render, cleanup, screen, waitFor } from '@testing-library/react';
 import { api } from '../src/api.ts';
-import { sortRows, compareBy, type Column } from '../src/DataTable.tsx';
+import { sortRows, compareBy, DataTable, useDataTable, type Column } from '../src/DataTable.tsx';
 import { start, shown, btn, type Flow } from './flow.tsx';
 
 type R = { id: string; name: string | null; n: number | null; amt: string | null; d: string | null };
@@ -93,4 +93,47 @@ test('on the Journal, a Shift-click range follows the order on screen, and the s
   // the search narrows a sorted list and keeps its order
   await w.user.type(screen.getByLabelText('Search journal entries'), 'an');
   await waitFor(() => { if (memos().join() !== 'banana') throw new Error(memos().join()); });
+});
+
+const headed: Column<R>[] = cols.map((c) => ({ ...c, header: c.key }));
+function Empty({ text, columns = headed, inline }: { text: string; columns?: Column<R>[]; inline?: boolean }) {
+  const table = useDataTable<R>([], columns);
+  return <DataTable table={table} rowKey={(r) => r.id} empty={text} inline={inline} />;
+}
+
+test('an empty list keeps its column headers and says why in one row that spans them', () => {
+  render(<Empty text="Nothing here yet." />);
+  try {
+    assert.equal(document.querySelectorAll('thead th').length, cols.length, 'every header is still there');
+    const rowsShown = document.querySelectorAll('tbody tr');
+    assert.equal(rowsShown.length, 1);
+    assert.equal(rowsShown[0]!.textContent, 'Nothing here yet.');
+    assert.equal(rowsShown[0]!.querySelector('td')!.colSpan, cols.length);
+    assert.ok(document.querySelector('.scrolltable'), 'a list screen is framed and scrolls');
+  } finally { cleanup(); }
+});
+
+test('an inline list has no frame, and a table with no header text has no header row', () => {
+  render(<Empty text="Nothing." columns={cols} inline />);
+  try {
+    assert.equal(document.querySelector('.scrolltable'), null, 'no frame of its own');
+    assert.ok(document.querySelector('table.inlinetable'));
+    assert.equal(document.querySelector('thead'), null, 'no column has header text, so there is no header row');
+  } finally { cleanup(); }
+});
+
+function WithDetail({ open }: { open: string | null }) {
+  const table = useDataTable<R>(rows, headed);
+  return <DataTable table={table} rowKey={(r) => r.id} detail={(r) => (open === r.id ? <span>panel for {r.id}</span> : null)} />;
+}
+
+test('a row can have a panel under it that spans the columns, and only the row that asks for one has it', () => {
+  render(<WithDetail open="c" />);
+  try {
+    const panels = [...document.querySelectorAll('tbody tr')].filter((tr) => tr.textContent === 'panel for c');
+    assert.equal(panels.length, 1);
+    assert.equal((panels[0]!.querySelector('td') as HTMLTableCellElement).colSpan, headed.length);
+    assert.equal(document.querySelectorAll('tbody tr').length, rows.length + 1, 'one extra row, not one per line');
+    assert.equal(panels[0]!.previousElementSibling!.querySelector('td')!.textContent, '', 'the panel follows its own line (c has no name)');
+  } finally { cleanup(); }
 });

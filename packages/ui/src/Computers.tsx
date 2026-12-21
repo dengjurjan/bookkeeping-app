@@ -7,6 +7,7 @@ import { Notify, toast } from './Toast.tsx';
 import { confirmBox } from './Confirm';
 import { Toggle } from './Toggle.tsx';
 import { FitCard } from './FitCard.tsx';
+import { DataTable, useDataTable, type Column } from './DataTable.tsx';
 
 type Device = { id: string; name: string; createdAt: string; lastSeen: string | null };
 type Certificate = { fingerprint: string; expires: string; daysLeft: number; warn: boolean; expired: boolean };
@@ -68,6 +69,13 @@ export function Computers({ onSignedOut }: { onSignedOut: () => void }) {
     await run(() => api('POST', '/api/hub/certificate/renew'), 'A new certificate is in use. Computers must join again.');
   };
 
+  const deviceColumns: Column<Device>[] = [
+    { key: 'name', header: 'Computer', sort: 'text', value: (d) => d.name, cell: (d) => d.name },
+    { key: 'added', header: 'Added', sort: 'date', value: (d) => d.createdAt, cell: (d) => when(d.createdAt) },
+    { key: 'used', header: 'Last used', sort: 'date', value: (d) => d.lastSeen, cell: (d) => when(d.lastSeen) },
+    { key: 'remove', align: 'right', cell: (d) => <button data-icon="trash" title="Remove" className="btn" disabled={busy} aria-label={`Remove ${d.name}`} onClick={() => void remove(d)}>Remove</button> },
+  ];
+  const deviceTable = useDataTable(data?.devices ?? [], deviceColumns);
   if (!data) return <><h1 className="sronly">Connected computers</h1><Notify kind="err" message={error} />{!error && <p className="muted">Loading…</p>}</>;
   const cert = data.certificate;
   return (
@@ -123,19 +131,7 @@ export function Computers({ onSignedOut }: { onSignedOut: () => void }) {
       )}
 
       <FitCard>
-        <div className="scrolltable"><table>
-          <caption className="sronly">Connected computers</caption>
-          <thead><tr><th>Computer</th><th>Added</th><th>Last used</th><th /></tr></thead>
-          <tbody>
-            {data.devices.length === 0 && <tr><td colSpan={4} className="muted">No computer has connected yet.</td></tr>}
-            {data.devices.map((d) => (
-              <tr key={d.id}>
-                <td>{d.name}</td><td>{when(d.createdAt)}</td><td>{when(d.lastSeen)}</td>
-                <td style={{ textAlign: 'right' }}><button data-icon="trash" title="Remove" className="btn" disabled={busy} aria-label={`Remove ${d.name}`} onClick={() => void remove(d)}>Remove</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+        <DataTable table={deviceTable} rowKey={(d) => d.id} caption="Connected computers" empty="No computer has connected yet." />
       </FitCard>
     </>
   );

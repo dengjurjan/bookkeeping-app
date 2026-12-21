@@ -6,6 +6,7 @@ import { api, bankAccounts, downloadFile, NO_BANK_HINT, type Account, type Recon
 import { Modal, ModalActions } from './Modal.tsx';
 import { ReasonModal } from './ReasonModal.tsx';
 import { Combobox } from './Combobox.tsx';
+import { DataList } from './DataTable.tsx';
 import { Field, issueAt } from './Field.tsx';
 import { DateInput, fd } from './dates.tsx';
 import { Err, fail, useGet, type Fmt, type Go } from './Sales.tsx';
@@ -44,19 +45,20 @@ export function Reconcile({ fmt, accounts, go, onBack }: { fmt: Fmt; accounts: A
         <p className="muted" style={{ marginTop: 0 }}>Check a bank or cash account against the statement the bank sent. Tick off each line of your books that has cleared the bank. When the statement's ending balance equals the opening balance plus what you ticked, the difference is zero and you can finish. Nothing in your books changes: reconciling only records what has cleared.</p>
         <Err msg={list.error} />
         {!list.data ? <p className="muted">Loading…</p> : rows.length === 0 ? <p className="muted">No reconciliations yet.</p> :
-          <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Account</th><th>Statement date</th><th>Status</th><th className="num">Opening</th><th className="num">Statement ending</th><th className="num">Cleared</th><th className="num">Difference</th><th /></tr></thead><tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <td>{r.account}</td><td style={{ whiteSpace: 'nowrap' }}>{fd(r.statementDate)}</td>
-                <td><Chip s={r.status} />{r.status === 'undone' && r.undoReason && <div className="muted">{r.undoReason}</div>}</td>
-                <td className="num">{fmt(r.openingBalance)}</td><td className="num">{fmt(r.endingBalance)}</td>
-                <td className="num">{r.cleared === null ? '' : `${fmt(r.cleared)} (${r.clearedCount})`}</td>
-                <td className="num">{r.difference === null ? '' : fmt(r.difference)}</td>
-                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
+          <DataList rowKey={(r) => r.id} rows={rows}
+            columns={[
+            { key: 'c0', header: 'Account', sort: 'text', value: (r) => r.account, cell: (r) => <>{r.account}</> },
+            { key: 'c1', header: 'Statement date', style: { whiteSpace: 'nowrap' }, sort: 'date', value: (r) => r.statementDate, cell: (r) => <>{fd(r.statementDate)}</> },
+            { key: 'c2', header: 'Status', sort: 'text', value: (r) => r.status, cell: (r) => <><Chip s={r.status} />{r.status === 'undone' && r.undoReason && <div className="muted">{r.undoReason}</div>}</> },
+            { key: 'c3', header: 'Opening', align: 'right', sort: 'amount', value: (r) => r.openingBalance, cell: (r) => <>{fmt(r.openingBalance)}</> },
+            { key: 'c4', header: 'Statement ending', align: 'right', sort: 'amount', value: (r) => r.endingBalance, cell: (r) => <>{fmt(r.endingBalance)}</> },
+            { key: 'c5', header: 'Cleared', align: 'right', cell: (r) => <>{r.cleared === null ? '' : `${fmt(r.cleared)} (${r.clearedCount})`}</> },
+            { key: 'c6', header: 'Difference', align: 'right', cell: (r) => <>{r.difference === null ? '' : fmt(r.difference)}</> },
+            { key: 'c7', style: { whiteSpace: 'nowrap', textAlign: 'right' }, cell: (r) => <><div style={{ display: 'inline-flex', gap: 6 }}>
                   <button className="btn" aria-label={`${r.status === 'in_progress' ? 'Continue' : 'Open'} the reconciliation of ${r.account} to ${fd(r.statementDate)}`} onClick={() => setOpen({ id: r.id, report: false })}>{r.status === 'in_progress' ? 'Continue' : 'Open'}</button>
                   {r.status !== 'undone' && <button className="btn" aria-label={`Report for ${r.account} to ${fd(r.statementDate)}`} onClick={() => setOpen({ id: r.id, report: true })}>Report</button>}
-                </div></td></tr>))}
-          </tbody></table></div>}
+                </div></> },
+            ]} />}
       </div>
       {starting && <StartModal accounts={banks} fmt={fmt} onClose={() => setStarting(false)} onStarted={(id) => { setStarting(false); list.reload(); setOpen({ id, report: false }); }} />}
     </div>
@@ -204,9 +206,15 @@ function ReconcileDetail({ id, report, fmt, go, onBack }: { id: string; report: 
           </div>}
         </div>
         {d.lines.length === 0 ? <p className="muted">No posted lines of this account up to {fd(d.statementDate)}.</p> : shown.length === 0 ? <p className="muted">Nothing to show here.</p> :
-          <div className="scrolltable" style={{ marginTop: 8 }}><table><thead><tr><th>Cleared</th><th>Date</th><th>Entry</th><th>Description</th><th className="num">Amount</th><th>Statement</th></tr></thead><tbody>
-            {shown.map((l) => <LineRow key={l.lineId} l={l} fmt={fmt} enabled={editable} go={go} onTick={(c) => void tick([l.lineId], c)} />)}
-          </tbody></table></div>}
+          <DataList rowKey={(l) => l.lineId} rows={shown}
+            columns={[
+            { key: 'c0', header: 'Cleared', cell: (l) => <><input type="checkbox" checked={l.cleared} disabled={!editable} aria-label={`Cleared: ${fd(l.date)} ${l.memo || 'entry ' + l.entryNumber} ${fmt(l.amount)}`} onChange={(e) => void tick([l.lineId], e.target.checked)} /></> },
+            { key: 'c1', header: 'Date', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{fd(l.date)}</> },
+            { key: 'c2', header: 'Entry', cell: (l) => <><button className="btn" aria-label={`Open entry ${l.entryNumber}`} onClick={() => go('journal', { entryId: l.entryId })}>#{l.entryNumber}</button></> },
+            { key: 'c3', header: 'Description', cell: (l) => <>{l.memo}{l.clearedLater && <span className="muted"> (cleared by a later reconciliation)</span>}</> },
+            { key: 'c4', header: 'Amount', align: 'right', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{fmt(l.amount)}</> },
+            { key: 'c5', header: 'Statement', cell: (l) => <>{l.suggestion && <span className="chip posted" title={`${l.suggestion.linked ? 'Linked to this entry. ' : ''}Statement line of ${fd(l.suggestion.date)}: ${l.suggestion.description}`}>{l.suggestion.linked ? 'Linked' : 'Same amount'}: {fd(l.suggestion.date)} {l.suggestion.description}</span>}</> },
+            ]} />}
       </div>
       {dialog === 'finish' && <FinishModal d={d} fmt={fmt} onClose={() => setDialog(null)} onDone={() => { setDialog(null); toast('Reconciliation finished.'); rec.reload(); }} />}
       {dialog === 'change' && <ChangeModal d={d} fmt={fmt} onClose={() => setDialog(null)} onDone={() => { setDialog(null); toast('Statement changed.'); rec.reload(); }} />}
@@ -220,18 +228,6 @@ function Fig({ label, value, tone, note }: { label: string; value: string; tone?
   return <div><dt className="muted" style={{ fontSize: 12 }}>{label}</dt><dd style={{ margin: 0, fontSize: 18, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: tone === 'bad' ? 'var(--bad)' : tone === 'ok' ? 'var(--ok)' : undefined }}>{value}</dd>{note && <div className="muted" style={{ fontSize: 12 }}>{note}</div>}</div>;
 }
 
-function LineRow({ l, fmt, enabled, go, onTick }: { l: ReconciliationLine; fmt: Fmt; enabled: boolean; go: Go; onTick: (cleared: boolean) => void }) {
-  return (
-    <tr>
-      <td><input type="checkbox" checked={l.cleared} disabled={!enabled} aria-label={`Cleared: ${fd(l.date)} ${l.memo || 'entry ' + l.entryNumber} ${fmt(l.amount)}`} onChange={(e) => onTick(e.target.checked)} /></td>
-      <td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td>
-      <td><button className="btn" aria-label={`Open entry ${l.entryNumber}`} onClick={() => go('journal', { entryId: l.entryId })}>#{l.entryNumber}</button></td>
-      <td>{l.memo}{l.clearedLater && <span className="muted"> (cleared by a later reconciliation)</span>}</td>
-      <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td>
-      <td>{l.suggestion && <span className="chip posted" title={`${l.suggestion.linked ? 'Linked to this entry. ' : ''}Statement line of ${fd(l.suggestion.date)}: ${l.suggestion.description}`}>{l.suggestion.linked ? 'Linked' : 'Same amount'}: {fd(l.suggestion.date)} {l.suggestion.description}</span>}</td>
-    </tr>
-  );
-}
 
 // ================================================================== dialogs
 

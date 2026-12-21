@@ -1,6 +1,7 @@
 // The tax-year report across every company that is open (PLAN.md MI-66). The engine does the sums; this only lays them out.
 // Each company is read as someone who is signed in to THAT company: the sign-ins this browser tab remembers go with the request, and a
 // company without one is listed as not included instead of being read.
+import { DataList } from './DataTable.tsx';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { TAX_CATEGORIES, TAX_GROUPS, parseAmount, toCanonical } from '@shared';
 import { api, downloadFilePost, openFilePost, savedSignIns, type TaxCompany, type TaxDocument, type TaxEntries } from './api.ts';
@@ -146,10 +147,13 @@ export function TaxYearView({ fmt }: { fmt: Fmt }) {
             <>
               <h3 style={{ marginBottom: 4 }}>Not categorised</h3>
               <p className="muted" style={{ marginTop: 0 }}>These accounts moved in the year but have no tax category, so they are in none of the lines above. Set one on the Accounts screen of that company.</p>
-              <table>
-                <thead><tr><th>Company</th><th>Account</th><th>Type</th><th className="num">Amount</th></tr></thead>
-                <tbody>{ok.flatMap((c) => c.report!.uncategorised.map((u) => <tr key={c.file + u.accountId}><td>{c.name}</td><td>{u.code} {u.name}</td><td>{u.type}</td><td className="num">{fmt(u.amount)}</td></tr>))}</tbody>
-              </table>
+              <DataList inline rowKey={(u) => u.key} rows={ok.flatMap((c) => c.report!.uncategorised.map((u) => ({ ...u, key: c.file + u.accountId, company: c.name })))}
+                columns={[
+                  { key: 'c0', header: 'Company', cell: (u) => <>{u.company}</> },
+                  { key: 'c1', header: 'Account', cell: (u) => <>{u.code} {u.name}</> },
+                  { key: 'c2', header: 'Type', cell: (u) => <>{u.type}</> },
+                  { key: 'c3', header: 'Amount', align: 'right', cell: (u) => <>{fmt(u.amount)}</> },
+                ]} />
             </>
           )}
           {warnings.length > 0 && <ul className="muted" style={{ marginBottom: 0 }}>{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}

@@ -9,6 +9,7 @@ import { Field, issueAt } from './Field.tsx';
 import { Err, fail, useGet, type Fmt } from './Sales.tsx';
 import { useCan } from './Auth.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
+import { DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { confirmBox } from './Confirm';
 import { toast } from './Toast.tsx';
 import type { Issue } from './api.ts';
@@ -52,6 +53,21 @@ export function BankRules({ fmt, accounts, onBack }: { fmt: Fmt; accounts: Accou
       rules.reload();
     } catch (e) { fail(e, setError); }
   };
+  // The order is the order the rules are tried in, so this list is not sortable: Up and Down are how it changes.
+  const ruleColumns: Column<BankRule>[] = [
+    { key: 'position', header: '#', align: 'right', cell: (r) => r.position },
+    { key: 'rule', header: 'Rule', cell: (r) => <><b>{r.name}</b><div className="muted">{sentence(r, fmt)}</div></> },
+    { key: 'account', header: 'Suggests', style: { whiteSpace: 'nowrap' }, cell: (r) => r.account },
+    { key: 'status', header: 'Status', cell: (r) => <>{r.problem ? <span className="chip rev" title={r.problem}>Cannot suggest</span> : r.active ? <span className="chip posted">On</span> : <span className="chip draft">Off</span>}{r.problem && <div className="muted">{r.problem}</div>}</> },
+    { key: 'actions', align: 'right', style: { whiteSpace: 'nowrap' }, cell: (r) => { const i = list.indexOf(r); return (<div style={{ display: 'inline-flex', gap: 6 }}>
+      <button className="btn" aria-label={`Move ${r.name} up`} disabled={!can || i === 0} onClick={() => void move(r, -1)}>Up</button>
+      <button className="btn" aria-label={`Move ${r.name} down`} disabled={!can || i === list.length - 1} onClick={() => void move(r, 1)}>Down</button>
+      <button className="btn" aria-label={`Turn ${r.name} ${r.active ? 'off' : 'on'}`} disabled={!can} onClick={() => void toggle(r)}>{r.active ? 'Turn off' : 'Turn on'}</button>
+      <button className="btn" aria-label={`Edit ${r.name}`} disabled={!can} onClick={() => setEditing(r)}>Edit</button>
+      <button data-icon="trash" className="btn" aria-label={`Delete ${r.name}`} disabled={!can} onClick={() => void remove(r)}>Delete</button>
+    </div>); } },
+  ];
+  const ruleTable = useDataTable(list, ruleColumns);
   return (
     <div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', gap: 12, marginTop: 12, marginBottom: 12 }}>
@@ -63,21 +79,7 @@ export function BankRules({ fmt, accounts, onBack }: { fmt: Fmt; accounts: Accou
         <p className="muted" style={{ marginTop: 0 }}>A rule suggests an account for a waiting line, by plain words in its description. The rules are tried from the top and the first one that fits wins. A rule only suggests: you still look at every suggestion, and what is made is a <b>draft</b> entry, never a posted one.</p>
         <Err msg={error ?? rules.error} />
         {!rules.data ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No rules yet. Add one for a shop or payer you see often.</p> :
-          <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th className="num">#</th><th>Rule</th><th>Suggests</th><th>Status</th><th /></tr></thead><tbody>
-            {list.map((r, i) => (
-              <tr key={r.id}>
-                <td className="num">{r.position}</td>
-                <td><b>{r.name}</b><div className="muted">{sentence(r, fmt)}</div></td>
-                <td style={{ whiteSpace: 'nowrap' }}>{r.account}</td>
-                <td>{r.problem ? <span className="chip rev" title={r.problem}>Cannot suggest</span> : r.active ? <span className="chip posted">On</span> : <span className="chip draft">Off</span>}{r.problem && <div className="muted">{r.problem}</div>}</td>
-                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}><div style={{ display: 'inline-flex', gap: 6 }}>
-                  <button className="btn" aria-label={`Move ${r.name} up`} disabled={!can || i === 0} onClick={() => void move(r, -1)}>Up</button>
-                  <button className="btn" aria-label={`Move ${r.name} down`} disabled={!can || i === list.length - 1} onClick={() => void move(r, 1)}>Down</button>
-                  <button className="btn" aria-label={`Turn ${r.name} ${r.active ? 'off' : 'on'}`} disabled={!can} onClick={() => void toggle(r)}>{r.active ? 'Turn off' : 'Turn on'}</button>
-                  <button className="btn" aria-label={`Edit ${r.name}`} disabled={!can} onClick={() => setEditing(r)}>Edit</button>
-                  <button data-icon="trash" className="btn" aria-label={`Delete ${r.name}`} disabled={!can} onClick={() => void remove(r)}>Delete</button>
-                </div></td></tr>))}
-          </tbody></table></div>}
+          <DataTable table={ruleTable} rowKey={(r) => r.id} />}
       </div>
       {editing && <RuleModal rule={editing === 'new' ? null : editing} accounts={accounts} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); rules.reload(); }} />}
     </div>

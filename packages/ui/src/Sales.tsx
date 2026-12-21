@@ -5,6 +5,7 @@ import { AddBtn } from './AddBtn.tsx';
 import { confirmBox } from './Confirm';
 import { FitCard } from './FitCard.tsx';
 import { Combobox } from './Combobox.tsx';
+import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Field } from './Field.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Slideout, SlideoutActions } from './Slideout.tsx';
@@ -70,6 +71,15 @@ export function Customers({ fmt, go, params, defaultTerms, accounts, settings }:
   const openCustomer = (id: string | null) => { setTab('details'); setView(id); };
   const open = view && view !== 'new' ? (list.data ?? []).find((c) => c.id === view) : undefined;
   const rows = (list.data ?? []).filter((c) => (showArchived || !c.archived) && matches(q, c.name, c.email, c.phone, `${c.termsDays} days`, fmt(c.owes), c.owes));
+  const customerColumns: Column<Customer>[] = [
+    { key: 'name', header: 'Customer', sort: 'text', value: (c) => c.name, cell: (c) => c.name },
+    { key: 'terms', header: 'Terms', sort: 'number', value: (c) => c.termsDays, cell: (c) => <span className="muted">{c.termsDays} days</span> },
+    { key: 'owes', header: 'Owes', align: 'right', sort: 'amount', value: (c) => c.owes, cell: (c) => fmt(c.owes) },
+    { key: 'credit', header: 'Credit memos', align: 'right', sort: 'amount', value: (c) => c.creditMemoCredit, cell: (c) => fmt(c.creditMemoCredit) },
+    { key: 'unapplied', header: 'Unapplied payments', align: 'right', sort: 'amount', value: (c) => c.unappliedPayments, cell: (c) => fmt(c.unappliedPayments) },
+    { key: 'archived', cell: (c) => c.archived && <span className="chip draft">archived</span> },
+  ];
+  const customerTable = useDataTable(rows, customerColumns);
   return (
     <>
       {view === 'new' && <NewPartyModal kind="customer" defaultTerms={defaultTerms} onClose={() => setView(null)} onCreated={(id) => { list.reload(); openCustomer(id); }} />}
@@ -77,18 +87,7 @@ export function Customers({ fmt, go, params, defaultTerms, accounts, settings }:
       <ListBar query={q} onQuery={setQ} what="customers" tip="Who you sell to, what they owe, and any credit they hold with you."><label className="muted"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label></ListBar>
       <Err msg={list.error} />
       <FitCard>
-        {rows.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No customers yet. Add your first one.</span>) : (
-          <div className="scrolltable"><table>
-            <thead><tr><th>Customer</th><th>Terms</th><th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th><th /></tr></thead>
-            <tbody>{rows.map((c) => (
-              <tr key={c.id} className={'click' + (view === c.id ? ' selected' : '')} aria-selected={view === c.id} onClick={() => openCustomer(c.id)}>
-                <td>{c.name}</td><td className="muted">{c.termsDays} days</td><td className="num">{fmt(c.owes)}</td>
-                <td className="num">{fmt(c.creditMemoCredit)}</td><td className="num">{fmt(c.unappliedPayments)}</td>
-                <td>{c.archived && <span className="chip draft">archived</span>}</td>
-              </tr>))}
-            </tbody>
-          </table></div>
-        )}
+        <DataTable table={customerTable} rowKey={(c) => c.id} empty={q.trim() ? <NoMatches query={q} /> : 'No customers yet. Add your first one.'} isSelected={(c) => view === c.id} onRowClick={(_, c) => openCustomer(c.id)} />
       </FitCard>
       {view && view !== 'new' && <Slideout title={open?.name ?? 'Customer'} onClose={close}
         tabs={[{ id: 'details', label: 'Details' }, { id: 'account', label: 'Account' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
@@ -221,17 +220,26 @@ function CustomerView({ tab, id, fmt, go, onBack, onChanged, onOpenDoc }: { tab:
           <div className="card">
             <div className="row"><b>Owes</b><span className="spacer" /><b>{fmt(c.owes)}</b></div>
             {c.openInvoices.length === 0 ? <p className="muted" style={{ marginBottom: 0 }}>No open invoices.</p> : (
-              <table style={{ marginTop: 6 }}><thead><tr><th>Invoice</th><th>Due</th><th>Status</th><th className="num">Balance</th></tr></thead><tbody>
-                {c.openInvoices.map((i) => <tr key={i.id} className="click" onClick={() => onOpenDoc('invoice', i.id)}><td>{i.label}</td><td>{fd(i.dueDate)}</td><td><Chip s={i.displayStatus} /></td><td className="num">{fmt(i.balance)}</td></tr>)}
-              </tbody></table>
+              <DataList inline rows={c.openInvoices} rowKey={(i) => i.id} onRowClick={(_, i) => onOpenDoc('invoice', i.id)} columns={[
+                { key: 'label', header: 'Invoice', sort: 'text', value: (i) => i.label, cell: (i) => i.label },
+                { key: 'due', header: 'Due', sort: 'date', value: (i) => i.dueDate, cell: (i) => fd(i.dueDate) },
+                { key: 'status', header: 'Status', sort: 'text', value: (i) => i.displayStatus, cell: (i) => <Chip s={i.displayStatus} /> },
+                { key: 'balance', header: 'Balance', align: 'right', sort: 'amount', value: (i) => i.balance, cell: (i) => fmt(i.balance) },
+              ]} />
             )}
           </div>
           {(c.credits.payments.length > 0 || c.credits.creditMemos.length > 0) && (
             <div className="card"><b>Credit this customer holds</b>
-              <table style={{ marginTop: 6 }}><tbody>
-                {c.credits.payments.map((p) => <tr key={p.id} className="click" onClick={() => onOpenDoc('payment', p.id)}><td>{p.label}</td><td className="muted">unapplied payment · {fd(p.date)}</td><td className="num">{fmt(p.remainder)}</td></tr>)}
-                {c.credits.creditMemos.map((m) => <tr key={m.id} className="click" onClick={() => onOpenDoc('credit_memo', m.id)}><td>{m.label}</td><td className="muted">credit memo · {fd(m.date)}</td><td className="num">{fmt(m.remainder)}</td></tr>)}
-              </tbody></table>
+              <DataList inline rowKey={(r) => r.id} onRowClick={(_, r) => onOpenDoc(r.kind, r.id)}
+                rows={[
+                  ...c.credits.payments.map((p) => ({ id: p.id, kind: 'payment' as const, label: p.label, what: `unapplied payment · ${fd(p.date)}`, remainder: p.remainder })),
+                  ...c.credits.creditMemos.map((m) => ({ id: m.id, kind: 'credit_memo' as const, label: m.label, what: `credit memo · ${fd(m.date)}`, remainder: m.remainder })),
+                ]}
+                columns={[
+                  { key: 'label', cell: (r) => r.label },
+                  { key: 'what', className: 'muted', cell: (r) => r.what },
+                  { key: 'remainder', align: 'right', cell: (r) => fmt(r.remainder) },
+                ]} />
             </div>
           )}
         </>
@@ -289,6 +297,16 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
   const [tab, setTab] = useState('details');
   const close = () => { setView(null); list.reload(); };
   const openDoc = (id: string | null) => { setTab('details'); setView(id); };
+  const docColumns: Column<Invoice | CreditMemo>[] = [
+    { key: 'label', header: 'No.', sort: 'text', value: (d) => d.label, cell: (d) => d.label },
+    { key: 'customer', header: 'Customer', sort: 'text', value: (d) => d.customerName, cell: (d) => d.customerName },
+    { key: 'date', header: 'Date', sort: 'date', value: (d) => d.date, cell: (d) => fd(d.date) },
+    ...(kind === 'invoice' ? [{ key: 'due', header: 'Due', sort: 'date' as const, value: (d: Invoice | CreditMemo) => (d as Invoice).dueDate, cell: (d: Invoice | CreditMemo) => fd((d as Invoice).dueDate) }] : []),
+    { key: 'status', header: 'Status', sort: 'text', value: (d) => d.displayStatus, cell: (d) => <><Chip s={d.displayStatus} />{kind === 'invoice' && (d as Invoice).daysOverdue > 0 && <span className="muted"> {(d as Invoice).daysOverdue}d late</span>}</> },
+    { key: 'total', header: 'Total', align: 'right', sort: 'amount', value: (d) => d.total, cell: (d) => fmt(d.total) },
+    { key: 'rest', header: kind === 'invoice' ? 'Balance' : 'Unused', align: 'right', sort: 'amount', value: (d) => kind === 'invoice' ? (d as Invoice).balance : (d as CreditMemo).remainder, cell: (d) => fmt(kind === 'invoice' ? (d as Invoice).balance : (d as CreditMemo).remainder) },
+  ];
+  const docTable = useDataTable(shown, docColumns);
   return (
     <>
       {view === 'new' && (
@@ -301,18 +319,7 @@ export function Documents({ kind, fmt, go, params, accounts, settings }: { kind:
       <div className="tabs" role="tablist" aria-label="Show" style={{ marginBottom: 12 }}>{filters.map((f) => <button key={f} type="button" role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{f.charAt(0).toUpperCase() + f.slice(1)}</button>)}</div>
       <Err msg={list.error} />
       <FitCard>
-        {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">Nothing here yet.</span>) : (
-          <div className="scrolltable"><table>
-            <thead><tr><th>No.</th><th>Customer</th><th>Date</th>{kind === 'invoice' && <th>Due</th>}<th>Status</th><th className="num">Total</th><th className="num">{kind === 'invoice' ? 'Balance' : 'Unused'}</th></tr></thead>
-            <tbody>{shown.map((d) => (
-              <tr key={d.id} className={'click' + (view === d.id ? ' selected' : '')} aria-selected={view === d.id} onClick={() => openDoc(d.id)}>
-                <td>{d.label}</td><td>{d.customerName}</td><td>{fd(d.date)}</td>{kind === 'invoice' && <td>{fd((d as Invoice).dueDate)}</td>}
-                <td><Chip s={d.displayStatus} />{kind === 'invoice' && (d as Invoice).daysOverdue > 0 && <span className="muted"> {(d as Invoice).daysOverdue}d late</span>}</td>
-                <td className="num">{fmt(d.total)}</td><td className="num">{fmt(kind === 'invoice' ? (d as Invoice).balance : (d as CreditMemo).remainder)}</td>
-              </tr>))}
-            </tbody>
-          </table></div>
-        )}
+        <DataTable table={docTable} rowKey={(d) => d.id} empty={q.trim() ? <NoMatches query={q} /> : 'Nothing here yet.'} isSelected={(d) => view === d.id} onRowClick={(_, d) => openDoc(d.id)} />
       </FitCard>
       {view && view !== 'new' && <Slideout tone={tone} title={title} onClose={close} tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
         <DocView key={view} onChanged={() => list.reload()} tab={tab} kind={kind} id={view} prefillCustomer={params?.newFor} fmt={fmt} go={go} accounts={accounts} settings={settings} onBack={close} onOpen={(id) => { list.reload(); openDoc(id); }} />
@@ -830,27 +837,35 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
 
       {(doc.applications ?? []).length > 0 && (
         <div className="card"><b>Applied</b>
-          <table style={{ marginTop: 6 }}><tbody>{(doc.applications ?? []).map((a) => (
-            <tr key={a.id}><td>{kind === 'invoice' ? a.sourceLabel : a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'payment' : a.kind === 'deposit' ? 'unapplied payment' : 'credit memo'} · {fd(a.date)}</td>
-              <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
-              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why unapply this?'); if (reason) void act(() => api('POST', `/api/applications/${a.id}/unapply`, { reason })); }}>Unapply</button>}</td></tr>))}
-          </tbody></table>
+          <DataList inline rows={(doc.applications ?? [])} rowKey={(a) => a.id} columns={[
+              { key: 'c0', cell: (a) => <>{kind === 'invoice' ? a.sourceLabel : a.invoiceLabel}</> },
+              { key: 'c1', className: 'muted', cell: (a) => <>{a.kind === 'payment' ? 'payment' : a.kind === 'deposit' ? 'unapplied payment' : 'credit memo'} · {fd(a.date)}</> },
+              { key: 'c2', align: 'right', cell: (a) => <>{fmt(a.amount)}</> },
+              { key: 'c3', cell: (a) => <>{!a.counted && <span className="chip rev">no longer counts</span>}</> },
+              { key: 'c4', align: 'right', cell: (a) => <>{a.canUnapply && <button className="btn" disabled={!can} onClick={() => { const reason = prompt('Why unapply this?'); if (reason) void act(() => api('POST', `/api/applications/${a.id}/unapply`, { reason })); }}>Unapply</button>}</> },
+            ]} />
         </div>
       )}
       {kind === 'invoice' && (doc.writeOffs ?? []).length > 0 && (
         <div className="card"><b>Written off</b>
-          <table style={{ marginTop: 6 }}><tbody>{(doc.writeOffs ?? []).map((w) => (
-            <tr key={w.id}><td>{w.label}</td><td className="muted">{fd(w.date)} · {w.reason}</td><td className="num">{fmt(w.amount)}</td><td>{w.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{w.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/write-offs/${w.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
-          </tbody></table>
+          <DataList inline rows={(doc.writeOffs ?? [])} rowKey={(w) => w.id} columns={[
+              { key: 'c0', cell: (w) => <>{w.label}</> },
+              { key: 'c1', className: 'muted', cell: (w) => <>{fd(w.date)} · {w.reason}</> },
+              { key: 'c2', align: 'right', cell: (w) => <>{fmt(w.amount)}</> },
+              { key: 'c3', cell: (w) => <>{w.status === 'voided' && <span className="chip rev">voided</span>}</> },
+              { key: 'c4', align: 'right', cell: (w) => <>{w.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this write-off?'); if (reason) void act(() => api('POST', `/api/write-offs/${w.id}/void`, { reason })); }}>Void</button>}</> },
+            ]} />
         </div>
       )}
       {kind === 'credit_memo' && (doc.refunds ?? []).length > 0 && (
         <div className="card"><b>Refunded</b>
-          <table style={{ marginTop: 6 }}><tbody>{(doc.refunds ?? []).map((r) => (
-            <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this refund?'); if (reason) void act(() => api('POST', `/api/refunds/${r.id}/void`, { reason })); }}>Void</button>}</td></tr>))}
-          </tbody></table>
+          <DataList inline rows={(doc.refunds ?? [])} rowKey={(r) => r.id} columns={[
+              { key: 'c0', cell: (r) => <>{r.label}</> },
+              { key: 'c1', className: 'muted', cell: (r) => <>{fd(r.date)} · {r.method}</> },
+              { key: 'c2', align: 'right', cell: (r) => <>{fmt(r.amount)}</> },
+              { key: 'c3', cell: (r) => <>{r.status === 'voided' && <span className="chip rev">voided</span>}</> },
+              { key: 'c4', align: 'right', cell: (r) => <>{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={() => { const reason = prompt('Why void this refund?'); if (reason) void act(() => api('POST', `/api/refunds/${r.id}/void`, { reason })); }}>Void</button>}</> },
+            ]} />
         </div>
       )}
 
@@ -888,6 +903,16 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
   const [tab, setTab] = useState('details');
   const close = () => { setView(null); list.reload(); };
   const openPayment = (id: string | null) => { setTab('details'); setView(id); };
+  const payColumns: Column<Payment>[] = [
+    { key: 'label', header: 'No.', sort: 'text', value: (p) => p.label, cell: (p) => p.label },
+    { key: 'customer', header: 'Customer', sort: 'text', value: (p) => p.customerName, cell: (p) => p.customerName },
+    { key: 'date', header: 'Date', sort: 'date', value: (p) => p.date, cell: (p) => fd(p.date) },
+    { key: 'method', header: 'Method', sort: 'text', value: (p) => p.method, cell: (p) => <span className="muted">{p.method}</span> },
+    { key: 'status', header: 'Status', sort: 'text', value: (p) => p.status, cell: (p) => <Chip s={p.status} /> },
+    { key: 'amount', header: 'Amount', align: 'right', sort: 'amount', value: (p) => p.amount, cell: (p) => fmt(p.amount) },
+    { key: 'unapplied', header: 'Unapplied', align: 'right', sort: 'amount', value: (p) => p.remainder, cell: (p) => fmt(p.remainder) },
+  ];
+  const payTable = useDataTable(shown, payColumns);
   return (
     <>
       {view === 'new' && (
@@ -899,15 +924,7 @@ export function Payments({ fmt, go, params, accounts, settings }: { fmt: Fmt; go
       <ListBar query={q} onQuery={setQ} what="payments" tip="Money received from customers. Anything not applied to an invoice stays as credit on the customer's account." />
       <Err msg={list.error} />
       <FitCard>
-        {shown.length === 0 ? (q.trim() ? <NoMatches query={q} /> : <span className="muted">No payments yet.</span>) : (
-          <div className="scrolltable"><table>
-            <thead><tr><th>No.</th><th>Customer</th><th>Date</th><th>Method</th><th>Status</th><th className="num">Amount</th><th className="num">Unapplied</th></tr></thead>
-            <tbody>{shown.map((p) => (
-              <tr key={p.id} className={'click' + (view === p.id ? ' selected' : '')} aria-selected={view === p.id} onClick={() => openPayment(p.id)}><td>{p.label}</td><td>{p.customerName}</td><td>{fd(p.date)}</td><td className="muted">{p.method}</td>
-                <td><Chip s={p.status} /></td><td className="num">{fmt(p.amount)}</td><td className="num">{fmt(p.remainder)}</td></tr>))}
-            </tbody>
-          </table></div>
-        )}
+        <DataTable table={payTable} rowKey={(p) => p.id} empty={q.trim() ? <NoMatches query={q} /> : 'No payments yet.'} isSelected={(p) => view === p.id} onRowClick={(_, p) => openPayment(p.id)} />
       </FitCard>
       {view && view !== 'new' && <Slideout tone={tone} title={open ? `${cap(open.status)} - ${open.customerName}` : 'Payment received'} onClose={close}
         tabs={[{ id: 'details', label: 'Details' }, { id: 'files', label: 'Files' }]} tab={tab} onTab={setTab}>
@@ -1014,19 +1031,24 @@ function PaymentDetail({ onChanged, tab, id, fmt, go, accounts, settings }: { on
       </div>
       {(p.applications ?? []).length > 0 && (
         <div className="card"><b>Applied to</b>
-          <table style={{ marginTop: 6 }}><tbody>{(p.applications ?? []).map((a) => (
-            <tr key={a.id} className="click" onClick={() => go('invoices', { id: a.invoiceId })}><td>{a.invoiceLabel}</td><td className="muted">{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {fd(a.date)}</td>
-              <td className="num">{fmt(a.amount)}</td><td>{!a.counted && <span className="chip rev">no longer counts</span>}</td>
-              <td className="num">{a.canUnapply && <button className="btn" disabled={!can} onClick={async (ev) => { ev.stopPropagation(); const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</td></tr>))}
-          </tbody></table>
+          <DataList inline rows={(p.applications ?? [])} rowKey={(a) => a.id} onRowClick={(_, a) => go('invoices', { id: a.invoiceId })} columns={[
+              { key: 'c0', cell: (a) => <>{a.invoiceLabel}</> },
+              { key: 'c1', className: 'muted', cell: (a) => <>{a.kind === 'payment' ? 'when recorded' : 'applied later'} · {fd(a.date)}</> },
+              { key: 'c2', align: 'right', cell: (a) => <>{fmt(a.amount)}</> },
+              { key: 'c3', cell: (a) => <>{!a.counted && <span className="chip rev">no longer counts</span>}</> },
+              { key: 'c4', align: 'right', cell: (a) => <>{a.canUnapply && <button className="btn" disabled={!can} onClick={async (ev) => { ev.stopPropagation(); const reason = prompt('Why unapply this?'); if (reason) { try { await api('POST', `/api/applications/${a.id}/unapply`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Unapply</button>}</> },
+            ]} />
         </div>
       )}
       {(p.refunds ?? []).length > 0 && (
         <div className="card"><b>Refunded</b>
-          <table style={{ marginTop: 6 }}><tbody>{(p.refunds ?? []).map((r) => (
-            <tr key={r.id}><td>{r.label}</td><td className="muted">{fd(r.date)} · {r.method}</td><td className="num">{fmt(r.amount)}</td><td>{r.status === 'voided' && <span className="chip rev">voided</span>}</td>
-              <td className="num">{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Void</button>}</td></tr>))}
-          </tbody></table>
+          <DataList inline rows={(p.refunds ?? [])} rowKey={(r) => r.id} columns={[
+              { key: 'c0', cell: (r) => <>{r.label}</> },
+              { key: 'c1', className: 'muted', cell: (r) => <>{fd(r.date)} · {r.method}</> },
+              { key: 'c2', align: 'right', cell: (r) => <>{fmt(r.amount)}</> },
+              { key: 'c3', cell: (r) => <>{r.status === 'voided' && <span className="chip rev">voided</span>}</> },
+              { key: 'c4', align: 'right', cell: (r) => <>{r.status === 'posted' && <button data-icon="void" title="Void" aria-label="Void" className="btn" disabled={!can} onClick={async () => { const reason = prompt('Why void this refund?'); if (reason) { try { await api('POST', `/api/refunds/${r.id}/void`, { reason }); refresh(); } catch (e) { fail(e, setError); } } }}>Void</button>}</> },
+            ]} />
         </div>
       )}
       {posted && p.remainder !== '0' && (

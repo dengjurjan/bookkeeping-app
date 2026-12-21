@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
-import { DataTable, useDataTable, type Column } from './DataTable.tsx';
+import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { DateInput, fd, fdText, setDateFormat } from './dates.tsx';
@@ -120,7 +120,6 @@ export function App() {
       setBoot({ phase: 'error', message: e instanceof Error ? e.message : 'Unknown error' });
     }
   }, []);
-
   useEffect(() => {
     void start();
     // In spoke mode, a sign-in that ended while the app is showing is asked for over the screen, not instead of it.
@@ -945,17 +944,16 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
       <ListBar query={q} onQuery={setQ} what="accounts" tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history." />
       <Notify kind="err" message={error} />
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
-        <div className="scrolltable" style={{ marginTop: 0 }}><table>
-          <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Cash flow</th><th>Tax category</th><th>Status</th><th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}><Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" /></th></tr></thead>
-          <tbody>{shown.length === 0 && <tr><td colSpan={7} className="muted">Nothing matches “{q.trim()}”.</td></tr>}{shown.map((a) => (
-            <tr key={a.id} className={'click' + (open === a.id ? ' selected' : '')} aria-selected={open === a.id} onClick={() => setOpen(a.id)}>
-              <td>{a.code}</td><td>{a.name}</td><td>{a.type}</td>
-              <td>{a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow}</td>
-              <td>{a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span>}</td>
-              <td colSpan={2}>{a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span>}</td>
-            </tr>))}
-          </tbody>
-        </table></div>
+        <DataList rowKey={(a) => a.id} rows={shown} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
+          columns={[
+            { key: 'code', header: 'Code', sort: 'text', value: (a) => a.code, cell: (a) => a.code },
+            { key: 'name', header: 'Name', sort: 'text', value: (a) => a.name, cell: (a) => a.name },
+            { key: 'type', header: 'Type', sort: 'text', value: (a) => a.type, cell: (a) => a.type },
+            { key: 'cashFlow', header: 'Cash flow', cell: (a) => a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow },
+            { key: 'tax', header: 'Tax category', cell: (a) => a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span> },
+            { key: 'status', header: 'Status', cell: (a) => a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span> },
+            { key: 'archived', header: <Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" />, align: 'right', style: { whiteSpace: 'nowrap' }, cell: () => null },
+          ]} />
       </div>
       {open && accounts.find((x) => x.id === open) && (
         <Slideout title={`${accounts.find((x) => x.id === open)!.code} · ${accounts.find((x) => x.id === open)!.name}`} onClose={() => setOpen(null)}
@@ -1577,9 +1575,12 @@ function EntryHistory({ id }: { id: string }) {
   useEffect(() => { api<AuditRow[]>('GET', `/api/audit?recordId=${encodeURIComponent(id)}`).then(setRows).catch(() => {}); }, [id]);
   if (rows.length === 0) return <span className="muted">No history yet.</span>;
   return (
-    <table><tbody>
-      {rows.map((r) => <tr key={r.id}><td>{fdText(r.at.slice(0, 19).replace('T', ' '))}</td><td>{r.user}</td><td>{r.action.replace(/_/g, ' ')}</td></tr>)}
-    </tbody></table>
+    <DataList inline rowKey={(r) => String(r.id)} rows={rows}
+      columns={[
+        { key: 'c0', cell: (r) => <>{fdText(r.at.slice(0, 19).replace('T', ' '))}</> },
+        { key: 'c1', cell: (r) => <>{r.user}</> },
+        { key: 'c2', cell: (r) => <>{r.action.replace(/_/g, ' ')}</> },
+      ]} />
   );
 }
 
@@ -1620,24 +1621,18 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
       <p className="sub">Closing a month locks it: nothing can be posted into it. Reopening needs a reason, which is written to the audit trail.</p>
       <Notify kind="err" message={error} />
       <div className="card">
-        <table>
-          <thead><tr><th>Period</th><th>Dates</th><th>Status</th><th className="num">Posted</th><th className="num">Drafts</th><th /></tr></thead>
-          <tbody>
-            {data.periods.map((p) => (
-              <tr key={p.key}>
-                <td>{p.key}</td><td className="muted">{fd(p.start)} to {fd(p.end)}</td>
-                <td><span className={'chip ' + (p.status === 'closed' ? 'rev' : 'posted')}>{p.status}</span>{p.reopenReason && p.status === 'open' && <span className="muted" title={p.reopenReason}> reopened</span>}</td>
-                <td className="num">{p.posted}</td><td className="num">{p.drafts}</td>
-                <td className="num">
-                  {p.status === 'open'
+        <DataList inline rowKey={(p) => p.key} rows={data.periods}
+        columns={[
+          { key: 'c0', header: 'Period', cell: (p) => <>{p.key}</> },
+          { key: 'c1', header: 'Dates', className: 'muted', cell: (p) => <>{fd(p.start)} to {fd(p.end)}</> },
+          { key: 'c2', header: 'Status', cell: (p) => <><span className={'chip ' + (p.status === 'closed' ? 'rev' : 'posted')}>{p.status}</span>{p.reopenReason && p.status === 'open' && <span className="muted" title={p.reopenReason}> reopened</span>}</> },
+          { key: 'c3', header: 'Posted', align: 'right', cell: (p) => <>{p.posted}</> },
+          { key: 'c4', header: 'Drafts', align: 'right', cell: (p) => <>{p.drafts}</> },
+          { key: 'c5', align: 'right', cell: (p) => <>{p.status === 'open'
                     ? <button data-icon="lock" aria-label={`Close ${p.key}`} className="btn" disabled={!p.ended || !m || p.drafts > 0}
                       title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={async () => { if (await confirmWithOthers(`Closing ${p.key} stops everyone from posting into it.`, { label: 'Close period' })) void act(() => api('POST', `/api/periods/${p.key}/close`)); }}>Close</button>
-                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening ${p.key} lets anyone post into it again.`, { label: 'Reopen' })) setReopening(p.key); }}>Reopen…</button>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening ${p.key} lets anyone post into it again.`, { label: 'Reopen' })) setReopening(p.key); }}>Reopen…</button>}</> },
+        ]} />
       </div>
       <FiscalYears fmt={fmt} onChanged={() => load(fy)} />
       {reopening && <ReasonModal title={`Reopen ${reopening}`} prompt={`Why reopen ${reopening}?`} confirmLabel="Reopen" onClose={() => setReopening(null)}
@@ -1662,36 +1657,29 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
       <b>Fiscal years</b>
       <p className="muted" style={{ margin: '4px 0 10px' }}>The year-end close moves the year's revenue and expenses into retained earnings with one closing entry, closes the last month, and locks the whole year.</p>
       <Notify kind="err" message={error} />
-      <table>
-        <thead><tr><th>Fiscal year</th><th>Dates</th><th>Status</th><th className="num">Net income</th><th /></tr></thead>
-        <tbody>
-          {years.map((y) => (
-            <Fragment key={y.startYear}>
-              <tr>
-                <td>{y.label}</td><td className="muted">{fd(y.start)} to {fd(y.end)}</td>
-                <td><span className={'chip ' + (y.closed ? 'rev' : 'posted')}>{y.closed ? 'closed' : 'open'}</span></td>
-                <td className="num">{fmt(y.netIncome)}</td>
-                <td className="num">
-                  {y.closed
-                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening fiscal year ${y.label} unlocks the year for everyone.`, { label: 'Reopen' })) setReopening(y); }}>Reopen…</button>
-                    : <button className="btn" onClick={() => setOpen(open === y.startYear ? null : y.startYear)}>{open === y.startYear ? 'Hide' : 'Year-end close…'}</button>}
-                </td>
-              </tr>
-              {open === y.startYear && !y.closed && (
-                <tr><td colSpan={5}>
+      <DataList inline rowKey={(y) => String(y.startYear)} rows={years}
+        detail={(y) => open === y.startYear && !y.closed ? <>
                   {y.blockers.length > 0 && <div className="banner warn">{y.blockers.map((b) => <div key={b.code}>{b.message}</div>)}</div>}
                   <p style={{ margin: '6px 0' }}>Closing entry dated {fd(y.end)}: revenue {fmt(y.totalRevenue)}, expenses {fmt(y.totalExpenses)}, net {fmt(y.netIncome)}.</p>
                   {y.lines.length === 0 ? <p className="muted">No revenue or expense activity. The year will be locked without a closing entry.</p> : (
-                    <table><thead><tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-                      <tbody>{y.lines.map((l) => <tr key={l.accountId}><td>{l.code} · {l.name}</td><td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td></tr>)}</tbody></table>
+                    <DataList inline rowKey={(l) => l.accountId} rows={y.lines}
+                    columns={[
+                      { key: 'c0', header: 'Account', cell: (l) => <>{l.code} · {l.name}</> },
+                      { key: 'c1', header: 'Debit', align: 'right', cell: (l) => <>{l.debit === '0' ? '' : fmt(l.debit)}</> },
+                      { key: 'c2', header: 'Credit', align: 'right', cell: (l) => <>{l.credit === '0' ? '' : fmt(l.credit)}</> },
+                    ]} />
                   )}
                   <div style={{ paddingTop: 10 }}><button className="btn primary" disabled={y.blockers.length > 0 || !m} onClick={async () => { if (await confirmBox(`${hereNote(await othersHere())}Close fiscal year ${y.label}? This posts the closing entry and locks the year.`, { label: 'Close year', danger: false })) void act(() => api('POST', `/api/fiscal-years/${y.startYear}/close`)); }}>Close fiscal year {y.label}</button></div>
-                </td></tr>
-              )}
-            </Fragment>
-          ))}
-        </tbody>
-      </table>
+                </> : null}
+        columns={[
+          { key: 'c0', header: 'Fiscal year', cell: (y) => <>{y.label}</> },
+          { key: 'c1', header: 'Dates', className: 'muted', cell: (y) => <>{fd(y.start)} to {fd(y.end)}</> },
+          { key: 'c2', header: 'Status', cell: (y) => <><span className={'chip ' + (y.closed ? 'rev' : 'posted')}>{y.closed ? 'closed' : 'open'}</span></> },
+          { key: 'c3', header: 'Net income', align: 'right', cell: (y) => <>{fmt(y.netIncome)}</> },
+          { key: 'c4', align: 'right', cell: (y) => <>{y.closed
+                    ? <button className="btn" disabled={!m || years.some((o) => o.closed && o.startYear > y.startYear)} title={years.some((o) => o.closed && o.startYear > y.startYear) ? 'A later fiscal year is closed. Reopen that one first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening fiscal year ${y.label} unlocks the year for everyone.`, { label: 'Reopen' })) setReopening(y); }}>Reopen…</button>
+                    : <button className="btn" onClick={() => setOpen(open === y.startYear ? null : y.startYear)}>{open === y.startYear ? 'Hide' : 'Year-end close…'}</button>}</> },
+        ]} />
       {reopening && <ReasonModal title={`Reopen fiscal year ${reopening.label}`} prompt={`Why reopen fiscal year ${reopening.label}?`} confirmLabel="Reopen" onClose={() => setReopening(null)}
         onConfirm={(reason) => { const y = reopening; setReopening(null); void act(() => api('POST', `/api/fiscal-years/${y.startYear}/reopen`, { reason })); }} />}
     </div>
@@ -1713,19 +1701,15 @@ function Audit() {
       <ListBar query={q} onQuery={setQ} what="the audit trail" tip="Every change, newest first. This record is append-only: it cannot be edited or deleted."><button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={load}>Refresh</button></ListBar>
       <Notify kind="err" message={error} />
       <FitCard>
-        <div className="scrolltable"><table>
-          <thead><tr><th>When</th><th>Who</th><th>What</th><th>Record</th></tr></thead>
-          <tbody>
-            {rows.filter((r) => matches(q, r.at, r.user, r.table, r.table.replace(/_/g, ' '), r.action, r.action.replace(/_/g, ' '), r.recordId)).map((r) => (
-              <Fragment key={r.id}>
-                <tr className="click" onClick={() => setOpen(open === r.id ? null : r.id)}>
-                  <td>{fdText(r.at.slice(0, 19).replace('T', ' '))}</td><td>{r.user}</td><td>{r.table.replace(/_/g, ' ')} · {r.action.replace(/_/g, ' ')}</td><td className="muted">{r.recordId.slice(0, 8)}</td>
-                </tr>
-                {open === r.id && <tr><td colSpan={4}><pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(r.detail, null, 2)}</pre></td></tr>}
-              </Fragment>
-            ))}
-          </tbody>
-        </table></div>
+        <DataList rowKey={(r) => String(r.id)} rows={rows.filter((r) => matches(q, r.at, r.user, r.table, r.table.replace(/_/g, ' '), r.action, r.action.replace(/_/g, ' '), r.recordId))}
+          onRowClick={(_, r) => setOpen(open === r.id ? null : r.id)}
+          detail={(r) => open === r.id ? <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(r.detail, null, 2)}</pre> : null}
+          columns={[
+            { key: 'c0', header: 'When', cell: (r) => <>{fdText(r.at.slice(0, 19).replace('T', ' '))}</> },
+            { key: 'c1', header: 'Who', cell: (r) => <>{r.user}</> },
+            { key: 'c2', header: 'What', cell: (r) => <>{r.table.replace(/_/g, ' ')} · {r.action.replace(/_/g, ' ')}</> },
+            { key: 'c3', header: 'Record', className: 'muted', cell: (r) => <>{r.recordId.slice(0, 8)}</> },
+          ]} />
       </FitCard>
     </>
   );
