@@ -483,7 +483,8 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
-  const shownEntries = entries.filter((e) => matches(q, e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  const [draftsOnly, setDraftsOnly] = useState(false);
+  const shownEntries = entries.filter((e) => (!draftsOnly || e.status === 'draft') && matches(q, e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
   const columns: Column<Entry>[] = [
     { key: 'number', header: 'No.', sort: 'number', value: (e) => e.number, cell: (e) => e.number ?? '—' },
     { key: 'date', header: 'Date', sort: 'date', value: (e) => e.date, cell: (e) => fd(e.date) },
@@ -546,6 +547,7 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
     <>
       <h1 className="sronly">Journal</h1>
       <ListBar query={q} onQuery={setQ} what="journal entries" tip="Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.">
+        <Toggle checked={draftsOnly} onChange={setDraftsOnly} label="Drafts only" labelFirst />
         <button className="btn" disabled={!can('entries.write') || chosen.length === 0}
           title={!can('entries.write') ? 'Your role cannot change entries' : chosen.length === 0 ? 'Select drafts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
           onClick={() => setChanging(true)}>Change account{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
@@ -557,7 +559,7 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
       <div className="sronly" role="status" aria-live="polite">{chosen.length > 1 ? `${chosen.length} drafts selected` : ''}</div>
       <FitCard>
         <DataTable table={table} rowKey={(e) => e.id} multiselectable
-          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : 'No entries yet. Create your first one.'}
+          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : draftsOnly && entries.length > 0 ? 'No drafts waiting.' : 'No entries yet. Create your first one.'}
           isSelected={(e) => open === e.id || sel.includes(e.id)}
           rowProps={() => ({ onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
           onRowClick={pick} />

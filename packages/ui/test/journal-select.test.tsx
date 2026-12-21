@@ -76,3 +76,31 @@ test('a draft the engine refuses stays as it was and is named, while the others 
   assert.ok(after.find((e) => e.memo === 'alpha edited').lines.every((l: any) => l.accountId !== w.acct('6200')), 'alpha untouched');
   assert.ok(after.find((e) => e.memo === 'beta').lines.some((l: any) => l.accountId === w.acct('6200')), 'beta changed');
 });
+
+test('"Drafts only" hides every posted entry, works with the search, and says so when nothing is waiting', async (t) => {
+  const w = await start(t, { name: 'Drafts Co' });
+  for (const [d, m] of [['2026-05-01', 'alpha'], ['2026-05-02', 'bravo'], ['2026-05-03', 'charlie']] as const) await draft(w, d, m, '1000');
+  const bravo = (await entries()).find((e) => e.memo === 'bravo');
+  await api('POST', `/api/entries/${bravo.id}/post`);
+  await w.go('Accounting', 'Journal');
+  await shown('charlie');
+  const memos = () => [...document.querySelectorAll('.scrolltable tbody tr td:nth-child(3)')].map((c) => c.textContent).sort();
+  assert.deepEqual(memos(), ['alpha', 'bravo', 'charlie']);
+  const toggle = () => screen.getByRole('switch', { name: 'Drafts only' }) as HTMLElement;
+  assert.equal(toggle().getAttribute('aria-checked'), 'false');
+  await w.user.click(toggle());
+  assert.equal(toggle().getAttribute('aria-checked'), 'true');
+  assert.deepEqual(memos(), ['alpha', 'charlie'], 'the posted entry is hidden');
+  // with a search: both apply
+  await w.user.type(screen.getByLabelText('Search journal entries'), 'alp');
+  assert.deepEqual(memos(), ['alpha']);
+  await w.user.clear(screen.getByLabelText('Search journal entries'));
+  await w.user.click(toggle());
+  assert.deepEqual(memos(), ['alpha', 'bravo', 'charlie'], 'off again: everything is back');
+  // post the rest: with the toggle on there is nothing waiting, and the list says so
+  for (const e of (await entries()).filter((x) => x.status === 'draft')) await api('POST', `/api/entries/${e.id}/post`);
+  await w.go('Accounting', 'Periods'); await w.go('Accounting', 'Journal');
+  await shown('charlie');
+  await w.user.click(toggle());
+  await shown('No drafts waiting.');
+});
