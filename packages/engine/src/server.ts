@@ -676,6 +676,7 @@ export function createApp(workspace: Workspace, opts: {
       if (method === 'POST' && m[2] === 'close') return withSafetyCopy(service, 'year_close', () => service.closeFiscalYear(y));
       if (method === 'POST' && m[2] === 'reopen') return service.reopenFiscalYear(y, body);
     }
+    if (method === 'POST' && path === '/api/books/accept-checkpoints') return service.acceptOutsideCheckpoints(body, reqConfirm);
     if (method === 'GET' && path === '/api/books/check') {
       const r = service.checkBooks() as { ok: boolean; checks: { id: string; name: string; ok: boolean; detail: string }[] };
       const line = backupCheck(workspace.auto.status());

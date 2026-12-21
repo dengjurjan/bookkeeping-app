@@ -279,6 +279,46 @@ export function createService(
     return { problem: problems.length ? problems.slice(0, 3).join('; ') : null, count: seals.length };
   }
 
+  /**
+   * The owner accepts the file as it stands. For a file that was moved to another computer: the notes kept outside it were signed with that other
+   * computer's key, so they cannot be proved genuine here. This is allowed only when nothing contradicts the file: the whole chain still adds up,
+   * every note (signed by this computer or not) still sits exactly where it says in the chain, so does the keychain's memory of the newest one,
+   * and every closed month still holds what was sealed. Then the owner gives their own password and a reason; the acceptance is written into the
+   * audit trail, and fresh notes and seals are made with this computer's key. A note that DOES contradict the file is real evidence and is never accepted.
+   */
+  function acceptOutsideCheckpoints(input: unknown, confirm?: string | null) {
+    requirePerm('users.manage');
+    const { reason } = validate(reopenInput, input);
+    const store = opts.checkpoints;
+    if (!store) throw new ApiError(409, 'no_checkpoints', 'This setup keeps no checkpoints outside the company file, so there is nothing to accept.');
+    if (checkAnchors().problem === null && checkSeals().problem === null) throw new ApiError(409, 'nothing_to_accept', 'Nothing needs accepting: the checkpoints kept outside the company file agree with it.');
+    const chain = auditChain();
+    if (chain.problem) throw new ApiError(409, 'audit_chain_broken', `The audit trail inside the file does not add up (${chain.problem}), so it cannot be accepted. Restore a good backup.`);
+    const notes = store.load();
+    for (const c of notes) {
+      const have = chainHashAt(c.rows);
+      if (have === null) throw new ApiError(409, 'contradicted', `The audit trail was cut short: ${c.rows} records were written down on ${c.at.slice(0, 10)} but the file has fewer. That is not a moved file, so it cannot be accepted. Find the newer copy, or restore a good backup.`);
+      if (have !== c.head) throw new ApiError(409, 'contradicted', `The audit trail was rewritten: record ${c.rows} is not the one written down on ${c.at.slice(0, 10)}. That is not a moved file, so it cannot be accepted. Restore a good backup.`);
+    }
+    const kept = store.newestKept();
+    if (kept) {
+      const have = chainHashAt(kept.rows);
+      if (have === null || have !== kept.head) throw new ApiError(409, 'contradicted', `The keychain remembers ${kept.rows} records that this file does not have, so it cannot be accepted. Find the newer copy, or restore a good backup.`);
+    }
+    const seals = store.loadSeals();
+    for (const sl of seals) {
+      const st = db.prepare('SELECT status FROM periods WHERE key = ?').get(sl.period) as Row | undefined;
+      if (st?.status !== 'closed' || periodFingerprint(sl.period) !== sl.fingerprint)
+        throw new ApiError(409, 'contradicted', `${sl.period} no longer holds what was sealed when it was closed, so the file cannot be accepted. Restore a good backup.`);
+    }
+    confirmSelf(confirm, 'accept_outside_checkpoints');
+    tx(() => log('company_file', '1', 'accept_outside_checkpoints', { reason, notes: notes.length, notesNotSignedHere: notes.filter((c) => !c.genuine).length, seals: seals.length, sealsNotSignedHere: seals.filter((c) => !c.genuine).length }));
+    store.forgetNotes();
+    for (const sl of seals) store.saveSeal(sl.period, sl.fingerprint, sl.at);
+    anchorAudit();
+    return { accepted: true as const };
+  }
+
   /** Writes down where the chain stands now, but only when the newest checkpoint still holds (a damaged trail is never blessed). */
   let writesSinceAnchor = 0;
   function anchorAudit(whole = false): void {
@@ -2073,7 +2113,7 @@ export function createService(
     trialBalance, incomeStatement, balanceSheet, generalLedger,
     as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, endDeviceSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, confirmSelf, listUsers, createUser, updateUser, setPassword, setAutoSignIn,
     listFiscalYears, previewYearClose, closeFiscalYear, reopenFiscalYear,
-    checkBooks,
+    checkBooks, acceptOutsideCheckpoints,
     ...sales.api,
     ...payables.api,
     ...controlClearing.api,

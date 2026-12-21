@@ -19,6 +19,8 @@ export type CheckpointStore = {
   loadSeals(): { period: string; fingerprint: string; at: string; genuine: boolean }[];
   saveSeal(period: string, fingerprint: string, at: string): void;
   dropSeal(period: string): void;
+  /** Forgets the notes and the keychain's memory of the newest one, but not the month seals: the owner has accepted the file as it stands (a moved file), and fresh notes follow. */
+  forgetNotes(): void;
   /** Forgets them all (the company file was deleted, so a new one of the same name starts clean). */
   clear(): void;
 };
@@ -80,6 +82,7 @@ export function createCheckpointStore(dataDir: string, file: string, secrets?: S
       writeSeals(list);
     },
     dropSeal(period) { writeSeals(readSeals().filter((c) => c.period !== period)); },
+    forgetNotes() { try { rmSync(listPath, { force: true }); } catch { /* ignore */ } try { secrets?.delete(markSecret); } catch { /* ignore */ } },
     clear() { try { rmSync(sealsPath, { force: true }); } catch { /* ignore */ } try { rmSync(listPath, { force: true }); } catch { /* ignore */ } try { secrets?.delete(markSecret); } catch { /* ignore */ } },
     newestKept() {
       try { const raw = secrets?.get(markSecret); const v = raw ? JSON.parse(raw) : null; return v && Number.isInteger(v.rows) && typeof v.head === 'string' ? { rows: v.rows, head: v.head } : null; } catch { return null; }
