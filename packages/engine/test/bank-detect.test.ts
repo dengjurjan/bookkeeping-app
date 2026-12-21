@@ -101,3 +101,16 @@ test('a file name alone can say card, issuer and digits', () => {
   const h = readHints('Date,Description,Amount\n', 'Amex_card_x4321_statement.csv');
   assert.deepEqual(h, { kind: 'card', institution: 'American Express', last4: '4321' });
 });
+
+test('every other bank, cash, card and liability account stays choosable, so a statement read as the wrong kind can still be put on the right account', async () => {
+  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30' });
+  svc.createAccount({ code: '2310', name: 'Test Card 4444', type: 'liability' });
+  const csv = await svc.detectStatement({ filename: 'checking_x1234.csv', csv: BANK_CSV }) as any;
+  const settings = svc.getSettings() as any;
+  const control = [settings.receivablesAccountId, settings.depositsAccountId, settings.payablesAccountId, settings.prepaymentsAccountId];
+  const all = [...csv.candidates, ...csv.others];
+  assert.equal(new Set(all.map((a: any) => a.id)).size, all.length, 'no account is in both lists');
+  assert.ok(csv.others.some((a: any) => a.type === 'liability' && a.code === '2310'), 'a card is offered even though this reads as a bank statement');
+  assert.ok(csv.others.every((a: any) => ['asset', 'liability'].includes(a.type) && !control.includes(a.id)));
+  assert.ok(all.some((a: any) => a.type === 'asset'));
+});

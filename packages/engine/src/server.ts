@@ -615,6 +615,7 @@ export function createApp(workspace: Workspace, opts: {
     if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})\/allowed$/)) && method === 'PUT') return service.aiSetAllowed(m[1], body);
     if (method === 'GET' && path === '/api/accounts') return service.listAccounts();
     if (method === 'POST' && path === '/api/accounts') return service.createAccount(body);
+    if (method === 'POST' && path === '/api/accounts/renumber') return service.renumberAccounts(body, reqConfirm, () => { const r = workspace.backupNow(); service.logFileEvent('backup', { file: r.file }); });
     if ((m = path.match(/^\/api\/accounts\/([\w-]{1,64})$/))) {
       if (method === 'PUT') return service.updateAccount(m[1], body);
       if (method === 'DELETE') return service.deleteAccount(m[1]);

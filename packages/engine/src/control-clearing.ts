@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
+import { chartWidth, codeAt } from './codes.ts';
 import { controlClearingInput, type ControlClearingInput, formatDocNumber, isoDate, parseAmount, toCanonical, voidDocInput } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
@@ -108,13 +109,18 @@ export function createControlClearing(ctx: ClearingCtx) {
     }
     return t;
   }
-  const clearingAccount = (side: Side) => db.prepare('SELECT id, code, name, type, archived FROM accounts WHERE code = ?').get(SIDE[side].clearingCode) as Row | undefined;
+  /** The clearing account's code at the chart's width: 4990 in a 4-digit chart, 49900000 in an 8-digit one. */
+  const clearingCodeOf = (side: Side) => codeAt(Number(SIDE[side].clearingCode), chartWidth(db));
+  /** By its code, or, if the person gave it another code, by its name and type. */
+  const clearingAccount = (side: Side) =>
+    (db.prepare('SELECT id, code, name, type, archived FROM accounts WHERE code = ?').get(clearingCodeOf(side))
+      ?? db.prepare('SELECT id, code, name, type, archived FROM accounts WHERE name = ? AND type = ? AND archived = 0').get(SIDE[side].clearingName, SIDE[side].clearingType)) as Row | undefined;
   /** Why the clearing account cannot be used, or null: the code belongs to something else. */
   function clearingConflict(side: Side): string | null {
     const s = SIDE[side];
     const a = clearingAccount(side);
     if (a && (a.type !== s.clearingType || a.archived === 1))
-      return `Account code ${s.clearingCode} is already used for "${a.name}" (${a.archived === 1 ? 'archived' : a.type}). Moving a hand-posted balance needs ${s.clearingCode} for "${s.clearingName}", so rename or renumber that account first.`;
+      return `Account code ${a.code} is already used for "${a.name}" (${a.archived === 1 ? 'archived' : a.type}). Moving a hand-posted balance needs ${clearingCodeOf(side)} for "${s.clearingName}", so rename or renumber that account first.`;
     return null;
   }
 
@@ -148,7 +154,7 @@ export function createControlClearing(ctx: ClearingCtx) {
       side, controlAccount: { id: ca.id as string, code: ca.code as string, name: ca.name as string },
       ledger: toCanonical(lg), subledger: toCanonical(ow), unassigned: toCanonical(lg - ow),
       handLines: lines, lastHandDate: lastHandDate(side),
-      clearingAccount: { code: s.clearingCode, name: s.clearingName, exists: !!acc, problem: clearingConflict(side) },
+      clearingAccount: { code: acc?.code ?? clearingCodeOf(side), name: s.clearingName, exists: !!acc, problem: clearingConflict(side) },
       today: today(),
     };
   }
@@ -249,7 +255,7 @@ export function createControlClearing(ctx: ClearingCtx) {
       row('control', `${s.what[0].toUpperCase()}${s.what.slice(1)} in the ledger`, lg, ledgerAfter),
       { ...row('subledger', side === 'receivable' ? 'Owed by customers (invoices less unused credits)' : 'Owed to vendors (bills less unused credits)', ow, ownedAfter), same: ownedAfter - ow === amount },
       { ...row('unassigned', side === 'receivable' ? 'On receivables but owned by no customer' : 'On payables but owed to no vendor', lg - ow, ledgerAfter - ownedAfter), same: ledgerAfter - ownedAfter === lg - ow - amount },
-      row('clearing', `Clearing account ${s.clearingCode} (nets to nothing)`, norm(-clearingBefore), norm(-clearingAfter)),
+      row('clearing', `Clearing account ${acc?.code ?? clearingCodeOf(side)} (nets to nothing)`, norm(-clearingBefore), norm(-clearingAfter)),
       row('assets', 'Total assets', tb.assets, ta.assets),
       row('liabilities', 'Total liabilities', tb.liabilities, ta.liabilities),
       row('equity', 'Total equity', tb.equity, ta.equity),
@@ -345,7 +351,7 @@ export function createControlClearing(ctx: ClearingCtx) {
       const unownedBefore = ledger(side) - owned(side);
       const number = nextNumber(); const text = labelOf(number); const id = randomUUID();
       let acc = clearingAccount(side);
-      if (!acc) { ctx.createAccount({ code: s.clearingCode, name: s.clearingName, type: s.clearingType }); acc = clearingAccount(side)!; }
+      if (!acc) { ctx.createAccount({ code: clearingCodeOf(side), name: s.clearingName, type: s.clearingType }); acc = clearingAccount(side)!; }
       const clearingId = acc.id as string;
       const o = ctx.ops();
       const memo = `Balance brought forward from hand-posted entries (${text})`;

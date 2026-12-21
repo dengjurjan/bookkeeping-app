@@ -23,6 +23,7 @@ import { CanContext, Login, Recover, Users, useCan } from './Auth.tsx';
 import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
+import { RenumberAccounts } from './RenumberAccounts.tsx';
 import { ProfileScreen } from './Profile.tsx';
 import { keepLabelsTied } from './labels.ts';
 import { ChooseCompany, CompanyFiles, CompanyScreen } from './Company.tsx';
@@ -928,6 +929,8 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [open, setOpen] = useState<string | null>(null);
   useOverlayExit({ onExit }, adding || open);
   const [showArchived, setShowArchived] = useState(false);
+  const [renumbering, setRenumbering] = useState(false);
+  const owner = useCan()('users.manage');
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
   const add = async () => {
     setError(null); setIssues([]);
@@ -946,8 +949,11 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <h1 className="sronly">Accounts</h1>
-      <ListBar query={q} onQuery={setQ} what="accounts" tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history." />
+      <ListBar query={q} onQuery={setQ} what="accounts" tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.">
+        {owner && <button type="button" className="btn" onClick={() => setRenumbering(true)}>Renumber accounts…</button>}
+      </ListBar>
       <Notify kind="err" message={error} />
+      {renumbering && <RenumberAccounts onClose={() => setRenumbering(false)} onDone={onChanged} />}
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
         <DataList rowKey={(a) => a.id} rows={shown} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
           columns={[

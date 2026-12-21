@@ -91,11 +91,15 @@ export function merchantKey(description: string): string {
   return words.slice(0, 2).join(' ');
 }
 
+import { scaleStart, widthOfCodes } from './codes.ts';
+
 const BLOCKS: Record<NewAccountProposal['type'], [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
 
-/** The first free code in the type's usual block, in steps of 10 so there is room between accounts. Numbers already used by the books or by this batch are skipped. */
+/** The first free code in the type's usual block, in steps of 10 so there is room between accounts. Numbers already used by the books or by this batch are skipped.
+ *  The block follows the chart's width: in a chart of 8-digit codes the asset block is 10000000 to 19999999. */
 export function nextCode(type: NewAccountProposal['type'], used: Set<string>): string {
-  const [lo, hi] = BLOCKS[type];
+  const w = widthOfCodes(used);
+  const [lo, hi] = BLOCKS[type].map((n, i) => (i === 0 ? scaleStart(n, w) : scaleStart(n + 1, w) - 1)) as [number, number];
   for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
   for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
   return `${hi}.${used.size}`; // a block that is completely full: still unique, and the person can rename it

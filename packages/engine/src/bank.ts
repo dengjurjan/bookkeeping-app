@@ -149,7 +149,8 @@ export function createBank(ctx: BankCtx) {
       const control = new Set([st.receivablesAccountId, st.depositsAccountId, st.payablesAccountId, st.prepaymentsAccountId]);
       const accounts = (db.prepare("SELECT id, code, name, type, cash_flow FROM accounts WHERE archived = 0 AND type IN ('asset', 'liability') ORDER BY code").all() as Row[])
         .filter((a) => !control.has(a.id)).map((a) => ({ id: a.id as string, code: a.code as string, name: a.name as string, type: a.type as string, cashFlow: (a.cash_flow ?? null) as string | null }));
-      const answer = (hints: StatementHints) => ({ ...hints, candidates: rankAccounts(hints, accounts), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' });
+      // every other bank, cash, card or loan account stays choosable: a statement can be read as the wrong kind, and a person may know better
+      const answer = (hints: StatementHints) => { const candidates = rankAccounts(hints, accounts); const taken = new Set(candidates.map((c) => c.id)); return ({ ...hints, candidates, others: accounts.filter((a) => !taken.has(a.id)).map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type })), suggestedName: suggestedAccountName(hints), suggestedType: hints.kind === 'card' ? 'liability' : 'asset' }); };
       // the rules missed the bank or the digits: ask the on-device model, and keep only what the statement's own words confirm
       if (!text || (rules.institution && rules.last4)) return Promise.resolve(answer(rules));
       return askAboutStatement(ctx.appleAllowed(), text.slice(0, 3200)).then((m) => answer(addModelHints(rules, m, text, filename)), () => answer(rules));

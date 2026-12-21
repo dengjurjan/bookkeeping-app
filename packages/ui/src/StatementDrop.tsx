@@ -5,6 +5,7 @@
 // and the import wizard starts with the file and the account already chosen. The person can still change the account there.
 import { useState } from 'react';
 import { Modal, ModalActions } from './Modal.tsx';
+import { Combobox } from './Combobox.tsx';
 import { api, type Account } from './api.ts';
 import { toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
@@ -12,13 +13,19 @@ import { useCan } from './Auth.tsx';
 type Detect = {
   kind: 'bank' | 'card'; institution: string | null; last4: string | null; suggestedName: string; suggestedType: 'asset' | 'liability';
   candidates: { id: string; code: string; name: string; type: string; score: number; reason: string }[];
+  /** every other bank, cash, card or liability account: the statement may have been read as the wrong kind */
+  others?: { id: string; code: string; name: string; type: string }[];
 };
 export type StatementStart = { file: File; accountId: string; account?: Account };
 
 const BLOCKS: Record<'asset' | 'liability' | 'revenue' | 'expense', [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
-/** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). */
+/** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). The block follows the
+ *  width of the chart's codes: in a chart of 8-digit codes the asset block is 10000000 to 19999999. */
 export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
-  const [lo, hi] = BLOCKS[type];
+  let w = 4;
+  for (const c of used) if (/^[0-9]+$/.test(c) && c.length <= 9 && c.length > w) w = c.length;
+  const k = 10 ** (w - 4);
+  const lo = BLOCKS[type][0] * k, hi = (BLOCKS[type][1] + 1) * k - 1;
   for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
   for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
   return `${hi}.${used.size}`;
@@ -84,25 +91,23 @@ function AccountChoice({ file, d, canCreate, onClose, onPick }: { file: File; d:
   const best = d.candidates[0]!.score > 0 && d.candidates[0]!.score > (d.candidates[1]?.score ?? 0) ? d.candidates[0]!.id : '';
   const [choice, setChoice] = useState<string>(best);
   const what = d.kind === 'card' ? 'card' : 'bank account';
+  const assets = (d.others ?? []).filter((c) => c.type === 'asset');
+  const liabs = (d.others ?? []).filter((c) => c.type === 'liability');
+  const picked = d.candidates.find((c) => c.id === choice);
   return (
     <Modal title="Which account is this statement for?" onClose={onClose} dismissible={false}>
       <form id="statement-account-form" onSubmit={(e) => { e.preventDefault(); if (choice) onPick(choice); }}>
         <p className="muted" style={{ marginTop: 0 }}>“{file.name}” looks like a statement for a {what}{d.institution ? ` at ${d.institution}` : ''}{d.last4 ? `, number ending ${d.last4}` : ''}. More than one account could be it.</p>
-        <div role="radiogroup" aria-label="Account" style={{ display: 'grid', gap: 6 }}>
-          {d.candidates.map((c) => (
-            <label key={c.id} className="row" style={{ gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="radio" name="acct" checked={choice === c.id} onChange={() => setChoice(c.id)} />
-              <span>{c.code} · {c.name}</span>
-              {c.score > 0 && <span className="chip posted">{c.id === best ? 'Best match' : 'Possible match'}{c.reason ? `: ${c.reason}` : ''}</span>}
-            </label>
-          ))}
-          {canCreate && (
-            <label className="row" style={{ gap: 8, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="radio" name="acct" checked={choice === 'new'} onChange={() => setChoice('new')} />
-              <span>None of these: create “{d.suggestedName}”</span>
-            </label>
-          )}
-        </div>
+        <Combobox value={choice} onChange={(v) => setChoice(v)} ariaLabel="Account" width={420}>
+          <option value="" disabled>Choose an account…</option>
+          {d.candidates.length > 0 && <optgroup label={`Likely ${d.kind === 'card' ? 'cards' : 'bank accounts'}`}>
+            {d.candidates.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}{c.score > 0 ? ` (${c.id === best ? 'best match' : 'possible match'})` : ''}</option>)}
+          </optgroup>}
+          {assets.length > 0 && <optgroup label="Bank, cash and other assets">{assets.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}</optgroup>}
+          {liabs.length > 0 && <optgroup label="Credit cards and other liabilities">{liabs.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}</optgroup>}
+          {canCreate && <optgroup label="Not listed"><option value="new">Create “{d.suggestedName}”</option></optgroup>}
+        </Combobox>
+        {picked && picked.score > 0 && picked.reason && <p className="muted" style={{ margin: '8px 0 0' }}>{picked.id === best ? 'Best match' : 'Possible match'}: {picked.reason}</p>}
         <ModalActions>
           <button data-icon="x" title="Cancel" aria-label="Cancel" type="button" className="btn cancel" onClick={onClose}>Cancel</button><span className="spacer" />
           <button type="submit" form="statement-account-form" className="btn primary" disabled={!choice}>Continue</button>

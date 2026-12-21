@@ -50,6 +50,7 @@ import {
 
 export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
+import { chartWidth, padCode, scaleStart, MAX_WIDTH, MIN_WIDTH } from './codes.ts';
 import type { CheckpointStore } from './checkpoints.ts';
 import type { SecretStore } from './secrets.ts';
 import { createMicrosoftClient, type MicrosoftClient } from './mail-microsoft.ts';
@@ -916,6 +917,62 @@ export function createService(
     return accountFromRow(r);
   }
 
+  /**
+   * Renumbering the whole chart to one width (4 digits to 8). Nothing is stored by code, only by account, so history, balances, reports and the month seals
+   * are untouched; only the codes change. By default each numeric code is padded on the right with zeros (1100 to 11000000), which keeps the order and the
+   * meaning of the first digit. `changes` sets a code by hand. Without `apply` it only returns the plan; with it, the plan must have no problems, the owner
+   * confirms with the password, a safety backup is made, every code is changed in one step, and one audit record lists the old and new codes.
+   */
+  function renumberAccounts(input: unknown, confirm?: string | null, beforeApply?: () => void) {
+    requirePerm('users.manage');
+    const body = (input ?? {}) as { width?: unknown; changes?: unknown; apply?: unknown; reason?: unknown };
+    const width = body.width === undefined ? 8 : Number(body.width);
+    if (!Number.isInteger(width) || width < MIN_WIDTH || width > MAX_WIDTH) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'width', message: `A whole number from ${MIN_WIDTH} to ${MAX_WIDTH}` }]);
+    const chosen = new Map<string, string>();
+    if (body.changes !== undefined) {
+      if (!Array.isArray(body.changes)) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'changes', message: 'A list of { id, code }' }]);
+      for (const c of body.changes as { id?: unknown; code?: unknown }[]) {
+        if (typeof c?.id !== 'string' || typeof c?.code !== 'string') throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'changes', message: 'A list of { id, code }' }]);
+        chosen.set(c.id, c.code.trim());
+      }
+    }
+    const accts = db.prepare('SELECT id, code, name, type, archived FROM accounts ORDER BY code').all() as { id: string; code: string; name: string; type: string; archived: number }[];
+    for (const id of chosen.keys()) if (!accts.some((a) => a.id === id)) throw new ApiError(404, 'not_found', 'One of the accounts to renumber does not exist');
+    const rows = accts.map((a) => {
+      const hand = chosen.get(a.id);
+      const padded = padCode(a.code, width);
+      const newCode = hand !== undefined ? hand : padded;
+      const how = hand !== undefined ? 'chosen' : padded === null ? 'needs' : padded === a.code ? 'same' : 'padded';
+      return { id: a.id, code: a.code, name: a.name, type: a.type, archived: a.archived === 1, newCode, how, problem: null as string | null };
+    });
+    const count = new Map<string, number>();
+    for (const r of rows) if (r.newCode) count.set(r.newCode, (count.get(r.newCode) ?? 0) + 1);
+    for (const r of rows) {
+      if (!r.newCode) r.problem = `Needs a code of ${width} digits by hand`;
+      else if (!new RegExp(`^[0-9]{${width}}$`).test(r.newCode)) r.problem = `Must be exactly ${width} digits`;
+      else if ((count.get(r.newCode) ?? 0) > 1) r.problem = `${r.newCode} would be used by more than one account`;
+    }
+    const problems = rows.filter((r) => r.problem).length;
+    const changed = rows.filter((r) => r.newCode !== r.code).length;
+    if (body.apply !== true) return { width, rows, problems, changed, applied: false as const };
+
+    if (problems) throw new ApiError(422, 'renumber_blocked', `${problems} account${problems === 1 ? '' : 's'} still need${problems === 1 ? 's' : ''} a valid ${width}-digit code. Nothing was changed.`);
+    if (!changed) throw new ApiError(409, 'nothing_to_change', `Every account already has a ${width}-digit code.`);
+    const { reason } = validate(reopenInput, { reason: body.reason });
+    confirmSelf(confirm, 'renumber_accounts');
+    beforeApply?.();
+    tx(() => {
+      const set = db.prepare('UPDATE accounts SET code = ? WHERE id = ?');
+      const moving = rows.filter((r) => r.newCode !== r.code);
+      // out of the way first (to a code nobody has), so no two accounts ever hold the same code at any moment, even when two swap
+      let p = 'RN'; while (accts.some((a) => a.code.startsWith(`${p}-`))) p += 'N';
+      moving.forEach((r, i) => set.run(`${p}-${i}`, r.id));
+      for (const r of moving) set.run(r.newCode, r.id);
+      log('accounts', 'all', 'renumber', { reason, width, count: moving.length, changes: moving.map((r) => ({ id: r.id, before: r.code, after: r.newCode })) });
+    });
+    return { width, rows: rows.map((r) => ({ ...r, code: r.newCode! })), problems: 0, changed, applied: true as const };
+  }
+
   function updateAccount(id: string, input: unknown) {
     requirePerm('accounts.write');
     const before = requireAccount(id);
@@ -1430,7 +1487,7 @@ export function createService(
     const find = (name: string, type: string) =>
       (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
     const make = (name: string, type: 'asset' | 'liability' | 'expense', startCode: number) => {
-      let code = startCode;
+      let code = scaleStart(startCode, chartWidth(db));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
       const id = insertAccount({ code: String(code), name, type });
       log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the sales features' });
@@ -1452,7 +1509,7 @@ export function createService(
     const find = (name: string, type: string) =>
       (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
     const make = (name: string, type: 'asset' | 'liability', startCode: number) => {
-      let code = startCode;
+      let code = scaleStart(startCode, chartWidth(db));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
       const id = insertAccount({ code: String(code), name, type });
       log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the payables features' });
@@ -1803,7 +1860,7 @@ export function createService(
     tx(() => {
       let acc = db.prepare("SELECT id FROM accounts WHERE type = 'equity' AND archived = 0 AND lower(name) = 'retained earnings'").get() as Row | undefined;
       if (!acc) {
-        let code = 3100;
+        let code = scaleStart(3100, chartWidth(db));
         while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
         const id = insertAccount({ code: String(code), name: 'Retained Earnings', type: 'equity' });
         log('accounts', id, 'create', { code: String(code), name: 'Retained Earnings', reason: 'default retained earnings account' });
@@ -2102,7 +2159,7 @@ export function createService(
   as(SEED_OWNER_ID, () => { seedIfEmpty(); if (!taxReturn.isReturn()) { ensureRetainedEarnings(); ensureSalesAccounts(); ensurePayablesAccounts(); } });
 
   return {
-    getSettings, updateSettings, listAccounts, createAccount, updateAccount, setTaxCategory,
+    getSettings, updateSettings, listAccounts, createAccount, updateAccount, renumberAccounts, setTaxCategory,
     taxReturn: taxReturn.read, setFilingStatus: taxReturn.setFilingStatus, setFiler: taxReturn.setFiler, removeSpouse: taxReturn.removeSpouse, linkCompany: taxReturn.linkCompany, unlinkCompany: taxReturn.unlinkCompany,
     listTaxFacts: taxReturn.listFacts, recordTaxDocument: taxReturn.recordDocument, listTaxBlockers: taxReturn.listBlockers, setAsideTaxBlocker: taxReturn.setAsideBlocker, requireTaxDocumentAccess: taxReturn.requireDocumentAccess, confirmTaxFacts: taxReturn.confirmFacts, listTaxDocuments: taxReturn.listDocuments, setTaxFact: taxReturn.setFact, removeTaxFact: taxReturn.removeFact, taxYearReport: tax.taxYearReport, taxEntries: tax.taxEntries, taxDocument: tax.taxDocument,
     requireTaxExport: () => { requirePerm('data.export'); },
