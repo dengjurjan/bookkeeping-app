@@ -124,3 +124,19 @@ test('a viewer on Bank: no import, no decisions, and the engine refuses the same
   assert.equal(code, 'forbidden');
   assert.equal((await lines(st.id))[0].state, 'new');
 });
+
+test('a card file with a transaction date and a clearing date is read by the clearing date, which is the one a statement follows (synthetic rows)', async (t) => {
+  const w = await start(t);
+  const CARD = ['Transaction Date,Clearing Date,Description,Merchant,Category,Type,Amount (USD),Purchased By',
+    '05/30/2026,06/01/2026,TEST SHOP,Test Shop,Shopping,Purchase,12.34,Test Person',
+    '06/02/2026,06/03/2026,TEST CAFE,Test Cafe,Food,Purchase,5.00,Test Person',
+    '06/10/2026,06/10/2026,PAYMENT,Test Bank,Payment,Payment,-17.34,Test Person'].join('\n');
+  await newMenu(w, 'Bank statement import');
+  await shown('Import a statement');
+  await w.pick('Account', /^2300 /);
+  await w.user.upload(document.querySelector('input[type=file]') as HTMLInputElement, csvFile('card.csv', CARD));
+  await screen.findByText('How to read the file');
+  const dateField = (await screen.findByText('Date', { selector: 'label' })).parentElement as HTMLElement;
+  const box = within(dateField).getByRole('combobox') as HTMLElement;
+  assert.match(box.textContent || (box as HTMLInputElement).value || box.getAttribute('aria-label') || box.outerHTML, /Column 2 · Clearing Date/, 'the clearing date column is chosen, not the first date column');
+});

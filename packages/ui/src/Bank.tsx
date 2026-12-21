@@ -72,7 +72,8 @@ function dateOrderOf(values: string[]): 'ymd' | 'dmy' | 'mdy' | null {
 function guessMapping(rows: string[][], card = false): BankMappingInput {
   const head = (rows[0] ?? []).map((h) => h.toLowerCase());
   const find = (...w: string[]) => head.findIndex((h) => w.some((x) => h.includes(x)));
-  const date = find('date', 'datum', 'fecha');
+  // when a file has both, the date the bank counted it (clearing, posting) is the one a statement follows, not the date it was bought
+  const date = [find('clearing', 'posting', 'posted', 'booking', 'buchung'), find('date', 'datum', 'fecha')].find((i) => i >= 0) ?? -1;
   const desc = find('descr', 'text', 'detail', 'memo', 'payee', 'merchant', 'narrat', 'reference');
   const bal = find('balance', 'saldo');
   const out = find('debit', 'withdraw', 'paid out', 'money out', 'ausgang', 'out');
