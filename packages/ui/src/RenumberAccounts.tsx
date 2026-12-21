@@ -1,5 +1,5 @@
 // "Renumber accounts": move the whole chart to one code width (4 digits to 8). Nothing is stored by code, only by account, so history and balances
-// do not change. Each numeric code is padded with zeros by default (1100 becomes 11000000); any line can be set by hand. The engine makes the plan
+// do not change. Zeros go in after the first two digits by default (1010 becomes 10000010); any line can be set by hand. The engine makes the plan
 // (and re-checks it when it is applied), so what is shown here is exactly what will happen.
 import { useEffect, useState } from 'react';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -47,7 +47,7 @@ export function RenumberAccounts({ onClose, onDone }: { onClose: () => void; onD
     <Modal title="Renumber accounts" wide dismissible={false} onClose={onClose}>
       <p className="sub" style={{ marginTop: 0 }}>
         Moves every account to a code of {WIDTH} digits, so there is room to grow. Your entries, balances and reports do not change: they follow the account, not its number.
-        Each code is padded with zeros (1100 becomes 11000000), which keeps the order. Change any line you like; nothing happens until you press the button below.
+        Zeros go in after the first two digits (1010 becomes 10000010), which keeps the order. Change any line you like; nothing happens until you press the button below.
         A backup copy of the file is made first, and the change is written to the audit trail.
       </p>
       <Notify kind="err" message={error} />

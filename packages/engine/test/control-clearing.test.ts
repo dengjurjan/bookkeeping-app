@@ -423,15 +423,15 @@ test('in a chart renumbered to 8 digits the clearing account is found and made a
   const h1 = w.handPost('receivable', '2026-02-10', '1000');
   w.svc.renumberAccounts({ width: 8, apply: true, reason: 'wide codes please' });
   const o = w.svc.controlClearingOptions('receivable') as any;
-  assert.equal(o.clearingAccount.code, '49900000');
+  assert.equal(o.clearingAccount.code, '49000090');
   assert.equal(o.clearingAccount.problem, null);
   const done = w.svc.createControlClearing({ side: 'receivable', date: '2026-06-15', mode: 'lines', lineIds: [h1.lineId], reason: 'Brought forward from the old books', documents: [w.doc(w.alice.id, '1000')] }) as any;
   assert.equal(done.status, 'posted');
   const codes = w.svc.listAccounts().map((a) => a.code);
-  assert.ok(codes.includes('49900000'), 'the clearing account was made at 8 digits');
+  assert.ok(codes.includes('49000090'), 'the clearing account was made at 8 digits');
   assert.ok(!codes.includes('4990'), 'and no 4-digit one');
   assert.ok(codes.every((c) => /^[0-9]{8}$/.test(c)), 'every account in the chart is still 8 digits');
   const again = w.svc.controlClearingOptions('receivable') as any;
-  assert.equal(again.clearingAccount.code, '49900000');
+  assert.equal(again.clearingAccount.code, '49000090');
   w.healthy();
 });

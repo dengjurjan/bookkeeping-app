@@ -50,7 +50,7 @@ import {
 
 export { ApiError } from './errors.ts';
 import { ApiError } from './errors.ts';
-import { chartWidth, padCode, scaleStart, MAX_WIDTH, MIN_WIDTH } from './codes.ts';
+import { chartWidth, codeAt, padCode, MAX_WIDTH, MIN_WIDTH } from './codes.ts';
 import type { CheckpointStore } from './checkpoints.ts';
 import type { SecretStore } from './secrets.ts';
 import { createMicrosoftClient, type MicrosoftClient } from './mail-microsoft.ts';
@@ -919,8 +919,8 @@ export function createService(
 
   /**
    * Renumbering the whole chart to one width (4 digits to 8). Nothing is stored by code, only by account, so history, balances, reports and the month seals
-   * are untouched; only the codes change. By default each numeric code is padded on the right with zeros (1100 to 11000000), which keeps the order and the
-   * meaning of the first digit. `changes` sets a code by hand. Without `apply` it only returns the plan; with it, the plan must have no problems, the owner
+   * are untouched; only the codes change. By default each numeric code gets zeros after its first two digits (1010 to 10000010), which keeps the order and the
+   * meaning of the first digits. `changes` sets a code by hand. Without `apply` it only returns the plan; with it, the plan must have no problems, the owner
    * confirms with the password, a safety backup is made, every code is changed in one step, and one audit record lists the old and new codes.
    */
   function renumberAccounts(input: unknown, confirm?: string | null, beforeApply?: () => void) {
@@ -1487,7 +1487,7 @@ export function createService(
     const find = (name: string, type: string) =>
       (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
     const make = (name: string, type: 'asset' | 'liability' | 'expense', startCode: number) => {
-      let code = scaleStart(startCode, chartWidth(db));
+      let code = Number(codeAt(startCode, chartWidth(db)));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
       const id = insertAccount({ code: String(code), name, type });
       log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the sales features' });
@@ -1509,7 +1509,7 @@ export function createService(
     const find = (name: string, type: string) =>
       (db.prepare('SELECT id FROM accounts WHERE type = ? AND archived = 0 AND lower(name) = ?').get(type, name.toLowerCase()) as Row | undefined)?.id as string | undefined;
     const make = (name: string, type: 'asset' | 'liability', startCode: number) => {
-      let code = scaleStart(startCode, chartWidth(db));
+      let code = Number(codeAt(startCode, chartWidth(db)));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
       const id = insertAccount({ code: String(code), name, type });
       log('accounts', id, 'create', { code: String(code), name, reason: 'needed by the payables features' });
@@ -1860,7 +1860,7 @@ export function createService(
     tx(() => {
       let acc = db.prepare("SELECT id FROM accounts WHERE type = 'equity' AND archived = 0 AND lower(name) = 'retained earnings'").get() as Row | undefined;
       if (!acc) {
-        let code = scaleStart(3100, chartWidth(db));
+        let code = Number(codeAt(3100, chartWidth(db)));
         while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(code))) code++;
         const id = insertAccount({ code: String(code), name: 'Retained Earnings', type: 'equity' });
         log('accounts', id, 'create', { code: String(code), name: 'Retained Earnings', reason: 'default retained earnings account' });

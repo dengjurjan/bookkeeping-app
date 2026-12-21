@@ -30,6 +30,8 @@ test('the plan pads every numeric code to 8 digits, and changes nothing until it
   assert.equal(plan.changed, before.length);
   const r = plan.rows.find((x: any) => x.id === acct('1100'));
   assert.deepEqual([r.code, r.newCode, r.how], ['1100', '11000000', 'padded']);
+  const cash = plan.rows.find((x: any) => x.code === '1010');
+  if (cash) assert.equal(cash.newCode, '10000010', 'the zeros go in after the first two digits');
   assert.deepEqual(codes(), before, 'a plan changes nothing');
 });
 
@@ -109,6 +111,9 @@ test('after the renumbering the codes the program proposes follow the chart: 8 d
   assert.equal(nextCode('expense', new Set(['10000000'])), '60000000');
   assert.equal(nextCode('asset', new Set(['1000'])), '1010', 'a 4-digit chart still gets 4-digit codes');
   assert.equal(padCode('1100', 8), '11000000');
+  assert.equal(padCode('1010', 8), '10000010');
+  assert.equal(padCode('4990', 8), '49000090');
+  assert.equal(padCode('4990', 6), '490090');
   assert.equal(padCode('4990.3', 8), null);
   assert.equal(padCode('123456789', 8), null);
 });

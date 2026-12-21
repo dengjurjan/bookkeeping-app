@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { chartWidth, scaleStart } from './codes.ts';
+import { chartWidth, codeAt } from './codes.ts';
 import {
   addDays, applyBillInput, billInput, billPaymentInput, computeDocument, customerInput, daysBetween, formatDocNumber, isoDate, parseAmount, toCanonical,
   billWriteOffSettingsInput, vendorCreditInput, vendorRefundInput, voidDocInput, writeOffInput,
@@ -700,7 +700,7 @@ export function createPayables(ctx: PayablesCtx) {
     let accountId = v.accountId;
     if (v.createAccount) {
       if (db.prepare("SELECT 1 FROM accounts WHERE type = 'revenue' AND archived = 0 AND lower(name) = 'debt forgiveness income'").get()) throw refuse(409, 'writeoff_account_exists', 'An account with that name already exists. Choose it from the list.');
-      let n = scaleStart(4900, chartWidth(db));
+      let n = Number(codeAt(4900, chartWidth(db)));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(n))) n++;
       accountId = ctx.createAccount({ code: String(n), name: 'Debt Forgiveness Income', type: 'revenue' }).id;
     }

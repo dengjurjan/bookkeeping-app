@@ -4,7 +4,7 @@
 import type { ZodType } from 'zod';
 import type { Db } from './db.ts';
 import { ApiError } from './errors.ts';
-import { chartWidth, scaleStart } from './codes.ts';
+import { chartWidth, codeAt } from './codes.ts';
 import { allowanceAdjustInput, allowanceSettingsInput, formatPpmAsPercent, parseAmount, parsePercentToPpm, scaleRound, toCanonical } from '../../shared/src/index.ts';
 import { ALLOWANCE_BUCKETS } from './allowance-schema.ts';
 
@@ -64,7 +64,7 @@ export function createAllowance(c: Omit<AllowanceCtx, 'accountsLike'>) {
     if (v.createAccount && v.accountId) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accountId', message: 'Choose an account or ask for a new one, not both' }]);
     if (v.createAccount && ctx.accountsLike().length) throw refuse(409, 'allowance_account_exists', 'An allowance account with that name already exists. Choose it from the list.');
     if (v.createAccount) {
-      let n = scaleStart(1190, chartWidth(db));
+      let n = Number(codeAt(1190, chartWidth(db)));
       while (db.prepare('SELECT 1 FROM accounts WHERE code = ?').get(String(n))) n++;
       v.accountId = ctx.createAccount({ code: String(n), name: 'Allowance for Doubtful Accounts', type: 'asset' }).id;
     }
