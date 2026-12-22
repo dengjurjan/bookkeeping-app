@@ -18,6 +18,8 @@
 export type AcctRef = { id: string; code: string; name: string; type: string; archived: boolean; control: boolean };
 export type WaitingLine = { id: string; date: string; description: string; amount: bigint; accountId: string };
 export type History = { description: string; accountId: string; /** money came in (true) or went out (false): the same shop is a purchase one way and a refund the other */ inbound: boolean };
+/** A posted entry that already moves this line's amount between two of the person's own accounts, near this line's date: the same transfer seen from the other statement. */
+export type Twin = { number: number | null; date: string; between: string };
 export type Candidate = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string };
 
 /** A person-defined rule, as the engine hands it over: already in the person's order, amounts as the books store them (millionths, a size). */
@@ -115,6 +117,8 @@ export type SuggestInput = {
   rules?: SuggestRule[];
   /** answers from the on-device model for lines the rules could not place (already checked by ai-suggest) */
   ai?: Map<string, { accountId: string; why: string }>;
+  /** lines whose transfer is already in the books as an entry (made from another statement), by line id */
+  twins?: Map<string, Twin>;
 };
 
 export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccounts: NewAccountProposal[]; /** lines nothing recognised: the ones worth asking the model about */ unplaced: string[] } {
@@ -153,6 +157,13 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
   };
 
   const proposals: Proposal[] = lines.map((l): Proposal => {
+    const p = propose1(l);
+    const t = input.twins?.get(l.id);
+    if (!t || p.action === 'match') return p;
+    return { ...p, confidence: 'low', reason: `Possibly a duplicate: entry #${t.number ?? 'draft'} of ${t.date} already moves this amount between ${t.between}. Check it before creating another. ${p.reason}` };
+  });
+
+  function propose1(l: WaitingLine): Proposal {
     const base = { source: 'rules' as 'rules' | 'apple', lineId: l.id, rule: null as Proposal['rule'], match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
     const own = (id: string) => id !== l.accountId;
 
@@ -194,6 +205,17 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
       if (hit) return { ...base, action: 'entry', accountId: hit.id, reason: `The description mentions ${d}, which is in the name of ${hit.code} ${hit.name}: a transfer between your accounts`, confidence: 'high' };
     }
 
+    // 3b. money into a CARD (a liability) is never income: it is a payment toward the card, from one of the person's own bank accounts, or a refund of an expense
+    const onCard = accounts.find((a) => a.id === l.accountId)?.type === 'liability';
+    if (onCard && l.amount > 0n && /\b(payment|autopay|auto pay|thank you|ach deposit|e-?payment)\b/i.test(l.description)) {
+      const banks = usable.filter((a) => own(a.id) && a.type === 'asset').sort((a, b) => a.code.localeCompare(b.code));
+      if (banks.length) {
+        const b = banks[0]!;
+        return { ...base, action: 'entry', accountId: b.id, confidence: 'low',
+          reason: banks.length === 1 ? `A payment toward the card, not income: it came from ${b.code} ${b.name}` : `A payment toward the card, not income. It came from one of your bank accounts (${banks.length} could have): ${b.code} ${b.name} is only the first, so check which one paid it` };
+      }
+    }
+
     // 4. a plain-words category
     const found = CATEGORIES.find((c) => c.words.test(l.description));
     const cat = found && (l.amount > 0n ? found.whenIn : found.whenOut) ? { ...found, ...(l.amount > 0n ? found.whenIn : found.whenOut)! } : found;
@@ -211,13 +233,14 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
     unplaced.push(l.id);
 
     // 6. nothing recognised: an Uncategorized account, existing or new, for the direction of the money
-    const income = l.amount > 0n;
+    // (money into a card that is no payment is a refund or credit, which reduces an expense, so it is not income either)
+    const income = l.amount > 0n && accounts.find((a) => a.id === l.accountId)?.type !== 'liability';
     const label = income ? 'Uncategorized income' : 'Uncategorized expense';
     const have = usable.find((a) => typeOk(a, income ? 'income' : 'expense') && /uncategori[sz]ed|suspense/i.test(a.name));
     if (have) return { ...base, action: 'entry', accountId: have.id, reason: 'Nothing in the description says what this is; parked in your uncategorized account to sort out later', confidence: 'low' };
     const np = propose(income ? 'revenue' : 'expense', label);
     return { ...base, action: 'entry', newAccountKey: np.key, reason: 'Nothing in the description says what this is; a new uncategorized account is proposed to hold it until you decide', confidence: 'low' };
-  });
+  }
 
   return { proposals, newAccounts: [...newAccounts.values()], unplaced };
 }

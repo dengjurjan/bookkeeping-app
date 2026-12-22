@@ -88,3 +88,26 @@ test('a page code after the amount does not hide the transaction', () => {
   const rows = textLines([['01/02', '01/05', 'TEST CAFE OHIO OH RESTAURANTS', '$30.00', '00000000', '-', '123456', '-', '0002', '-', '0005', '-', '2'], ['01/03', '01/05', 'TEST SHOP OH RETAIL PURCHASES', '$5.00']]);
   assert.deepEqual(rows, ['01/02 01/05 TEST CAFE OHIO OH RESTAURANTS $30.00', '01/03 01/05 TEST SHOP OH RETAIL PURCHASES $5.00']);
 });
+
+// Suggestions for a card: money into a card is a payment toward it (from a bank account) or a refund, never income. SYNTHETIC.
+import { suggest, type AcctRef } from '../src/bank-suggest.ts';
+test('a payment into a card is proposed against a bank account, a plain credit against an expense, never income', () => {
+  const acct = (id: string, code: string, name: string, type: string): AcctRef => ({ id, code, name, type, archived: false, control: false });
+  const accounts = [acct('card', '20000010', 'Test Card', 'liability'), acct('bank', '10000001', 'Test Bank', 'asset'), acct('inc', '40000010', 'Uncategorized income', 'revenue'), acct('exp', '60000010', 'Uncategorized expense', 'expense')];
+  const line = (id: string, description: string) => ({ id, date: '2026-01-20', description, amount: 100000000n, accountId: 'card' });
+  const r = suggest({ lines: [line('a', 'PAYMENT THANK YOU'), line('b', 'ZZQ Adjustment Credit')], accounts, matches: new Map(), history: [] });
+  assert.equal(r.proposals[0]!.accountId, 'bank');
+  assert.match(r.proposals[0]!.reason, /not income/);
+  assert.equal(r.proposals[1]!.accountId, 'exp');
+});
+
+test('a transfer already in the books from the other statement is flagged as a possible duplicate', () => {
+  const acct = (id: string, code: string, name: string, type: string): AcctRef => ({ id, code, name, type, archived: false, control: false });
+  const accounts = [acct('bank', '10000001', 'Test Bank', 'asset'), acct('card', '20000010', 'Test Card', 'liability'), acct('exp', '60000010', 'Uncategorized expense', 'expense')];
+  const line = { id: 'a', date: '2026-01-20', description: 'TEST EPAYMENT ACH PMT', amount: -5000000000n, accountId: 'bank' };
+  const twins = new Map([['a', { number: 70, date: '2026-01-18', between: '20000010 Test Card and 10000000 Checking Account' }]]);
+  const withTwin = suggest({ lines: [line], accounts, matches: new Map(), history: [], twins }).proposals[0]!;
+  assert.match(withTwin.reason, /^Possibly a duplicate: entry #70 of 2026-01-18/);
+  assert.equal(withTwin.confidence, 'low');
+  assert.doesNotMatch(suggest({ lines: [line], accounts, matches: new Map(), history: [] }).proposals[0]!.reason, /duplicate/);
+});

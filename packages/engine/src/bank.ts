@@ -14,7 +14,7 @@ import { parseCsv } from './dataio.ts';
 import { readOfx, OfxProblem, type OfxStatement } from './bank-ofx.ts';
 import { extractPdfTable, extractPdfTableAsync, PdfProblem, type PdfTable } from './pdf-text.ts';
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
-import { suggest, type Candidate, type SuggestRule } from './bank-suggest.ts';
+import { suggest, type Candidate, type SuggestRule, type Twin } from './bank-suggest.ts';
 import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
 import { bankRuleInput, bankRuleOrderInput, parseAmount, bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
 
@@ -742,19 +742,36 @@ export function createBank(ctx: BankCtx) {
       if (c.length === 1) taken.add(c[0]!.id);
       matches.set(l.id, c);
     }
+    // a transfer between two of the person's own accounts shows on both statements; the first import made an entry, so the second must not make another
+    const twins = new Map<string, Twin>();
+    const typeOf = new Map(accounts.map((a) => [a.id, a]));
+    for (const l of lines) {
+      const mag = l.amount < 0n ? -l.amount : l.amount;
+      const found = (db.prepare(`SELECT e.id, e.number, e.date FROM journal_entries e
+        WHERE e.status = 'posted' AND e.reversal_of IS NULL AND abs(julianday(e.date) - julianday(?)) <= 5
+          AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)
+          AND (SELECT COUNT(*) FROM journal_lines x WHERE x.entry_id = e.id) = 2
+          AND NOT EXISTS (SELECT 1 FROM bank_lines bl WHERE bl.entry_id = e.id AND bl.account_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM journal_lines x WHERE x.entry_id = e.id AND x.debit != ? AND x.credit != ?)
+        ORDER BY abs(julianday(e.date) - julianday(?)) LIMIT 5`).all(l.date, l.accountId, Number(mag), Number(mag), l.date) as Row[]);
+      for (const e of found) {
+        const accts = (db.prepare('SELECT account_id FROM journal_lines WHERE entry_id = ?').all(e.id) as Row[]).map((r) => typeOf.get(r.account_id as string)).filter(Boolean) as { code: string; name: string; type: string }[];
+        if (accts.length === 2 && accts.every((a) => a.type === 'asset' || a.type === 'liability')) { twins.set(l.id, { number: (e.number as number | null) ?? null, date: e.date as string, between: `${accts[0]!.code} ${accts[0]!.name} and ${accts[1]!.code} ${accts[1]!.name}` }); break; }
+      }
+    }
     const history = (db.prepare(`SELECT l.description, CAST(l.amount AS TEXT) AS amount, (SELECT jl.account_id FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id != l.account_id LIMIT 1) AS account_id
       FROM bank_lines l WHERE l.state = 'drafted' AND l.entry_id IS NOT NULL`).all() as Row[]).filter((h) => h.account_id).map((h) => ({ description: h.description as string, accountId: h.account_id as string, inbound: num(h.amount) > 0n }));
     // the plain rules first; the lines they could not place are the ones worth putting to Apple's on-device model
     const rules = loadRules();
-    const first = suggest({ lines, accounts, matches, history, rules });
+    const first = suggest({ lines, accounts, matches, history, rules, twins });
     const unplaced = new Set(first.unplaced);
-    return { lines, accounts, matches, history, rules, ask: lines.filter((l) => unplaced.has(l.id)) };
+    return { lines, accounts, matches, history, rules, twins, ask: lines.filter((l) => unplaced.has(l.id)) };
   }
   type Gathered = ReturnType<typeof gatherForProposals>;
 
   /** The rules run again with whatever the model answered, and the result is shaped for the screen. */
   function finishProposals(g: Gathered, ai: AiOutcome) {
-    const out = suggest({ lines: g.lines, accounts: g.accounts, matches: g.matches, history: g.history, rules: g.rules, ...(ai.picks.size ? { ai: ai.picks } : {}) });
+    const out = suggest({ lines: g.lines, accounts: g.accounts, matches: g.matches, history: g.history, rules: g.rules, twins: g.twins, ...(ai.picks.size ? { ai: ai.picks } : {}) });
     const byId = new Map(g.lines.map((l) => [l.id, l]));
     return {
       newAccounts: out.newAccounts,
