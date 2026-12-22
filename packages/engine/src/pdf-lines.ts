@@ -34,6 +34,7 @@ export type LinesRead = {
 const AMT = String.raw`\(?[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d*)\.\d{2}\)?-?(?:\s?CR)?`; // \"12.34\", \"1,234.56\" and \".32\" (some banks leave the 0 off)
 const MD = String.raw`\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?`;
 const TAIL_DATE_AMT = new RegExp(String.raw`^(?<desc>.+?)\s+(?<date>${MD})\s+(?<amt>${AMT})$`);
+const HEAD2_DATE_AMT = new RegExp(String.raw`^(?<d1>${MD})\*?\s+(?<d2>${MD})\*?\s+(?<desc>.+?)\s+(?<amt>${AMT})$`); // transaction date, posting date, description, amount
 const HEAD_DATE_AMT = new RegExp(String.raw`^(?<date>${MD})\*?\s+(?<desc>.+?)\s+(?<amt>${AMT})$`);
 const SECTION_IN = /\b(credits?|deposits?|additions?|money in|payments? (?:and|&) credits|payments received)\b/i;
 const SECTION_OUT = /\b(debits?|withdrawals?|checks?|purchases?|subtractions?|money out|fees?|charges?|payments? (?:made|sent))\b/i;
@@ -46,7 +47,9 @@ const isNeg = (a: string) => /^\(.*\)$/.test(a) || a.startsWith('-') || a.endsWi
 const signedPlain = (a: string) => (isNeg(a) ? '-' : '') + plain(a);
 
 /** Plain-text lines of the whole document, top to bottom. */
-export function textLines(lines: string[][]): string[] { return lines.map((l) => clean(l.join(' '))).filter(Boolean); }
+/** A page code some statements print down the side of a page ("00000000 - 040859 - 0002 - 0005 - 2"): on the same row as a transaction it would sit after the amount. */
+const PAGE_CODE = /\s+\d{6,}(?:\s+-\s+\d+){2,}\s*$/;
+export function textLines(lines: string[][]): string[] { return lines.map((l) => clean(l.join(' ')).replace(PAGE_CODE, '')).filter(Boolean); }
 
 function period(lines: string[]): { from: string; to: string } | null {
   const D = String.raw`(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})`;
@@ -66,8 +69,8 @@ function hints(lines: string[]): StatementHints {
   const find = (rx: RegExp) => { for (const l of lines) { const m = rx.exec(l); if (m) return { m, source: clean(m[0]) }; } return null; };
   const open = find(new RegExp(String.raw`(?:last statement|previous (?:statement )?balance|beginning balance|opening balance|balance forward)\s+(?:${MD}\s+)?(${AMT})`, 'i'));
   const close = find(new RegExp(String.raw`(?:this statement|ending balance|closing balance|new balance|statement balance)\s+(?:${MD}\s+)?(${AMT})`, 'i'));
-  const cr = find(new RegExp(String.raw`(?:(\d+)\s+)?(?:other\s+)?(?:total\s+)?(?:credits|deposits(?: and other credits)?)\s+(${AMT})`, 'i'));
-  const dr = find(new RegExp(String.raw`(?:(\d+)\s+)?(?:other\s+)?(?:total\s+)?(?:debits|withdrawals(?: and other debits)?)\s+(${AMT})`, 'i'));
+  const cr = find(new RegExp(String.raw`(?:(?<![\d/])(\d+)\s+)?(?:other\s+)?(?:total\s+)?(?:credits|deposits(?: and other credits)?)\s+(${AMT})`, 'i'));
+  const dr = find(new RegExp(String.raw`(?:(?<![\d/])(\d+)\s+)?(?:other\s+)?(?:total\s+)?(?:debits|withdrawals(?: and other debits)?)\s+(${AMT})`, 'i'));
   const per = period(lines);
   return {
     opening: open ? { amount: signedPlain(open.m[1]!), source: open.source } : null,
@@ -97,26 +100,30 @@ function placeYear(md: string, per: { from: string; to: string } | null): string
 // (Payments, Credits, New Charges, Fees, Interest Charged) are told apart by their headings, and each one's printed total must be reproduced.
 const cents = (plainAmount: string): bigint => { const neg = plainAmount.startsWith('-'); const v = BigInt(plainAmount.replace(/^-/, '').replace('.', '')); return neg ? -v : v; };
 const money = (c: bigint) => `${c < 0n ? '-' : ''}${(c < 0n ? -c : c) / 100n}.${String((c < 0n ? -c : c) % 100n).padStart(2, '0')}`;
-type CardSection = 'payments' | 'credits' | 'charges' | 'fees' | 'interest';
+type CardSection = 'payments' | 'credits' | 'charges' | 'cash' | 'fees' | 'interest';
+const COMBINED_HEAD = /^payments?,? credits?,? (?:and|&) adjustments$/i; // one section holding both payments and credits
 const CARD_HEADINGS: [RegExp, CardSection][] = [
   [/^payments?(?: amount| details)?$/i, 'payments'], [/^credits?(?: amount| details)?$/i, 'credits'], [/^new charges(?: amount| details)?$/i, 'charges'],
-  [/^fees(?: amount| details)?$/i, 'fees'], [/^interest charged(?: amount| details)?$/i, 'interest'],
+  [/^fees(?: amount| details)?$/i, 'fees'], [COMBINED_HEAD, 'payments'], [/^cash\s*\/?\s*atm transactions$|^cash advances$/i, 'cash'], [/^(?:purchases|transactions)$/i, 'charges'], [/^interest charged(?: amount| details)?$/i, 'interest'],
 ];
 const CARD_END = /^(about trailing interest|interest charge calculation|important notices?|\d{4} fees and interest totals|year-to-date fees|rewards summary|miles|how we calculate)/i;
-const SECTION_NAME: Record<CardSection, string> = { payments: 'Payments', credits: 'Credits', charges: 'New Charges', fees: 'Fees', interest: 'Interest Charged' };
+const SECTION_NAME: Record<CardSection, string> = { payments: 'Payments', credits: 'Credits', charges: 'New Charges', cash: 'Cash Advances', fees: 'Fees', interest: 'Interest Charged' };
 
 /** True for a card statement: it prints a previous balance and a new balance, and says something is due. */
 function looksLikeCard(h: StatementHints, lines: string[]): boolean {
-  return !!h.opening && !!h.closing && /previous\s+balance/i.test(h.opening.source) && /new\s+balance/i.test(h.closing.source) && lines.some((l) => /\b(minimum payment|payment due)\b/i.test(l));
+  return !!h.opening && !!h.closing && /previous\s+balance/i.test(h.opening.source) && /(?:new|statement)\s+balance/i.test(h.closing.source) && lines.some((l) => /\b(minimum payment|payment due)\b/i.test(l));
 }
 
 function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
   const rows: string[][] = [];
-  const bySection: Record<CardSection, { sum: bigint; n: number }> = { payments: { sum: 0n, n: 0 }, credits: { sum: 0n, n: 0 }, charges: { sum: 0n, n: 0 }, fees: { sum: 0n, n: 0 }, interest: { sum: 0n, n: 0 } };
+  const bySection: Record<CardSection, { sum: bigint; n: number }> = { payments: { sum: 0n, n: 0 }, credits: { sum: 0n, n: 0 }, charges: { sum: 0n, n: 0 }, cash: { sum: 0n, n: 0 }, fees: { sum: 0n, n: 0 }, interest: { sum: 0n, n: 0 } };
   const unplaced: string[] = [];
   const totals: Partial<Record<CardSection, { sum: bigint; source: string }>> = {};
   const addTotal = (k: CardSection, amt: string, source: string) => { totals[k] = { sum: (totals[k]?.sum ?? 0n) + cents(signedPlain(amt)), source: totals[k] ? `${totals[k]!.source}; ${source}` : source }; };
   const A = `(${AMT})`;
+  const per = period(lines);
+  // a statement that lists payments and credits together (one section, one total) has its summary's Payments and Credits lines add up into one printed total
+  const combined = lines.some((l) => COMBINED_HEAD.test(l));
   let section: CardSection | null = null;
   let detailSeen = false;
   let pending: { date: string; desc: string; from: string; left: number } | null = null;
@@ -126,7 +133,9 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
   const place = (iso: string, desc: string, amt: string) => {
     const printed = signedPlain(amt); // as printed: a payment or credit is negative
     const c = cents(printed);
-    if (section) { bySection[section].sum += c; bySection[section].n++; }
+    // cash/ATM lines hold both the advance taken (plus) and what repaid it (minus): the repayment is a credit, like the summary's "Credits"
+    const into: CardSection | null = section === 'cash' && c < 0n ? 'payments' : section;
+    if (into) { bySection[into].sum += c; bySection[into].n++; }
     rows.push([iso, clean(desc), c < 0n ? plain(amt) : `-${plain(amt)}`]); // ledger side: a charge is minus, a payment or credit plus
   };
   for (const line of lines) {
@@ -134,34 +143,40 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
     if (head) { flush(); section = head[1]; detailSeen = true; continue; }
     if (CARD_END.test(line) || SECTION_END.test(line)) { flush(); section = null; }
     // printed totals
+    let m0: RegExpExecArray | null;
     if (!detailSeen) {
       take('payCredits', new RegExp(String.raw`\bpayments\/credits\s+${A}`, 'i'), line);
-      take('charges', new RegExp(String.raw`\bnew charges\s+${A}`, 'i'), line);
+      take('charges', new RegExp(String.raw`\b(?:new charges|purchases)\s+${A}`, 'i'), line);
+      m0 = new RegExp(String.raw`\bcash advances\s+${A}$`, 'i').exec(line); if (m0) addTotal('cash', m0[1]!, clean(m0[0]));
       take('fees', new RegExp(String.raw`\bfees\s+${A}$`, 'i'), line);
-      take('interest', new RegExp(String.raw`\binterest charged\s+${A}$`, 'i'), line);
+      take('interest', new RegExp(String.raw`\binterest(?: charged)?\s+${A}$`, 'i'), line);
       let m = new RegExp(String.raw`^payments\s+${A}$`, 'i').exec(line); if (m) addTotal('payments', m[1]!, clean(m[0]));
-      m = new RegExp(String.raw`^credits\s+(?:[^$]*?\s)?${A}$`, 'i').exec(line); if (m) addTotal('credits', m[1]!, clean(m[0]));
+      // (the box beside the summary can put its words in front of the line, so "credits" need not be the first word)
+      m = new RegExp(combined ? String.raw`(?:^|\s)credits\s+${A}$` : String.raw`^credits\s+(?:[^$]*?\s)?${A}$`, 'i').exec(line); if (m) addTotal(combined ? 'payments' : 'credits', m[1]!, clean(m[0]));
     }
     let m = new RegExp(String.raw`^total new charges\s+${A}$`, 'i').exec(line); if (m && !totals.charges) totals.charges = { sum: cents(signedPlain(m[1]!)), source: clean(m[0]) };
+    m = new RegExp(String.raw`\btotal transactions\s+${A}$`, 'i').exec(line); if (m) addTotal('charges', m[1]!, clean(m[0])); // one per card holder
     m = new RegExp(String.raw`^total fees for this period\s+${A}$`, 'i').exec(line); if (m && !totals.fees) totals.fees = { sum: cents(signedPlain(m[1]!)), source: clean(m[0]) };
     m = new RegExp(String.raw`^total interest charged for this period\s+${A}$`, 'i').exec(line); if (m && !totals.interest) totals.interest = { sum: cents(signedPlain(m[1]!)), source: clean(m[0]) };
     if (!section) continue;
-    const e = HEAD_DATE_AMT.exec(line);
+    // two dates (transaction, then posting): the posting date is the one inside the billing cycle, and the one the bank's own records use
+    const e = HEAD2_DATE_AMT.exec(line) ?? HEAD_DATE_AMT.exec(line);
     if (e?.groups) {
       flush();
-      const { date, desc, amt } = e.groups as { date: string; desc: string; amt: string };
-      const iso = placeYear(date, null);
+      const { desc, amt } = e.groups as { desc: string; amt: string };
+      const date = e.groups.d2 ?? e.groups.date!;
+      const iso = placeYear(date, per);
       if (!/[A-Za-z]{3}/.test(desc) || /^(?:total|balance)\b/i.test(desc)) continue;
       if (!iso) { unplaced.push(line); continue; }
       place(iso, desc, amt);
       continue;
     }
-    const start = new RegExp(String.raw`^(?<date>${MD})\*?\s+(?<desc>.*[A-Za-z]{3}.*)$`).exec(line);
-    if (start?.groups) { flush(); pending = { date: start.groups.date!, desc: start.groups.desc!, from: line, left: 8 }; continue; }
+    const start = new RegExp(String.raw`^(?<date>${MD})\*?\s+(?:(?<d2>${MD})\*?\s+)?(?<desc>.*[A-Za-z]{3}.*)$`).exec(line);
+    if (start?.groups) { flush(); pending = { date: start.groups.d2 ?? start.groups.date!, desc: start.groups.desc!, from: line, left: 8 }; continue; }
     if (pending) {
       const tail = new RegExp(String.raw`(?:^|\s)${A}$`).exec(line);
       if (tail && !/^(?:total|balance|continued)\b/i.test(line)) {
-        const iso = placeYear(pending.date, null);
+        const iso = placeYear(pending.date, per);
         if (iso) place(iso, pending.desc, tail[1]!); else unplaced.push(pending.from);
         pending = null;
       } else if (--pending.left <= 0) flush();
@@ -175,10 +190,12 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
   });
   // the account summary printed on the first page must itself add up to the new balance
   const op = h.opening && cents(signedPlain(h.opening.amount)), cl = h.closing && cents(signedPlain(h.closing.amount));
-  const { payCredits, charges, fees, interest } = summary;
+  const { charges, fees, interest } = summary;
+  // payments and credits printed as one figure, or as two lines ("Payments", "Credits") that add up
+  const payCredits = summary.payCredits ?? (totals.payments ? { v: totals.payments.sum + (totals.credits?.sum ?? 0n), source: [totals.payments.source, totals.credits?.source].filter(Boolean).join('; ') } : undefined);
   if (op !== null && cl !== null && op !== null && payCredits && charges && fees && interest) {
     const pc = payCredits.v < 0n ? -payCredits.v : payCredits.v; // printed with a minus or with "Less"
-    proofs.push({ what: 'Account summary', source: `${h.opening!.source}; ${payCredits.source}; ${charges.source}; ${fees.source}; ${interest.source}; ${h.closing!.source}`, printed: money(cl!), read: money(op! - pc + charges.v + fees.v + interest.v), count: 0 });
+    proofs.push({ what: 'Account summary', source: `${h.opening!.source}; ${payCredits.source}; ${charges.source}; ${fees.source}; ${interest.source}; ${h.closing!.source}`, printed: money(cl!), read: money(op! - pc + charges.v + (totals.cash?.sum ?? 0n) + fees.v + interest.v), count: 0 });
   }
   let closingDate: string | null = null;
   for (const l of lines) { const m = new RegExp(String.raw`\bclosing date\s+(${MD})`, 'i').exec(l); if (m) { closingDate = placeYear(m[1]!, null); if (closingDate) break; } }
