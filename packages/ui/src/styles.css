@@ -84,6 +84,8 @@ button.btn[data-icon="x"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://w
 button.btn[data-icon="refresh"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath transform='translate(0 .95)' d='M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6'/%3E%3C/svg%3E"); }
 button.btn[data-icon="trash"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6'/%3E%3C/svg%3E"); }
 button.btn[data-icon="void"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cpath d='M6.3 6.3l11.4 11.4'/%3E%3C/svg%3E"); }
+.filterbtn { position: relative; display: inline-flex; align-items: center; gap: 6px; --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5h18l-7 8.5V20l-4-2v-4.5L3 5z'/%3E%3C/svg%3E"); }
+.filterbtn::before { content: ''; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
 button.btn[data-icon="plus"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E"); }
 button.btn[data-icon="back"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 12H5M11 6l-6 6 6 6'/%3E%3C/svg%3E"); }
 button.btn[data-icon="undo"] { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath transform='translate(.3 -.45)' d='M9 8H4V3M4 8a9 9 0 1 1-1 8'/%3E%3C/svg%3E"); }
@@ -382,6 +384,8 @@ tr.selected .muted, .comboopt.on .muted { color: color-mix(in srgb, var(--muted)
 .slideout-x:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
 .slideout-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slideout-body { padding: 16px 22px 22px; }
+.slideout.fill { display: flex; flex-direction: column; overflow: hidden; }
+.slideout.fill > .slideout-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 .slideout-head.draft { background: color-mix(in srgb, var(--warn) 9%, var(--bg)); border-bottom-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
 .slideout-head.draft h2, .slideout-head.draft .slideout-x { color: var(--warn); }
@@ -447,7 +451,13 @@ td.inline-ledger table { font-size: 13px; }
 
 /* the row above a list: search left, the page's short help line centered, controls right */
 .listbar { display: grid; grid-template-columns: 1fr minmax(0, 2fr) 1fr; align-items: center; gap: 12px; margin: 0 0 12px; min-height: 34px; }
-.listbar .listsearch { width: 100%; max-width: 260px; justify-self: start; }
+.listbar .listleft { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.listbar .listleft .listsearch { flex: 1; min-width: 0; max-width: 260px; }
+.listbar .listleft > .btn { flex: none; }
+button.btn.filterbtn { border-color: var(--line-ui); background: var(--panel); padding: 6px 12px; }
+button.btn.filterbtn:hover:not(:disabled) { border-color: var(--ink); }
+button.btn.filterbtn.on { border-color: var(--accent); }
+.filterbadge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent, #4c8dff); color: #fff; font-size: 10px; line-height: 16px; font-weight: 700; text-align: center; }
 .listbar .listtip { margin: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .listbar .listright { display: flex; gap: 10px; align-items: center; justify-content: flex-end; }
 

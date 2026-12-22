@@ -8,7 +8,6 @@ import { Modal, ModalActions } from './Modal.tsx';
 import { DateInput, fd, fdText, setDateFormat } from './dates.tsx';
 import { Field } from './Field.tsx';
 import { ReasonModal } from './ReasonModal.tsx';
-import { Toggle } from './Toggle.tsx';
 import { AiSettings } from './AiSettings.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { ExtraCrumbsContext, type ExtraCrumbs } from './Crumbs.tsx';
@@ -23,6 +22,9 @@ import { CanContext, Login, Recover, Users, useCan } from './Auth.tsx';
 import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
+import { FilterButton } from './Filters.tsx';
+import { JournalFilters, NO_JOURNAL_FILTER, journalFilterCount, passesJournalFilter, sideAccounts, sideText, type JournalFilter } from './JournalFilters.tsx';
+import { AccountFilters, NO_FILTER, filterCount, passesFilter, type AccountFilter } from './AccountFilters.tsx';
 import { RenumberAccounts } from './RenumberAccounts.tsx';
 import { ProfileScreen } from './Profile.tsx';
 import { keepLabelsTied } from './labels.ts';
@@ -484,12 +486,15 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
-  const [draftsOnly, setDraftsOnly] = useState(false);
-  const shownEntries = entries.filter((e) => (!draftsOnly || e.status === 'draft') && matches(q, e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  const [jfilter, setJfilter] = useState<JournalFilter>(NO_JOURNAL_FILTER);
+  const [jfiltering, setJfiltering] = useState(false);
+  const shownEntries = entries.filter((e) => passesJournalFilter(e, jfilter) && matches(q, sideAccounts(e, 'from').map((a) => a.code + ' ' + a.name).join(' '), sideAccounts(e, 'to').map((a) => a.code + ' ' + a.name).join(' '), e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
   const columns: Column<Entry>[] = [
     { key: 'number', header: 'No.', sort: 'number', value: (e) => e.number, cell: (e) => e.number ?? '—' },
     { key: 'date', header: 'Date', sort: 'date', value: (e) => e.date, cell: (e) => fd(e.date) },
     { key: 'memo', header: 'Memo', sort: 'text', value: (e) => e.memo, cell: (e) => e.memo || <span className="muted">(no memo)</span> },
+    { key: 'from', header: 'From', sort: 'text', value: (e) => sideText(e, 'from'), cell: (e) => <span title={sideAccounts(e, 'from').map((a) => `${a.code} · ${a.name}`).join('\n')}>{sideText(e, 'from') || <span className="muted">—</span>}</span> },
+    { key: 'to', header: 'To', sort: 'text', value: (e) => sideText(e, 'to'), cell: (e) => <span title={sideAccounts(e, 'to').map((a) => `${a.code} · ${a.name}`).join('\n')}>{sideText(e, 'to') || <span className="muted">—</span>}</span> },
     { key: 'status', header: 'Status', sort: 'text', value: (e) => e.status, cell: (e) => (<>
       <span className={'chip ' + e.status}>{e.status}</span>{' '}
       {e.reversalOf && <span className="chip rev">reversal</span>}
@@ -547,8 +552,7 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   return (
     <>
       <h1 className="sronly">Journal</h1>
-      <ListBar query={q} onQuery={setQ} what="journal entries" tip="Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.">
-        <Toggle checked={draftsOnly} onChange={setDraftsOnly} label="Drafts only" labelFirst />
+      <ListBar query={q} onQuery={setQ} what="journal entries" lead={<FilterButton count={journalFilterCount(jfilter)} open={jfiltering} onClick={() => setJfiltering(!jfiltering)} />} tip="Posted entries are locked. Fix a mistake by reversing the entry and entering a new one.">
         <button className="btn" disabled={!can('entries.write') || chosen.length === 0}
           title={!can('entries.write') ? 'Your role cannot change entries' : chosen.length === 0 ? 'Select drafts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
           onClick={() => setChanging(true)}>Change account{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
@@ -556,11 +560,12 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
           title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
           onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>
       </ListBar>
+      {jfiltering && <JournalFilters entries={entries} filter={jfilter} onChange={setJfilter} onClose={() => setJfiltering(false)} />}
       <Notify kind="err" message={error} />
       <div className="sronly" role="status" aria-live="polite">{chosen.length > 1 ? `${chosen.length} drafts selected` : ''}</div>
       <FitCard>
         <DataTable table={table} rowKey={(e) => e.id} multiselectable
-          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : draftsOnly && entries.length > 0 ? 'No drafts waiting.' : 'No entries yet. Create your first one.'}
+          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : jfilter.statuses.length === 1 && jfilter.statuses[0] === 'draft' && journalFilterCount(jfilter) === 1 && entries.length > 0 ? 'No drafts waiting.' : journalFilterCount(jfilter) > 0 && entries.length > 0 ? 'No entries match the filters.' : 'No entries yet. Create your first one.'}
           isSelected={(e) => open === e.id || sel.includes(e.id)}
           rowProps={() => ({ onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
           onRowClick={pick} />
@@ -928,7 +933,8 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [issues, setIssues] = useState<Issue[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   useOverlayExit({ onExit }, adding || open);
-  const [showArchived, setShowArchived] = useState(false);
+  const [filter, setFilter] = useState<AccountFilter>(NO_FILTER);
+  const [filtering, setFiltering] = useState(false);
   const [renumbering, setRenumbering] = useState(false);
   const owner = useCan()('users.manage');
   const fail = (e: unknown) => { if (e instanceof ApiFailure) { setError(e.message); setIssues(e.issues); } else setError('Unexpected error'); };
@@ -943,16 +949,18 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const codeTaken = form.code.trim() !== '' && accounts.some((a) => a.code === form.code.trim());
   const codeProblem = codeTaken ? `Code ${form.code.trim()} is already used by another account` : undefined;
   const [q, setQ] = useSearch();
-  const shown = accounts.filter((a) => (showArchived || !a.archived) && matches(q, a.code, a.name, a.type));
+  const shown = accounts.filter((a) => passesFilter(a, filter) && matches(q, a.code, a.name, a.type));
+  const nf = filterCount(filter);
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <h1 className="sronly">Accounts</h1>
-      <ListBar query={q} onQuery={setQ} what="accounts" tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.">
+      <ListBar query={q} onQuery={setQ} what="accounts" lead={<FilterButton count={nf} open={filtering} onClick={() => setFiltering(!filtering)} />} tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.">
         {owner && <button type="button" className="btn" onClick={() => setRenumbering(true)}>Renumber accounts…</button>}
       </ListBar>
       <Notify kind="err" message={error} />
+      {filtering && <AccountFilters filter={filter} onChange={setFilter} onClose={() => setFiltering(false)} />}
       {renumbering && <RenumberAccounts onClose={() => setRenumbering(false)} onDone={onChanged} />}
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
         <DataList rowKey={(a) => a.id} rows={shown} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
@@ -963,7 +971,6 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
             { key: 'cashFlow', header: 'Cash flow', cell: (a) => a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow },
             { key: 'tax', header: 'Tax category', cell: (a) => a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span> },
             { key: 'status', header: 'Status', cell: (a) => a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span> },
-            { key: 'archived', header: <Toggle checked={showArchived} onChange={setShowArchived} label="Show archived" />, align: 'right', style: { whiteSpace: 'nowrap' }, cell: () => null },
           ]} />
       </div>
       {open && accounts.find((x) => x.id === open) && (

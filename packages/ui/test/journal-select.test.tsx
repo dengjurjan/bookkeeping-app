@@ -77,7 +77,7 @@ test('a draft the engine refuses stays as it was and is named, while the others 
   assert.ok(after.find((e) => e.memo === 'beta').lines.some((l: any) => l.accountId === w.acct('6200')), 'beta changed');
 });
 
-test('"Drafts only" hides every posted entry, works with the search, and says so when nothing is waiting', async (t) => {
+test('the Status filter "Draft" hides every posted entry, works with the search, and says so when nothing is waiting', async (t) => {
   const w = await start(t, { name: 'Drafts Co' });
   for (const [d, m] of [['2026-05-01', 'alpha'], ['2026-05-02', 'bravo'], ['2026-05-03', 'charlie']] as const) await draft(w, d, m, '1000');
   const bravo = (await entries()).find((e) => e.memo === 'bravo');
@@ -86,10 +86,15 @@ test('"Drafts only" hides every posted entry, works with the search, and says so
   await shown('charlie');
   const memos = () => [...document.querySelectorAll('.scrolltable tbody tr td:nth-child(3)')].map((c) => c.textContent).sort();
   assert.deepEqual(memos(), ['alpha', 'bravo', 'charlie']);
-  const toggle = () => screen.getByRole('switch', { name: 'Drafts only' }) as HTMLElement;
-  assert.equal(toggle().getAttribute('aria-checked'), 'false');
+  assert.equal(screen.queryByRole('switch', { name: 'Drafts only' }), null, 'the old toggle is gone');
+  await w.user.click(screen.getByRole('button', { name: /^Filters/ }));
+  const panel = await screen.findByRole('complementary', { name: 'Filters' });
+  await w.user.click(within(panel).getByRole('button', { name: /^Status/ }));
+  const draftBox = () => within(panel).getByLabelText('Draft') as HTMLInputElement;
+  const toggle = () => draftBox();
+  assert.equal(toggle().checked, false);
   await w.user.click(toggle());
-  assert.equal(toggle().getAttribute('aria-checked'), 'true');
+  assert.equal(toggle().checked, true);
   assert.deepEqual(memos(), ['alpha', 'charlie'], 'the posted entry is hidden');
   // with a search: both apply
   await w.user.type(screen.getByLabelText('Search journal entries'), 'alp');
@@ -101,6 +106,9 @@ test('"Drafts only" hides every posted entry, works with the search, and says so
   for (const e of (await entries()).filter((x) => x.status === 'draft')) await api('POST', `/api/entries/${e.id}/post`);
   await w.go('Accounting', 'Periods'); await w.go('Accounting', 'Journal');
   await shown('charlie');
-  await w.user.click(toggle());
+  await w.user.click(screen.getByRole('button', { name: /^Filters/ }));
+  const panel2 = await screen.findByRole('complementary', { name: 'Filters' });
+  await w.user.click(within(panel2).getByRole('button', { name: /^Status/ }));
+  await w.user.click(within(panel2).getByLabelText('Draft'));
   await shown('No drafts waiting.');
 });

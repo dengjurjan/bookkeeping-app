@@ -18,12 +18,14 @@ export function SlideoutActions({ children }: { children: React.ReactNode }) {
 /**
  * A panel that slides in over the right of the page without moving it; the page stays usable: another row can be opened without closing it.
  * It closes through its own close button or the Escape key (not while a dialog is open over it, and not when Escape was already used, e.g. to close a drop-down list).
+ *  - `fill` (without tabs) makes the body a column that takes the full height, so one part of it can grow to the bottom of the window and scroll inside.
+ *  - `width` overrides the usual 780px (a short panel such as a list of filters).
  *  - `tone` colours the header by state (draft amber, posted green, reversal striped, danger red for something voided).
  *  - With `tabs`, a tab row sits right below the header and the active tab's content (the children) fills a card that takes all the
  *    remaining width and height. The right end of the tab row is the action section: any action button goes there, via <SlideoutActions>.
  */
-export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
-  title: string; tone?: 'draft' | 'posted' | 'reversal' | 'danger'; tabs?: SlideoutTab[]; tab?: string; onTab?: (id: string) => void; onClose: () => void; children: React.ReactNode;
+export function Slideout({ title, tone, tabs, tab, onTab, onClose, width, fill, children }: {
+  width?: number | string; fill?: boolean; title: string; tone?: 'draft' | 'posted' | 'reversal' | 'danger'; tabs?: SlideoutTab[]; tab?: string; onTab?: (id: string) => void; onClose: () => void; children: React.ReactNode;
 }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [presence, setPresence] = useState<HTMLElement | null>(null);
@@ -51,7 +53,7 @@ export function Slideout({ title, tone, tabs, tab, onTab, onClose, children }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return (
-    <aside ref={self} tabIndex={-1} className={'slideout' + (tabs ? ' tabbed' : '')} role="complementary" aria-label={title}>
+    <aside ref={self} tabIndex={-1} className={'slideout' + (tabs ? ' tabbed' : '') + (fill ? ' fill' : '')} style={width ? { width: `min(${typeof width === 'number' ? width + 'px' : width}, 100vw)` } : undefined} role="complementary" aria-label={title}>
       <div className={'slideout-head' + (tone ? ' ' + tone : '')}>
         <div className="slideout-titles">
           <h2 title={title}>{title}</h2>
