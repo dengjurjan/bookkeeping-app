@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { api, type Account, type BankRule } from './api.ts';
 import { Modal, ModalActions } from './Modal.tsx';
 import { Combobox } from './Combobox.tsx';
+import { FitCard } from './FitCard.tsx';
 import { Field, issueAt } from './Field.tsx';
 import { Err, fail, useGet, type Fmt } from './Sales.tsx';
 import { useCan } from './Auth.tsx';
@@ -75,12 +76,12 @@ export function BankRules({ fmt, accounts, onBack }: { fmt: Fmt; accounts: Accou
         <span /><h1 className="sronly">Matching rules</h1>
         <div style={{ textAlign: 'right' }}><button className="btn primary" disabled={!can} title={can ? '' : 'Your role cannot change matching rules'} onClick={() => setEditing('new')}>New rule</button></div>
       </div>
-      <div className="card">
+      <FitCard>
         <p className="muted" style={{ marginTop: 0 }}>A rule suggests an account for a waiting line, by plain words in its description. The rules are tried from the top and the first one that fits wins. A rule only suggests: you still look at every suggestion, and what is made is a <b>draft</b> entry, never a posted one.</p>
         <Err msg={error ?? rules.error} />
         {!rules.data ? <p className="muted">Loading…</p> : list.length === 0 ? <p className="muted">No rules yet. Add one for a shop or payer you see often.</p> :
           <DataTable table={ruleTable} rowKey={(r) => r.id} />}
-      </div>
+      </FitCard>
       {editing && <RuleModal rule={editing === 'new' ? null : editing} accounts={accounts} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); rules.reload(); }} />}
     </div>
   );

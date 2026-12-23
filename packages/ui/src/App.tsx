@@ -1638,8 +1638,9 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
         <button className="btn" disabled={currentFy === undefined || year === currentFy} title={year === currentFy ? 'This is the current fiscal year' : 'Go to the fiscal year that today falls in'} onClick={() => setFy(undefined)}>Current</button></div>
       <p className="sub">Closing a month locks it: nothing can be posted into it. Reopening needs a reason, which is written to the audit trail.</p>
       <Notify kind="err" message={error} />
-      <div className="card">
-        <DataList inline rowKey={(p) => p.key} rows={data.periods}
+      <FiscalYears fmt={fmt} onChanged={() => load(fy)} />
+      <FitCard>
+        <DataList rowKey={(p) => p.key} rows={data.periods}
         columns={[
           { key: 'c0', header: 'Period', cell: (p) => <>{p.key}</> },
           { key: 'c1', header: 'Dates', className: 'muted', cell: (p) => <>{fd(p.start)} to {fd(p.end)}</> },
@@ -1651,8 +1652,7 @@ function Periods({ fmt }: { fmt: (v: string) => string }) {
                       title={!m ? 'Only an owner can close periods' : !p.ended ? 'This period has not ended yet' : p.drafts > 0 ? `${p.drafts} draft ${p.drafts === 1 ? 'entry' : 'entries'} dated here must be posted or deleted first` : ''} onClick={async () => { if (await confirmWithOthers(`Closing ${p.key} stops everyone from posting into it.`, { label: 'Close period' })) void act(() => api('POST', `/api/periods/${p.key}/close`)); }}>Close</button>
                     : <button className="btn" disabled={!m || p.inClosedYear} title={p.inClosedYear ? 'This month belongs to a closed fiscal year. Reopen the fiscal year first.' : ''} onClick={async () => { if (await confirmWithOthers(`Reopening ${p.key} lets anyone post into it again.`, { label: 'Reopen' })) setReopening(p.key); }}>Reopen…</button>}</> },
         ]} />
-      </div>
-      <FiscalYears fmt={fmt} onChanged={() => load(fy)} />
+      </FitCard>
       {reopening && <ReasonModal title={`Reopen ${reopening}`} prompt={`Why reopen ${reopening}?`} confirmLabel="Reopen" onClose={() => setReopening(null)}
         onConfirm={(reason) => { const k = reopening; setReopening(null); void act(() => api('POST', `/api/periods/${k}/reopen`, { reason })); }} />}
     </>
@@ -1671,7 +1671,7 @@ function FiscalYears({ fmt, onChanged }: { fmt: (v: string) => string; onChanged
   useEffect(() => { void load(); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { try { await fn(); await load(); onChanged(); } catch (e) { setError(e instanceof Error ? e.message : 'Failed'); } };
   return (
-    <div className="card" style={{ marginTop: 16 }}>
+    <div className="card">
       <b>Fiscal years</b>
       <p className="muted" style={{ margin: '4px 0 10px' }}>The year-end close moves the year's revenue and expenses into retained earnings with one closing entry, closes the last month, and locks the whole year.</p>
       <Notify kind="err" message={error} />

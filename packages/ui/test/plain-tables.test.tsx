@@ -12,15 +12,14 @@ const PLAIN: Record<string, { count: number; why: string }> = {
   'BillDrop.tsx': { count: 1, why: 'the result log of a drop: several lines of text per file, not a list to sort' },
   'Company.tsx': { count: 1, why: 'key and value: the open company\u2019s name, file and folder' },
   'Dashboard.tsx': { count: 1, why: 'the text version of a chart, in the chart\u2019s own order' },
-  'HandPosted.tsx': { count: 3, why: 'a picker of entries to clear, an editor of who owns each amount, and the before and after proof' },
+  'HandPosted.tsx': { count: 2, why: 'an editor of who owns each amount, and the before and after proof' },
   'Productivity.tsx': { count: 2, why: 'the template line editor, and a viewer of an uploaded file whose columns come from the file' },
   'Purchases.tsx': { count: 6, why: 'bill line editor, apply-to editors, the check detail (key and value) and proof tables with totals rows' },
   'Reconcile.tsx': { count: 2, why: 'the report: a key and value summary, and lines with a total row' },
   'Reports2.tsx': { count: 6, why: 'reports with sections, totals and proof rows' },
   'Sales.tsx': { count: 7, why: 'invoice line editor, apply-to editors, the customer statement and proof tables with totals rows' },
   'TaxYear.tsx': { count: 2, why: 'the entries of a tax year with a total row, and the combined figures by tax category (a column for each company)' },
-  'Mail.tsx': { count: 5, why: 'NOT MIGRATED YET, by choice: the mail intake queues have their own sticky-header layout (mailtable)' },
-  'TaxReturn.tsx': { count: 9, why: 'NOT MIGRATED YET, by choice: tax return screens, whose own tests cannot gate a change here' },
+  'TaxReturn.tsx': { count: 2, why: 'the combined figures by company (with a Together total row) and the calculation, grouped by section' },
 };
 
 test('a raw <table> is only in the files named here, as many as named, each with its reason', () => {

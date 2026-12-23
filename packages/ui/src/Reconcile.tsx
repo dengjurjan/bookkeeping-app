@@ -6,6 +6,7 @@ import { api, bankAccounts, downloadFile, NO_BANK_HINT, type Account, type Recon
 import { Modal, ModalActions } from './Modal.tsx';
 import { ReasonModal } from './ReasonModal.tsx';
 import { Combobox } from './Combobox.tsx';
+import { FitCard } from './FitCard.tsx';
 import { DataList } from './DataTable.tsx';
 import { Field, issueAt } from './Field.tsx';
 import { DateInput, fd } from './dates.tsx';
@@ -41,7 +42,7 @@ export function Reconcile({ fmt, accounts, go, onBack }: { fmt: Fmt; accounts: A
           <button className="btn primary" disabled={!can || banks.length === 0} title={!can ? 'Your role cannot reconcile' : banks.length === 0 ? NO_BANK_HINT : ''} onClick={() => setStarting(true)}>Start reconciliation</button>
         </div>
       </div>
-      <div className="card">
+      <FitCard>
         <p className="muted" style={{ marginTop: 0 }}>Check a bank or cash account against the statement the bank sent. Tick off each line of your books that has cleared the bank. When the statement's ending balance equals the opening balance plus what you ticked, the difference is zero and you can finish. Nothing in your books changes: reconciling only records what has cleared.</p>
         <Err msg={list.error} />
         {!list.data ? <p className="muted">Loading…</p> : rows.length === 0 ? <p className="muted">No reconciliations yet.</p> :
@@ -59,7 +60,7 @@ export function Reconcile({ fmt, accounts, go, onBack }: { fmt: Fmt; accounts: A
                   {r.status !== 'undone' && <button className="btn" aria-label={`Report for ${r.account} to ${fd(r.statementDate)}`} onClick={() => setOpen({ id: r.id, report: true })}>Report</button>}
                 </div></> },
             ]} />}
-      </div>
+      </FitCard>
       {starting && <StartModal accounts={banks} fmt={fmt} onClose={() => setStarting(false)} onStarted={(id) => { setStarting(false); list.reload(); setOpen({ id, report: false }); }} />}
     </div>
   );
@@ -193,7 +194,7 @@ function ReconcileDetail({ id, report, fmt, go, onBack }: { id: string; report: 
         {d.status === 'in_progress' && zero && <p style={{ marginBottom: 0 }}><span className="chip posted">Difference is zero</span> You can finish.</p>}
         {d.status === 'finished' && <p className="muted" style={{ marginBottom: 0 }}>This reconciliation is finished and frozen. {d.canUndo ? 'To change it, undo it (with a reason).' : d.undoProblem}</p>}
       </div>
-      <div className="card">
+      <FitCard>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="row" style={{ gap: 8 }}>
             <label className="muted" htmlFor="rec-show">Show</label>
@@ -215,7 +216,7 @@ function ReconcileDetail({ id, report, fmt, go, onBack }: { id: string; report: 
             { key: 'c4', header: 'Amount', align: 'right', style: { whiteSpace: 'nowrap' }, cell: (l) => <>{fmt(l.amount)}</> },
             { key: 'c5', header: 'Statement', cell: (l) => <>{l.suggestion && <span className="chip posted" title={`${l.suggestion.linked ? 'Linked to this entry. ' : ''}Statement line of ${fd(l.suggestion.date)}: ${l.suggestion.description}`}>{l.suggestion.linked ? 'Linked' : 'Same amount'}: {fd(l.suggestion.date)} {l.suggestion.description}</span>}</> },
             ]} />}
-      </div>
+      </FitCard>
       {dialog === 'finish' && <FinishModal d={d} fmt={fmt} onClose={() => setDialog(null)} onDone={() => { setDialog(null); toast('Reconciliation finished.'); rec.reload(); }} />}
       {dialog === 'change' && <ChangeModal d={d} fmt={fmt} onClose={() => setDialog(null)} onDone={() => { setDialog(null); toast('Statement changed.'); rec.reload(); }} />}
       {dialog === 'undo' && <ReasonModal title="Undo reconciliation" prompt={`Undo the reconciliation of ${d.account} to ${fd(d.statementDate)}? Its ${d.totals.clearedCount} lines are released and can be cleared again. Say why. The reason is kept in the change log.`} confirmLabel="Undo reconciliation" onClose={() => setDialog(null)}

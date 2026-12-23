@@ -7,6 +7,7 @@ import { api, downloadFilePost, savedSignIns, type CompanyFile, type Issue, ApiF
 import { Combobox } from './Combobox.tsx';
 import { Field } from './Field.tsx';
 import { FitCard } from './FitCard.tsx';
+import { DataList } from './DataTable.tsx';
 import { Err, type Fmt } from './Sales.tsx';
 import { toast } from './Toast.tsx';
 import { useCan } from './Auth.tsx';
@@ -198,10 +199,12 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {(read?.links ?? []).filter((l) => l.status !== 'ok').length > 0 && <div className="banner warn" role="status"><b>Not every linked company could be read.</b> Their income and expenses are not in these figures until you open them and sign in. See the Basics step.</div>}
     <h3 className="setsection">Form 1099-NEC</h3>
     <p className="muted" style={{ marginTop: 0 }}>Nonemployee compensation, box 1. A reader for this form is not built yet, so type each form here.</p>
-    {necKeys.length > 0 && <table><thead><tr><th>Form</th><th>Belongs to</th><th className="num">Box 1</th><th /></tr></thead><tbody>
-      {necKeys.map((f) => { const n = /^nec\.(\d+)/.exec(f.key)![1]; return (<tr key={f.key}><td>1099-NEC #{Number(n) + 1}</td><td>{necOwner(f.key) === 'spouse' ? spouseFiler?.name ?? 'Spouse' : taxpayer.name}</td><td className="num">{fmt(f.value)}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</td>
-        <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove 1099-NEC #${Number(n) + 1}`} onClick={() => act(async () => { for (const k of [`nec.${n}.box1`, `nec.${n}.owner`]) if (facts.some((x) => x.key === k)) await api('POST', '/api/tax-return/facts/remove', { key: k }); })}>Remove</button></td></tr>); })}
-    </tbody></table>}
+    {necKeys.length > 0 && <DataList inline rowKey={(f) => f.key} rows={necKeys} columns={[
+      { key: 'form', header: 'Form', cell: (f) => <>1099-NEC #{Number(/^nec\.(\d+)/.exec(f.key)![1]) + 1}</> },
+      { key: 'owner', header: 'Belongs to', cell: (f) => <>{necOwner(f.key) === 'spouse' ? spouseFiler?.name ?? 'Spouse' : taxpayer.name}</> },
+      { key: 'box1', header: 'Box 1', align: 'right', cell: (f) => <>{fmt(f.value)}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</> },
+      { key: 'rm', cell: (f) => { const n = /^nec\.(\d+)/.exec(f.key)![1]; return <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove 1099-NEC #${Number(n) + 1}`} onClick={() => act(async () => { for (const k of [`nec.${n}.box1`, `nec.${n}.owner`]) if (facts.some((x) => x.key === k)) await api('POST', '/api/tax-return/facts/remove', { key: k }); })}>Remove</button>; } },
+    ]} />}
     {w && <div className="row" style={{ marginTop: 8 }}>
       <Combobox value={nec.owner} onChange={(v) => setNec({ ...nec, owner: v })} style={{ width: 220 }} options={owners.map(([v, name]) => ({ value: v, label: name }))} />
       <input placeholder="Box 1 amount" aria-label="1099-NEC box 1 amount" inputMode="decimal" size={14} value={nec.amount} onChange={(e) => setNec({ ...nec, amount: e.target.value })} />
@@ -251,10 +254,14 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
     {(lineOf('D-carry-st') || lineOf('D-carry-lt')) && <p>Capital loss carried to next year: short-term <b>{fmt(lineOf('D-carry-st')?.value ?? '0')}</b>, long-term <b>{fmt(lineOf('D-carry-lt')?.value ?? '0')}</b> <span className="muted">(at most 3,000 of net loss is deducted each year, 1,500 if married filing separately; the rest carries forward)</span></p>}
     <h3 className="setsection">Stock given to charity</h3>
     <p className="muted" style={{ marginTop: 0 }}>Only shares held <b>more than one year</b> are supported: their full fair market value is deductible, within 30% of AGI. Shares held a year or less are limited to your cost and are not supported here, so do not enter them.</p>
-    {giftsNow.length > 0 && <table><thead><tr><th>Charity</th><th>Date</th><th>Ticker</th><th className="num">Shares</th><th className="num">Value stated by charity</th><th /></tr></thead><tbody>
-      {giftsNow.map((n) => (<tr key={n}><td>{gv(n, 'org') || '?'}</td><td>{gv(n, 'date')}</td><td>{gv(n, 'ticker')}</td><td className="num">{gv(n, 'shares')}</td><td className="num">{gv(n, 'stated_value') ? fmt(gv(n, 'stated_value')) : ''}</td>
-        <td><button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove gift to ${gv(n, 'org') || n}`} onClick={() => act(async () => { for (const f of facts.filter((x) => x.key.startsWith(`donation.${n}.`))) await api('POST', '/api/tax-return/facts/remove', { key: f.key }); })}>Remove</button></td></tr>))}
-    </tbody></table>}
+    {giftsNow.length > 0 && <DataList inline rowKey={(n) => n} rows={giftsNow} columns={[
+      { key: 'org', header: 'Charity', sort: 'text', value: (n) => gv(n, 'org'), cell: (n) => <>{gv(n, 'org') || '?'}</> },
+      { key: 'date', header: 'Date', sort: 'date', value: (n) => gv(n, 'date'), cell: (n) => <>{gv(n, 'date')}</> },
+      { key: 'ticker', header: 'Ticker', sort: 'text', value: (n) => gv(n, 'ticker'), cell: (n) => <>{gv(n, 'ticker')}</> },
+      { key: 'shares', header: 'Shares', align: 'right', cell: (n) => <>{gv(n, 'shares')}</> },
+      { key: 'val', header: 'Value stated by charity', align: 'right', cell: (n) => <>{gv(n, 'stated_value') ? fmt(gv(n, 'stated_value')) : ''}</> },
+      { key: 'rm', cell: (n) => <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove gift to ${gv(n, 'org') || n}`} onClick={() => act(async () => { for (const f of facts.filter((x) => x.key.startsWith(`donation.${n}.`))) await api('POST', '/api/tax-return/facts/remove', { key: f.key }); })}>Remove</button> },
+    ]} />}
     {w && <div className="row" style={{ marginTop: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
       <input placeholder="Charity" aria-label="Charity" value={gift.org} onChange={(e) => setGift({ ...gift, org: e.target.value })} style={{ width: 180 }} />
       <input type="date" aria-label="Date of the gift" value={gift.date} onChange={(e) => setGift({ ...gift, date: e.target.value })} />
@@ -295,8 +302,12 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           <input type="file" accept="application/pdf,.pdf" multiple disabled={busy} style={{ display: 'none' }} onChange={(e) => { const l = e.target.files; void pick(l).then(() => { e.target.value = ''; }); }} /></label>}
         {imported.length > 0 && <ul style={{ marginTop: 10 }}>{imported.map((i) => (<li key={i.name}><b>{i.name}</b>: {i.failed ? i.failed : i.read ? `${i.stored.length} value${i.stored.length === 1 ? '' : 's'} read, waiting for your confirmation on the Review step${i.blockers ? `; ${i.blockers} thing${i.blockers === 1 ? '' : 's'} that cannot be computed here ${i.blockers === 1 ? 'was' : 'were'} found and block the return` : ''}` : 'nothing was read'}
           {i.warnings.length > 0 && <ul>{i.warnings.map((x) => <li key={x} className="muted">{x}</li>)}</ul>}</li>))}</ul>}
-        {docs.length > 0 && <table style={{ marginTop: 10 }}><thead><tr><th>Document</th><th>Form</th><th className="num">Values</th><th>Read</th></tr></thead>
-          <tbody>{docs.map((d) => <tr key={d.filename + d.importedAt}><td>{d.filename}</td><td>{KIND_NAME[d.kind] ?? d.kind}{d.readBy === 'scan' && <> <span className="chip draft">read from a scan</span></>}</td><td className="num">{d.facts}</td><td className="muted">{d.importedAt.slice(0, 10)} by {d.importedBy}</td></tr>)}</tbody></table>}
+        {docs.length > 0 && <div style={{ marginTop: 10 }}><DataList inline rowKey={(d) => d.filename + d.importedAt} rows={docs} columns={[
+          { key: 'file', header: 'Document', sort: 'text', value: (d) => d.filename, cell: (d) => <>{d.filename}</> },
+          { key: 'form', header: 'Form', sort: 'text', value: (d) => KIND_NAME[d.kind] ?? d.kind, cell: (d) => <>{KIND_NAME[d.kind] ?? d.kind}{d.readBy === 'scan' && <> <span className="chip draft">read from a scan</span></>}</> },
+          { key: 'vals', header: 'Values', align: 'right', sort: 'number', value: (d) => d.facts, cell: (d) => <>{d.facts}</> },
+          { key: 'read', header: 'Read', className: 'muted', sort: 'date', value: (d) => d.importedAt, cell: (d) => <>{d.importedAt.slice(0, 10)} by {d.importedBy}</> },
+        ]} /></div>}
   </>);
   const reviewPage = card(<>
     {married && [...new Set(facts.map((f) => /^w2\.(\d+)\.box1$/.exec(f.key)?.[1]).filter((n): n is string => !!n))].map((n) =>
@@ -313,10 +324,12 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
           <h3 className="setsection">{name || 'Typed or from other sources'}{d && <span className="muted" style={{ fontWeight: 400 }}> {KIND_NAME[d.kind] ?? d.kind}</span>}{d?.readBy === 'scan' && <> <span className="chip draft">read from a scan: check every digit</span></>}</h3>
           {failed.length > 0 && <div className="banner warn" role="alert"><b>{failed.length} check{failed.length === 1 ? '' : 's'} failed on this document.</b> A figure was read two ways and they disagree, so at least one is wrong.<ul>{failed.map((n) => <li key={n}>{n}</li>)}</ul></div>}
           {(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).length > 0 && <details><summary>What the reading said ({(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).length})</summary><ul>{(d?.notes ?? []).filter((n) => !/CHECK FAILED/.test(n)).map((n) => <li key={n} className="muted">{n}</li>)}</ul></details>}
-          <table><thead><tr><th>Value</th><th>Amount</th><th>Where it was read</th><th>{w && <button type="button" className="btn" aria-label={`Confirm all ${mine.length} values from ${name || 'other sources'}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: mine.map((f) => f.key) }), 'Confirmed')}>Confirm these {mine.length}</button>}</th></tr></thead><tbody>
-            {mine.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td className="muted">{f.source}</td>
-              <td><button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button> <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
-          </tbody></table></div>);
+          <DataList inline rowKey={(f) => f.key} rows={mine} columns={[
+            { key: 'key', header: 'Value', sort: 'text', value: (f) => f.key, cell: (f) => <code>{f.key}</code> },
+            { key: 'val', header: 'Amount', cell: (f) => <>{f.value}</> },
+            { key: 'src', header: 'Where it was read', className: 'muted', cell: (f) => <>{f.source}</> },
+            { key: 'act', header: w ? <button type="button" className="btn" aria-label={`Confirm all ${mine.length} values from ${name || 'other sources'}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: mine.map((f) => f.key) }), 'Confirmed')}>Confirm these {mine.length}</button> : undefined, cell: (f) => <><button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button> <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></> },
+          ]} /></div>);
       })}</>)}
     {blockersPanel}
   </>);
@@ -344,18 +357,14 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
 
         <h3 className="setsection">Companies that feed this return</h3>
         <p className="muted" style={{ marginTop: 0 }}>Each linked company is read for tax year {ret.taxYear} only when it is open and you are signed in to it in this window. Each is tagged with whose it is.</p>
-        <table>
-          <thead><tr><th>Company</th><th>Belongs to</th><th>Read</th><th /></tr></thead>
-          <tbody>
-            {(read?.links ?? ret.links.map((l) => ({ ...l, name: null, status: 'not_open' as const }))).map((l) => (
-              <tr key={l.file}><td>{l.name ?? l.file}</td><td>{l.filerName} <span className="muted">({l.filerRole})</span></td>
-                <td>{l.status === 'ok' ? <span className="chip posted">read</span>
-                  : l.status === 'sign_in_needed' ? <span className="chip draft" title="Switch to this company and sign in, then come back">sign in to include</span>
-                  : l.status === 'not_allowed' ? <span className="chip rev">not allowed</span> : <span className="chip draft" title="Open this company from the company list">not open</span>}</td>
-                <td><button type="button" data-icon="x" className="btn" disabled={!w} aria-label={`Unlink ${l.name ?? l.file}`} title="Stop using this company for the return" onClick={() => act(() => api('POST', '/api/tax-return/links/remove', { file: l.file }))}>Unlink</button></td></tr>))}
-            {ret.links.length === 0 && <tr><td colSpan={4} className="muted">No company is linked yet.</td></tr>}
-          </tbody>
-        </table>
+        <DataList inline rowKey={(l) => l.file} rows={read?.links ?? ret.links.map((l): LinkRead => ({ ...l, name: null, status: 'not_open' }))} empty="No company is linked yet." columns={[
+          { key: 'co', header: 'Company', cell: (l) => <>{l.name ?? l.file}</> },
+          { key: 'who', header: 'Belongs to', cell: (l) => <>{l.filerName} <span className="muted">({l.filerRole})</span></> },
+          { key: 'read', header: 'Read', cell: (l) => l.status === 'ok' ? <span className="chip posted">read</span>
+            : l.status === 'sign_in_needed' ? <span className="chip draft" title="Switch to this company and sign in, then come back">sign in to include</span>
+            : l.status === 'not_allowed' ? <span className="chip rev">not allowed</span> : <span className="chip draft" title="Open this company from the company list">not open</span> },
+          { key: 'rm', cell: (l) => <button type="button" data-icon="x" className="btn" disabled={!w} aria-label={`Unlink ${l.name ?? l.file}`} title="Stop using this company for the return" onClick={() => act(() => api('POST', '/api/tax-return/links/remove', { file: l.file }))}>Unlink</button> },
+        ]} />
         {w && (
           <div className="row" style={{ marginTop: 10 }}>
             <Combobox value={linkFile} onChange={setLinkFile} style={{ minWidth: 260 }} options={[{ value: '', label: linkable.length ? 'Choose a company…' : 'No other company to link', disabled: true }, ...linkable.map((f) => ({ value: f.file, label: f.name ?? f.file }))]} />
@@ -408,22 +417,25 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
         {trials.length > 0 && <p className="muted">Trying: {trials.map((t) => `${t.key} = ${t.value}`).join('; ')}</p>}
         {what && (<div role="region" aria-label="What-if result">
           <div className="banner warn"><b>{what.label}</b> {what.filingStatus && <>Filing status tried: {FILING_STATUSES.find((f) => f.key === what.filingStatus)?.label ?? what.filingStatus}. </>}It carries the same blockers and the same rules not applied as the return.</div>
-          <table><thead><tr><th>Line</th><th className="num">Your return</th><th className="num">What if</th><th className="num">Change</th></tr></thead>
-            <tbody>{what.rows.map((r) => <tr key={r.line}><td>{r.line}</td><td className="num">{fmt(r.base)}</td><td className="num">{fmt(r.whatIf)}</td><td className="num">{fmt(r.change)}</td></tr>)}</tbody></table>
+          <DataList inline rowKey={(r) => r.line} rows={what.rows} columns={[
+            { key: 'line', header: 'Line', cell: (r) => <>{r.line}</> },
+            { key: 'base', header: 'Your return', align: 'right', cell: (r) => <>{fmt(r.base)}</> },
+            { key: 'if', header: 'What if', align: 'right', cell: (r) => <>{fmt(r.whatIf)}</> },
+            { key: 'chg', header: 'Change', align: 'right', cell: (r) => <>{fmt(r.change)}</> },
+          ]} />
           {what.blockers.length > 0 && <p className="muted">{what.blockers.length} open blocker{what.blockers.length === 1 ? '' : 's'} still apply.</p>}
         </div>)}
   </>);
   const factsPage = card(<>
         <h3 className="setsection">Facts this return rests on</h3>
         <p className="muted" style={{ marginTop: 0 }}>A value you type is confirmed by you, with the note you give. Values read from documents join this list and wait for your confirmation.</p>
-        <table>
-          <thead><tr><th>Fact</th><th>Value</th><th>Source</th><th>Note</th><th /></tr></thead>
-          <tbody>
-            {facts.map((f) => (<tr key={f.key}><td><code>{f.key}</code></td><td>{f.value}</td><td>{f.source}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</td><td className="muted">{f.note}</td>
-              <td>{!f.confirmed && <button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button>} <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} title="Remove this fact" onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></td></tr>))}
-            {facts.length === 0 && <tr><td colSpan={5} className="muted">No facts yet.</td></tr>}
-          </tbody>
-        </table>
+        <DataList inline rowKey={(f) => f.key} rows={facts} empty="No facts yet." columns={[
+          { key: 'key', header: 'Fact', sort: 'text', value: (f) => f.key, cell: (f) => <code>{f.key}</code> },
+          { key: 'val', header: 'Value', cell: (f) => <>{f.value}</> },
+          { key: 'src', header: 'Source', sort: 'text', value: (f) => f.source, cell: (f) => <>{f.source}{!f.confirmed && <> <span className="chip draft">not confirmed</span></>}</> },
+          { key: 'note', header: 'Note', className: 'muted', cell: (f) => <>{f.note}</> },
+          { key: 'act', cell: (f) => <>{!f.confirmed && <button type="button" className="btn" disabled={!w} aria-label={`Confirm ${f.key}`} onClick={() => act(() => api('POST', '/api/tax-return/facts/confirm', { keys: [f.key] }))}>Confirm</button>} <button type="button" data-icon="trash" className="btn danger" disabled={!w} aria-label={`Remove ${f.key}`} title="Remove this fact" onClick={() => act(() => api('POST', '/api/tax-return/facts/remove', { key: f.key }))}>Remove</button></> },
+        ]} />
         {w && (
           <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
             <Field bare error={iss('key')}><input placeholder="taxpayer.dob" aria-label="Fact" value={fact.key} onChange={(e) => setFact({ ...fact, key: e.target.value })} style={{ width: 200 }} /></Field>

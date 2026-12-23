@@ -3,6 +3,7 @@
 // still change) is the engine's and the database's, so a screen that gets one wrong can only be refused, never make it true.
 //
 // Mail screens: connect a mailbox by Microsoft device-code sign-in, the owner approves it, then what is captured from it is held, released and filed (PLAN.md section 15).
+import { DataList } from './DataTable.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiFailure, downloadFile, getToken, type PublicUser } from './api.ts';
 import { handOff } from './handoff.ts';
@@ -380,14 +381,12 @@ function InvoiceMatchDialog({ c, onClose, onDone }: { c: Capture; onClose: () =>
       {matches === null && <p className="muted">Looking…</p>}
       {matches !== null && matches.length === 0 && <p className="muted" data-testid="no-matches">No issued invoice looks like this. Nothing was found that matches a number, an amount or a customer.</p>}
       {matches !== null && matches.length > 0 && (
-        <table className="mailtable"><thead><tr><th>Invoice</th><th>Customer</th><th>Why it looks like a match</th><th><span className="sronly">Action</span></th></tr></thead>
-          <tbody>{matches.map((m) => (
-            <tr key={m.invoiceId}>
-              <td><b>{m.label}</b><div className="muted small">Total {m.total}, open {m.balance}</div></td>
-              <td>{m.customerName}</td>
-              <td><Chip tone={m.confidence === 'strong' ? 'ok' : 'info'}>{m.confidence === 'strong' ? 'Strong' : 'Possible'}</Chip> {m.reasons.join('; ')}</td>
-              <td><button type="button" className="btn" disabled={busy || !!c.invoiceLink} aria-label={`Link to invoice ${m.label}`} onClick={() => link(m)}>Link</button></td>
-            </tr>))}</tbody></table>
+        <DataList inline rowKey={(m) => m.invoiceId} rows={matches} columns={[
+          { key: 'inv', header: 'Invoice', cell: (m) => <><b>{m.label}</b><div className="muted small">Total {m.total}, open {m.balance}</div></> },
+          { key: 'cust', header: 'Customer', sort: 'text', value: (m) => m.customerName, cell: (m) => <>{m.customerName}</> },
+          { key: 'why', header: 'Why it looks like a match', cell: (m) => <><Chip tone={m.confidence === 'strong' ? 'ok' : 'info'}>{m.confidence === 'strong' ? 'Strong' : 'Possible'}</Chip> {m.reasons.join('; ')}</> },
+          { key: 'act', label: 'Action', cell: (m) => <button type="button" className="btn" disabled={busy || !!c.invoiceLink} aria-label={`Link to invoice ${m.label}`} onClick={() => link(m)}>Link</button> },
+        ]} />
       )}
       <ModalActions>
         <button data-icon="x" title="Close" aria-label="Close" type="button" className="btn cancel" onClick={onClose} disabled={busy}>Close</button><span className="spacer" />
@@ -501,20 +500,13 @@ function Review({ companyName, boxes, held, onChanged }: { companyName: string; 
                     <IconBtn icon="check" label={`Confirm all ${g.items.length}`} kind="primary" onClick={() => confirm(g.items.map((i) => i.id))} />
                   </div>
                   {isOpen && (
-                    <table className="mailtable">
-                      <thead><tr><th style={{ width: 34 }}><span className="sronly">Choose</span></th><th>Document</th><th>Kind</th><th>Email subject</th><th>Received, releases</th></tr></thead>
-                      <tbody>
-                        {g.items.map((c) => (
-                          <tr key={c.id}>
-                            <td><input type="checkbox" aria-label={`Choose ${c.document?.filename ?? c.fileName ?? c.message.subject}`} checked={picked.has(c.id)} onChange={() => toggle(c.id)} /></td>
-                            <td><b>{c.document?.filename ?? c.fileName ?? 'Email text'}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}</td>
-                            <td><Chip tone="info">{KIND[c.kind]}</Chip><Suggestion c={c} />{c.flag === 'link_only' && c.linkHost && <div className="muted small">Link to {c.linkHost}</div>}</td>
-                            <td>{c.message.subject || <span className="muted">(no subject)</span>}</td>
-                            <td>{fd(c.message.receivedAt.slice(0, 10))}<div className="muted small">{releasesIn(c.releaseAt)}</div></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <DataList inline rowKey={(c) => c.id} rows={g.items} columns={[
+                      { key: 'pick', style: { width: 34 }, label: 'Choose', cell: (c) => <input type="checkbox" aria-label={`Choose ${c.document?.filename ?? c.fileName ?? c.message.subject}`} checked={picked.has(c.id)} onChange={() => toggle(c.id)} /> },
+                      { key: 'doc', header: 'Document', cell: (c) => <><b>{c.document?.filename ?? c.fileName ?? 'Email text'}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}</> },
+                      { key: 'kind', header: 'Kind', cell: (c) => <><Chip tone="info">{KIND[c.kind]}</Chip><Suggestion c={c} />{c.flag === 'link_only' && c.linkHost && <div className="muted small">Link to {c.linkHost}</div>}</> },
+                      { key: 'subj', header: 'Email subject', sort: 'text', value: (c) => c.message.subject, cell: (c) => <>{c.message.subject || <span className="muted">(no subject)</span>}</> },
+                      { key: 'rcv', header: 'Received, releases', sort: 'date', value: (c) => c.message.receivedAt, cell: (c) => <>{fd(c.message.receivedAt.slice(0, 10))}<div className="muted small">{releasesIn(c.releaseAt)}</div></> },
+                    ]} />
                   )}
                 </div>
               );
@@ -642,44 +634,29 @@ function Documents({ companyName, items, error, onChanged, go }: { companyName: 
         onSubmit={async (kind) => { if (dlg.mode === 'type') await api('POST', `/api/mail/captures/${dlg.c.id}/type`, { kind }); else await api('POST', `/api/mail/captures/${dlg.c.id}/resolve`, kind ? { kind } : {}); toast(dlg.mode === 'type' ? 'Type set.' : 'Marked done.'); setDlg(null); onChanged(); }} />}
       <div ref={fill} className="mailpane docs">
         <div className="card mailfill" style={{ flex: 3 }}>
-          <div className="mailscroll flat"><table className="mailtable stickyhead">
-            <thead><tr><th style={{ width: '20%' }}>Document</th><th style={{ width: '10%' }}>Kind</th><th style={{ width: '26%' }}>From</th><th style={{ width: '9%' }}>Received</th><th style={{ width: '12%' }}>Released</th><th style={{ width: '16%' }}>Bill</th><th style={{ width: '7%' }}><span className="sronly">Open</span></th></tr></thead>
-            <tbody>
-              {files.map((c) => (
-                <tr key={c.id}>
-                  <td><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div>{c.invoiceLink && <div><Chip tone="ok">Linked to invoice {c.invoiceLink.label}</Chip></div>}<button type="button" className="linkbtn small" onClick={() => setMatching(c)}>{c.invoiceLink ? 'Change invoice link' : 'Match to an invoice'}</button></td>
-                  <td><Chip tone="info">{KIND[c.kind]}</Chip>{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => setDlg({ c, mode: 'type' })}>Set type</button>}<Suggestion c={c} />{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => lookInside(c)}>Look inside the file</button>}</td>
-                  <td>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></td>
-                  <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
-                  <td><Chip>{releasedWho(c)}</Chip></td>
-                  <td>{c.kind === 'receipt' ? (c.entryDraft ? <><Chip tone="info">Draft entry made</Chip>{c.entryDraft.statementLine && <span className="muted small"> · on the statement, {fd(c.entryDraft.statementLine.date)}</span>}</> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
+          <DataList rowKey={(c) => c.id} rows={files} empty={items ? (kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.') : undefined} columns={[
+            { key: 'c0', header: 'Document', style: { width: '20%' }, sort: 'text', value: (c) => c.document!.filename, cell: (c) => <><b>{c.document!.filename}</b> {c.flag !== 'none' && <Chip tone="warn">{FLAG[c.flag]}</Chip>}<div className="muted small">{c.mailbox.address}</div>{c.invoiceLink && <div><Chip tone="ok">Linked to invoice {c.invoiceLink.label}</Chip></div>}<button type="button" className="linkbtn small" onClick={() => setMatching(c)}>{c.invoiceLink ? 'Change invoice link' : 'Match to an invoice'}</button></> },
+            { key: 'c1', header: 'Kind', style: { width: '10%' }, cell: (c) => <><Chip tone="info">{KIND[c.kind]}</Chip>{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => setDlg({ c, mode: 'type' })}>Set type</button>}<Suggestion c={c} />{c.kind === 'unknown' && c.state === 'released' && <button type="button" className="linkbtn small" onClick={() => lookInside(c)}>Look inside the file</button>}</> },
+            { key: 'c2', header: 'From', style: { width: '26%' }, sort: 'text', value: (c) => c.message.senderName || c.message.senderAddress, cell: (c) => <>{c.message.senderName || c.message.senderAddress}<div className="muted small">{c.message.subject}</div></> },
+            { key: 'c3', header: 'Received', style: { width: '9%' }, sort: 'date', value: (c) => c.message.receivedAt, cell: (c) => <>{fd(c.message.receivedAt.slice(0, 10))}</> },
+            { key: 'c4', header: 'Released', style: { width: '12%' }, cell: (c) => <><Chip>{releasedWho(c)}</Chip></> },
+            { key: 'c5', header: 'Bill', style: { width: '16%' }, cell: (c) => <>{c.kind === 'receipt' ? (c.entryDraft ? <><Chip tone="info">Draft entry made</Chip>{c.entryDraft.statementLine && <span className="muted small"> · on the statement, {fd(c.entryDraft.statementLine.date)}</span>}</> : <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>) : c.kind === 'statement' ? (c.statementId ? <Chip tone="info">Statement imported</Chip> : <button type="button" className="linkbtn small" onClick={() => void sendToBank(c)}>Import as statement</button>) : c.kind !== 'invoice' ? <span className="muted small">—</span> : c.draft ? (<>
                     <Chip tone={openChecks(c).length === 0 ? 'info' : 'warn'}>{openChecks(c).length === 0 ? 'Draft bill made' : c.bankFlag && !c.bankFlag.confirmedAt && c.bankFlag.reason === 'changed_bank_details' ? 'Bank details changed' : 'Confirm sender'}</Chip>
                     {openChecks(c).length > 0 && <button type="button" className="linkbtn small" onClick={() => confirmSender(c)}>Confirm</button>}
-                  </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}{!c.draft && c.kind === 'invoice' && failedRead.has(c.id) && outside.data?.available && <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => void readBill(c, true)}>Ask {outside.data.provider}</button>}</td>
-                  <td><IconBtn icon="download" label="Download the file" onClick={() => open(c)} /></td>
-                </tr>
-              ))}
-              {items && files.length === 0 && <tr><td colSpan={7} className="muted" style={{ padding: 24, textAlign: 'center' }}>{kind ? 'Nothing of that kind.' : 'Nothing has been captured yet. Confirmed and released mail appears here.'}</td></tr>}
-            </tbody>
-          </table></div>
+                  </>) : <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => readBill(c)}>{reading?.id === c.id ? reading.stage : 'Read into a draft bill'}</button>}{!c.draft && c.kind === 'invoice' && failedRead.has(c.id) && outside.data?.available && <button type="button" className="linkbtn small" disabled={!!reading} onClick={() => void readBill(c, true)}>Ask {outside.data.provider}</button>}</> },
+            { key: 'c6', label: 'Open', style: { width: '7%' }, cell: (c) => <><IconBtn icon="download" label="Download the file" onClick={() => open(c)} /></> },
+          ]} />
         </div>
         {needs.length > 0 && (
           <div className="card mailfill" style={{ flex: 2 }}>
             <div className="row" style={{ padding: '12px 14px 4px' }}><b>Needs a person</b><Chip tone="warn">{needs.length}</Chip></div>
             <p className="muted small" style={{ margin: '0 14px 6px' }}>These emails were seen but no file could be kept. Open the email, get the file, and mark it done.</p>
-            <div className="mailscroll flat"><table className="mailtable stickyhead">
-              <thead><tr><th style={{ width: '22%' }}>Why</th><th style={{ width: '42%' }}>Email</th><th style={{ width: '18%' }}>Received</th><th style={{ width: '18%' }}><span className="sronly">Action</span></th></tr></thead>
-              <tbody>
-                {needs.map((c) => (
-                  <tr key={c.id}>
-                    <td><Chip tone="warn">{FLAG[c.flag]}</Chip></td>
-                    <td>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div>{c.flag === 'link_only' && c.linkHost && <div className="small">The link points to <b>{c.linkHost}</b>.</div>}<Suggestion c={c} /></td>
-                    <td>{fd(c.message.receivedAt.slice(0, 10))}</td>
-                    <td>{c.flag === 'body_document' && c.kind === 'receipt' && <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>}<IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataList rowKey={(c) => c.id} rows={needs} columns={[
+            { key: 'c0', header: 'Why', style: { width: '22%' }, cell: (c) => <><Chip tone="warn">{FLAG[c.flag]}</Chip></> },
+            { key: 'c1', header: 'Email', style: { width: '42%' }, cell: (c) => <>{c.fileName ?? c.message.subject}<div className="muted small">From {c.message.senderName || c.message.senderAddress}. {FLAG_WHY[c.flag]}</div>{c.flag === 'link_only' && c.linkHost && <div className="small">The link points to <b>{c.linkHost}</b>.</div>}<Suggestion c={c} /></> },
+            { key: 'c2', header: 'Received', style: { width: '18%' }, sort: 'date', value: (c) => c.message.receivedAt, cell: (c) => <>{fd(c.message.receivedAt.slice(0, 10))}</> },
+            { key: 'c3', label: 'Action', style: { width: '18%' }, cell: (c) => <>{c.flag === 'body_document' && c.kind === 'receipt' && <button type="button" className="linkbtn small" onClick={() => setRdlg(c)}>Read into a draft entry</button>}<IconBtn icon="check" label="Mark done" onClick={() => done(c)} /></> },
+          ]} />
           </div>
         )}
       </div>
@@ -707,24 +684,16 @@ function Senders({ boxes }: { boxes: Mailbox[] }) {
         <div ref={fill} className="mailpane">
           <Err msg={error ?? data.error} />
           <div className="card mailfill" style={{ flex: 1 }}>
-            <div className="mailscroll flat"><table className="mailtable stickyhead">
-              <thead><tr><th style={{ width: '30%' }}>Sender</th><th style={{ width: '14%' }}>Rule</th><th style={{ width: '26%' }}>What it did</th><th style={{ width: '18%' }}>Set by</th><th style={{ width: '12%' }}><span className="sronly">Actions</span></th></tr></thead>
-              <tbody>
-                {rows.map((s) => (
-                  <tr key={s.address}>
-                    <td><b>{s.address}</b></td>
-                    <td>{s.rule === 'trusted' ? <Chip tone="ok">Trusted</Chip> : <Chip tone="bad">Never capture</Chip>}</td>
-                    <td className="muted">{s.rule === 'never' ? `${s.turnedAway} turned away${s.lastTurnedAwayAt ? `, last ${fd(s.lastTurnedAwayAt.slice(0, 10))}` : ''}` : 'Skips the 7-day hold'}</td>
-                    <td>{s.setByName ?? 'a person'}, {fd(s.setAt.slice(0, 10))}</td>
-                    <td><span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+            <DataList rowKey={(s) => s.address} rows={rows} empty={data.data ? 'No sender has a rule yet.' : undefined} columns={[
+            { key: 'c0', header: 'Sender', style: { width: '30%' }, sort: 'text', value: (s) => s.address, cell: (s) => <><b>{s.address}</b></> },
+            { key: 'c1', header: 'Rule', style: { width: '14%' }, sort: 'text', value: (s) => s.rule, cell: (s) => <>{s.rule === 'trusted' ? <Chip tone="ok">Trusted</Chip> : <Chip tone="bad">Never capture</Chip>}</> },
+            { key: 'c2', header: 'What it did', style: { width: '26%' }, cell: (s) => <>{s.rule === 'never' ? `${s.turnedAway} turned away${s.lastTurnedAwayAt ? `, last ${fd(s.lastTurnedAwayAt.slice(0, 10))}` : ''}` : 'Skips the 7-day hold'}</> },
+            { key: 'c3', header: 'Set by', style: { width: '18%' }, cell: (s) => <>{s.setByName ?? 'a person'}, {fd(s.setAt.slice(0, 10))}</> },
+            { key: 'c4', label: 'Actions', style: { width: '12%' }, cell: (s) => <><span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                       <IconBtn icon="pencil" label={s.rule === 'trusted' ? 'Change rule to never capture' : 'Change rule to trusted'} onClick={() => set(s.address, s.rule === 'trusted' ? 'never' : 'trusted', `${s.address} is now ${s.rule === 'trusted' ? 'never captured' : 'trusted'}.`)} />
                       <IconBtn icon="trash" label="Remove rule" kind="danger" onClick={async () => { if (await confirmBox(`Remove the rule for ${s.address}? Its mail goes back to being held for 7 days.`, { label: 'Remove', danger: true })) await set(s.address, null, `The rule for ${s.address} is removed.`); }} />
-                    </span></td>
-                  </tr>
-                ))}
-                {data.data && rows.length === 0 && <tr><td colSpan={5} className="muted" style={{ padding: 24, textAlign: 'center' }}>No sender has a rule yet.</td></tr>}
-              </tbody>
-            </table></div>
+                    </span></> },
+          ]} />
           </div>
           <div className="card mailnote small">
             <b>A trusted sender still cannot bring back a file you rejected.</b> If an identical file was rejected before, the new copy is rejected too. Trust only skips the hold for files nobody has rejected.

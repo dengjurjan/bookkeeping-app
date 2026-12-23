@@ -127,12 +127,14 @@ function ClearModal({ side, opts, fmt, onClose, onDone }: { side: ClearingSide; 
             </fieldset>
             {mode === 'lines' && (
               <div className="scrolltable" style={{ maxHeight: 190 }}>
-                <table><thead><tr><th /><th>Entry</th><th>Date</th><th>Memo</th><th>Against</th><th className="num">Amount</th></tr></thead>
-                  <tbody>{opts.handLines.map((l) => (
-                    <tr key={l.lineId}>
-                      <td><input type="checkbox" aria-label={`Choose entry ${l.entryNumber} ${l.memo}`} checked={picked.includes(l.lineId)} disabled={!!l.clearedBy} onChange={() => toggle(l.lineId)} /></td>
-                      <td>{l.entryNumber ?? ''}</td><td>{fd(l.date)}</td><td>{l.memo}</td><td className="muted">{l.clearedBy ? `cleared by ${l.clearedBy}` : l.otherAccounts}</td><td className="num">{fmt(l.amount)}</td>
-                    </tr>))}</tbody></table>
+                <DataList inline rowKey={(l) => l.lineId} rows={opts.handLines} columns={[
+                  { key: 'pick', cell: (l) => <input type="checkbox" aria-label={`Choose entry ${l.entryNumber} ${l.memo}`} checked={picked.includes(l.lineId)} disabled={!!l.clearedBy} onChange={() => toggle(l.lineId)} /> },
+                  { key: 'no', header: 'Entry', cell: (l) => <>{l.entryNumber ?? ''}</> },
+                  { key: 'date', header: 'Date', cell: (l) => <>{fd(l.date)}</> },
+                  { key: 'memo', header: 'Memo', cell: (l) => <>{l.memo}</> },
+                  { key: 'against', header: 'Against', className: 'muted', cell: (l) => <>{l.clearedBy ? `cleared by ${l.clearedBy}` : l.otherAccounts}</> },
+                  { key: 'amt', header: 'Amount', align: 'right', cell: (l) => <>{fmt(l.amount)}</> },
+                ]} />
               </div>
             )}
             <div className="row" style={{ alignItems: 'flex-start', marginTop: 10 }}>

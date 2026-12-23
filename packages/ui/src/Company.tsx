@@ -12,6 +12,7 @@ import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { companyFolderName, passwordIssue } from '@shared';
 import { PasswordInput } from './PasswordInput.tsx';
+import { FitCard } from './FitCard.tsx';
 import { appAdmin } from './appAdmin.ts';
 import { AdminFields, adminBody, adminProblem, FirstRun, NO_ADMIN, RecoverySeed, type Admin } from './Setup.tsx';
 
@@ -256,7 +257,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
   return (
     <>
       <Problem error={error} />
-      <div className="card">
+      <FitCard>
         <div className="row"><b>{kind === 'return' ? 'Tax returns' : 'Company files'}</b><span className="spacer" />{canDelete && chosen.length > 0 && <button className="btn danger" onClick={() => setRemovingMany(true)}>Delete selected ({chosen.length})</button>}{canCancel && <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>}{kind !== 'books' && <AddBtn noun="Tax return" onClick={() => setCreating('return')} />}{kind !== 'return' && <AddBtn noun="Company" onClick={() => setCreating('books')} />}</div>
         {shown.length === 0 ? <p className="muted">{kind === 'return' ? 'No tax returns yet. Create the first one with New tax return.' : 'No company files yet. Create the first one with New company.'}</p> : (
           <DataList rowKey={(f) => f.file} rows={shown}
@@ -274,7 +275,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
                     {canDelete && <button data-icon="trash" aria-label="Delete" className="btn danger" style={{ marginLeft: 6 }} disabled={f.current || f.open} title={f.current ? 'Open another company first, then delete this one' : f.open ? 'Close this company first, then delete it' : f.missing ? 'Take this company off the list (its file is not reachable)' : 'Delete this company file'} onClick={() => setRemoving(f)}>Delete</button>}</> },
           ]} />
         )}
-      </div>
+      </FitCard>
       {unlocking && (() => {
         const f = files.find((x) => x.file === unlocking);
         const label = f?.name ?? unlocking;

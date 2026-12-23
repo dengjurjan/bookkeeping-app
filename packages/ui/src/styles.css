@@ -575,6 +575,7 @@ button.btn.filterbtn.on { border-color: var(--accent); }
 .mailpane { display: flex; flex-direction: column; gap: 12px; min-height: 320px; }
 .mailscroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
 .mailscroll.flat { display: block; padding: 0; }
+.mailfill .scrolltable { border: 0; margin-top: 0; min-height: 0; }
 .mailfill { display: flex; flex-direction: column; min-height: 0; margin-bottom: 0; padding: 0; overflow: hidden; }
 .mailgroup { margin-bottom: 0; padding: 0; flex: none; }
 .mailgrouphead { padding: 12px 16px; }
