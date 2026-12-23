@@ -21,11 +21,14 @@ export type StatementStart = { file: File; accountId: string; account?: Account 
 const BLOCKS: Record<'asset' | 'liability' | 'equity' | 'revenue' | 'expense', [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], equity: [3000, 3999], revenue: [4000, 4999], expense: [6000, 6989] };
 /** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). The block follows the
  *  width of the chart's codes: in a chart of 8-digit codes the asset block is 10000000 to 19999999. */
-export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
+function blockOf(type: keyof typeof BLOCKS, used: Set<string>): [number, number] {
   let w = 4;
   for (const c of used) if (/^[0-9]+$/.test(c) && c.length <= 9 && c.length > w) w = c.length;
   const k = 10 ** (w - 4);
-  const lo = BLOCKS[type][0] * k, hi = (BLOCKS[type][1] + 1) * k - 1;
+  return [BLOCKS[type][0] * k, (BLOCKS[type][1] + 1) * k - 1];
+}
+export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
+  const [lo, hi] = blockOf(type, used);
   for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
   for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
   return `${hi}.${used.size}`;
@@ -39,8 +42,8 @@ export function typeForCode(code: string): 'asset' | 'liability' | 'equity' | 'r
 export type KnownAccount = { code: string; name: string; type: string };
 /**
  * The code to offer for an account being named. Names read "Family - Entity" (Fuel - QT, Shopping - Target): a new account goes right after the others of its
- * family (the next free code after the highest, within the same ten), so the family stays together. A new family, or a full one, gets the next free step of 10 in
- * the block of the account's type. With no type chosen yet, an existing family still shows where it belongs; otherwise there is nothing to offer (null).
+ * family (the next free code after the highest, within the same ten, or thousand in a chart of 8-digit codes), so the family stays together. A new family gets
+ * the next free step of 10 (a free thousand, in 8-digit charts) in the block of the account's type. With no type chosen yet, an existing family still shows where it belongs; otherwise there is nothing to offer (null).
  */
 export function suggestCode(name: string, type: string, known: KnownAccount[]): string | null {
   const m = /^(.+?)\s+-\s+/.exec(name.trim() + ' ');
@@ -48,9 +51,20 @@ export function suggestCode(name: string, type: string, known: KnownAccount[]): 
   const used = new Set(known.map((a) => a.code));
   const kin = family ? known.filter((a) => /^\d+$/.test(a.code) && a.name.toLowerCase().startsWith(family + ' - ') && (!type || a.type === type)) : [];
   const kind = (type || kin[0]?.type || '') as keyof typeof BLOCKS;
+  // In a chart of 8-digit codes (####-####) a family owns a block of a thousand: Shopping at 6000-2001 to 6000-2999, the next family from 6000-3001.
+  const wide = [...used].some((c) => /^\d{8,9}$/.test(c));
+  const top = kin.length > 0 ? Math.max(...kin.map((a) => Number(a.code))) : 0;
   if (kin.length > 0) {
-    const top = Math.max(...kin.map((a) => Number(a.code)));
-    for (let n = top + 1; Math.floor(n / 10) === Math.floor(top / 10); n++) if (!used.has(String(n))) return String(n);
+    const same = wide ? 1000 : 10; // the family's own stretch: its thousand, or (short codes) its ten
+    for (let n = top + 1; Math.floor(n / same) === Math.floor(top / same); n++) if (!used.has(String(n))) return String(n);
+    // that stretch is full: carry on after it, not back at the start of the block
+    if (!wide && kind in BLOCKS) for (let n = (Math.floor(top / 10) + 1) * 10, hi = blockOf(kind, used)[1]; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
+  }
+  if (wide && kind in BLOCKS) {
+    // a new family takes the first thousand of the type's range (after the first, which is left for the plain numbered accounts) that nothing uses yet, and starts at its 001
+    const [lo, hi] = blockOf(kind, used);
+    const nums = [...used].filter((c) => /^\d+$/.test(c)).map(Number);
+    for (let b = kin.length > 0 ? (Math.floor(top / 1000) + 1) * 1000 : lo + 1000; b <= hi; b += 1000) if (!nums.some((n) => n >= b && n < b + 1000)) return String(b + 1);
   }
   return kind in BLOCKS ? freeCode(kind, used) : null;
 }

@@ -26,16 +26,17 @@ const chart = [
 test('a new account named "Family - Entity" goes right after its family; a new family gets the next free step of ten in the type\'s block', () => {
   assert.equal(suggestCode('Fuel - QT', 'expense', chart), '60000021');
   assert.equal(suggestCode('shopping - Bass Pro Shops', 'expense', chart), '60000042');
-  assert.equal(suggestCode('Sports - Zach', 'expense', chart), '60000000');
-  assert.equal(suggestCode('Gifts', 'revenue', chart), '40000000');
-  assert.equal(suggestCode('Savings', 'asset', chart), '10000000');
+  assert.equal(suggestCode('Sports - Zach', 'expense', chart), '60001001');
+  assert.equal(suggestCode('Gifts', 'revenue', chart), '40001001');
+  assert.equal(suggestCode('Savings', 'asset', chart), '10001001');
 });
 
-test('with no type chosen an existing family still shows its place, otherwise nothing is offered; a full family falls back to the block', () => {
+test('with no type chosen an existing family still shows its place, otherwise nothing is offered; a full family carries on after its ten', () => {
   assert.equal(suggestCode('Fuel - QT', '', chart), '60000021');
   assert.equal(suggestCode('Sports - Zach', '', chart), null);
   const full = Array.from({ length: 10 }, (_, i) => ({ code: String(60000030 + i), name: `Dining - R${i}`, type: 'expense' }));
-  assert.equal(suggestCode('Dining - New', 'expense', [...chart, ...full]), '60000000');
+  assert.equal(suggestCode('Dining - New', 'expense', [...chart, ...full]), '60000042');
+
 });
 
 import { typeForCode } from '../src/StatementDrop.tsx';
@@ -49,4 +50,14 @@ test('the first digit of a code names its type', () => {
   assert.equal(typeForCode('5000'), 'expense');
   assert.equal(typeForCode('6'), null);
   assert.equal(typeForCode('A600'), null);
+});
+
+test('in a chart of 8-digit codes a family owns a thousand: it runs on to 999 and a new family starts a new thousand at 001', () => {
+  const shop = Array.from({ length: 29 }, (_, i) => ({ code: String(60002001 + i), name: `Shopping - S${i}`, type: 'expense' }));
+  const base = [{ code: '60001001', name: 'Fuel - WAWA', type: 'expense' }, ...shop];
+  assert.equal(suggestCode('Shopping - New', 'expense', base), '60002030');
+  assert.equal(suggestCode('Fuel - QT', 'expense', base), '60001002');
+  assert.equal(suggestCode('Pets - Chewy', 'expense', base), '60003001');
+  const full = Array.from({ length: 999 }, (_, i) => ({ code: String(60002001 + i), name: `Shopping - S${i}`, type: 'expense' }));
+  assert.equal(suggestCode('Shopping - New', 'expense', full), '60003001');
 });

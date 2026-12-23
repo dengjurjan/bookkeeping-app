@@ -932,11 +932,18 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [form, setForm] = useState({ code: '', name: '', type: '', bank: false });
   // the code follows the name and the type (next free code in the block, beside its family) until the person types a code of their own
   const offered = useRef('');
+  const autoType = useRef('');
   const typePicked = useRef(false); // once the person chooses the type themselves, a typed code no longer changes it
   const edit = (patch: Partial<typeof form>) => setForm((cur) => {
     const f = { ...cur, ...patch };
-    if ('code' in patch && !typePicked.current) { const t = typeForCode(f.code); if (t) f.type = t; }
-    if (!('code' in patch) && (cur.code === '' || cur.code === offered.current)) { const c = suggestCode(f.name, f.type, accounts); if (c) { f.code = c; offered.current = c; } }
+    if ('code' in patch && !typePicked.current) { const t = typeForCode(f.code); if (t) { f.type = t; autoType.current = t; } }
+    if (!('code' in patch) && (cur.code === '' || cur.code === offered.current)) {
+      // a type this dialog filled in itself is not the person's choice: it is worked out again from the name
+      const auto = !typePicked.current && (f.type === '' || f.type === autoType.current);
+      const c = suggestCode(f.name, auto ? '' : f.type, accounts);
+      if (c) { f.code = c; offered.current = c; if (auto) { f.type = typeForCode(c) ?? ''; autoType.current = f.type; } }
+      else if (auto) { f.code = ''; offered.current = ''; f.type = ''; autoType.current = ''; }
+    }
     return f;
   });
   const [adding, setAdding] = useState(!!create);
@@ -952,7 +959,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const add = async () => {
     setError(null); setIssues([]);
     if (!form.type) { setIssues([{ path: 'type', message: 'Choose a type' }]); return; }
-    try { await api('POST', '/api/accounts', { code: form.code, name: form.name, type: form.type, ...(form.type === 'asset' && form.bank ? { cashFlow: 'cash' } : {}) }); setForm({ code: '', name: '', type: '', bank: false }); setAdding(false); onChanged(); } catch (e) { fail(e); }
+    try { await api('POST', '/api/accounts', { code: form.code, name: form.name, type: form.type, ...(form.type === 'asset' && form.bank ? { cashFlow: 'cash' } : {}) }); setForm({ code: '', name: '', type: '', bank: false }); offered.current = ''; autoType.current = ''; typePicked.current = false; setAdding(false); onChanged(); } catch (e) { fail(e); }
   };
   const act = async (fn: () => Promise<unknown>) => { setError(null); setIssues([]); try { await fn(); onChanged(); } catch (e) { fail(e); } };
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
