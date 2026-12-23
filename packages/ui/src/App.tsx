@@ -3,7 +3,7 @@ import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useS
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
 import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
-import { suggestCode } from './StatementDrop.tsx';
+import { suggestCode, typeForCode } from './StatementDrop.tsx';
 import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -932,8 +932,10 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [form, setForm] = useState({ code: '', name: '', type: '', bank: false });
   // the code follows the name and the type (next free code in the block, beside its family) until the person types a code of their own
   const offered = useRef('');
+  const typePicked = useRef(false); // once the person chooses the type themselves, a typed code no longer changes it
   const edit = (patch: Partial<typeof form>) => setForm((cur) => {
     const f = { ...cur, ...patch };
+    if ('code' in patch && !typePicked.current) { const t = typeForCode(f.code); if (t) f.type = t; }
     if (!('code' in patch) && (cur.code === '' || cur.code === offered.current)) { const c = suggestCode(f.name, f.type, accounts); if (c) { f.code = c; offered.current = c; } }
     return f;
   });
@@ -998,7 +1000,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
               <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
                 <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => edit({ name: e.target.value })} style={{ width: '100%' }} /></Field></div>
               <div><label className="f">Type</label>
-                <Field bare error={iss('type')}><Combobox value={form.type} onChange={(v) => edit({ type: v })}>
+                <Field bare error={iss('type')}><Combobox value={form.type} onChange={(v) => { typePicked.current = true; edit({ type: v }); }}>
                   <option value="" disabled>Choose…</option>
                   {['asset', 'liability', 'equity', 'revenue', 'expense'].map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
                 </Combobox></Field></div>

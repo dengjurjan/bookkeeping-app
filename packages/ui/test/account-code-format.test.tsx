@@ -37,3 +37,16 @@ test('with no type chosen an existing family still shows its place, otherwise no
   const full = Array.from({ length: 10 }, (_, i) => ({ code: String(60000030 + i), name: `Dining - R${i}`, type: 'expense' }));
   assert.equal(suggestCode('Dining - New', 'expense', [...chart, ...full]), '60000000');
 });
+
+import { typeForCode } from '../src/StatementDrop.tsx';
+
+test('the first digit of a code names its type', () => {
+  assert.equal(typeForCode('10000001'), 'asset');
+  assert.equal(typeForCode('2300'), 'liability');
+  assert.equal(typeForCode('30000000'), 'equity');
+  assert.equal(typeForCode('40000000'), 'revenue');
+  assert.equal(typeForCode('60000020'), 'expense');
+  assert.equal(typeForCode('5000'), 'expense');
+  assert.equal(typeForCode('6'), null);
+  assert.equal(typeForCode('A600'), null);
+});

@@ -31,6 +31,11 @@ export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
   return `${hi}.${used.size}`;
 }
 
+/** The account type a code's block stands for (1 assets, 2 liabilities, 3 equity, 4 revenue, 5 to 9 expenses), or null for a code too short to tell. */
+export function typeForCode(code: string): 'asset' | 'liability' | 'equity' | 'revenue' | 'expense' | null {
+  if (!/^\d{4,}$/.test(code)) return null;
+  return ({ '1': 'asset', '2': 'liability', '3': 'equity', '4': 'revenue' } as const)[code[0] as '1'] ?? (code[0] === '0' ? null : 'expense');
+}
 export type KnownAccount = { code: string; name: string; type: string };
 /**
  * The code to offer for an account being named. Names read "Family - Entity" (Fuel - QT, Shopping - Target): a new account goes right after the others of its

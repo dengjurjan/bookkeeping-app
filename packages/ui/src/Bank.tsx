@@ -21,7 +21,7 @@ import { DataList } from './DataTable.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
 import { Combobox, type ComboOption } from './Combobox.tsx';
 import { Field, issueAt } from './Field.tsx';
-import { freeCode, suggestCode, useStatementDrop, type KnownAccount } from './StatementDrop.tsx';
+import { freeCode, suggestCode, typeForCode, useStatementDrop, type KnownAccount } from './StatementDrop.tsx';
 import { takeHandedOff } from './handoff.ts';
 import { BankRules } from './BankRules.tsx';
 import { Reconcile } from './Reconcile.tsx';
@@ -240,6 +240,7 @@ function AddAccountModal({ line, taken, known, onAdd, onClose }: { line: { descr
   const [type, setType] = useState<ProposedAccount['type']>(line.inbound ? 'revenue' : 'expense');
   const [code, setCode] = useState(() => freeCode(line.inbound ? 'revenue' : 'expense', taken));
   const [codeEdited, setCodeEdited] = useState(false);
+  const [typePicked, setTypePicked] = useState(false); // once the person chooses the type, a typed code no longer changes it
   const [name, setName] = useState('');
   const problem = !name.trim() ? 'Give the account a name' : !code.trim() ? 'Give the account a code' : taken.has(code.trim()) ? `Code ${formatCode(code.trim())} is already used by another account` : null;
   return (
@@ -247,10 +248,10 @@ function AddAccountModal({ line, taken, known, onAdd, onClose }: { line: { descr
       <p className="sub" style={{ marginTop: 0 }}>For “{line.description}”. The account is created when you make the draft entries, not before.</p>
       <form id="add-account-form" onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
         <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><AccountCodeInput placeholder="####-####" aria-label="Code" value={code} maxLength={20} onChange={(v) => { setCode(v); setCodeEdited(v !== ''); }} style={{ width: '100%' }} /></Field></div>
+          <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><AccountCodeInput placeholder="####-####" aria-label="Code" value={code} maxLength={20} onChange={(v) => { setCode(v); setCodeEdited(v !== ''); const t = typePicked ? null : typeForCode(v); if (t && t !== 'equity') setType(t); }} style={{ width: '100%' }} /></Field></div>
           <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => { setName(e.target.value); if (!codeEdited) setCode(suggestCode(e.target.value, type, known) ?? code); }} style={{ width: '100%' }} /></div>
           <div><label className="f">Type</label>
-            <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(suggestCode(name, t, known) ?? freeCode(t, taken)); }}>
+            <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); setTypePicked(true); if (!codeEdited) setCode(suggestCode(name, t, known) ?? freeCode(t, taken)); }}>
               {(['expense', 'revenue', 'asset', 'liability'] as const).map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
             </Combobox></div>
         </div>
