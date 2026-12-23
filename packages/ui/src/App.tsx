@@ -2,6 +2,8 @@ import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
+import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
+import { suggestCode } from './StatementDrop.tsx';
 import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Combobox } from './Combobox.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -905,7 +907,7 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
       </SlideoutActions>
       {a.archived && <div className="banner warn">This account is archived. Restore it to use it again.</div>}
       <div className="grid2">
-        <div><label className="f">Code</label><Field bare error={iss('code')}><input placeholder="Code" style={{ width: 140 }} value={code} disabled={!w} onChange={(e) => setCode(e.target.value)} /></Field></div>
+        <div><label className="f">Code</label><Field bare error={iss('code')}><AccountCodeInput placeholder="####-####" aria-label="Code" style={{ width: 140 }} value={code} disabled={!w} onChange={setCode} /></Field></div>
         <div><label className="f">Name</label><Field bare error={iss('name')}><input placeholder="Name" style={{ width: '100%' }} value={name} disabled={!w} onChange={(e) => setName(e.target.value)} /></Field></div>
         <div><label className="f">Type</label><div>{a.type}</div><div className="muted" style={{ fontSize: 12 }}>Fixed once there is history.</div></div>
         <div><label className="f">Cash flow</label>
@@ -928,6 +930,13 @@ function AccountDetail({ account: a, onChanged, onClosed }: { account: Account; 
 function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]; onChanged: () => void; create?: boolean; onExit?: () => void }) {
   const w = useCan()('accounts.write');
   const [form, setForm] = useState({ code: '', name: '', type: '', bank: false });
+  // the code follows the name and the type (next free code in the block, beside its family) until the person types a code of their own
+  const offered = useRef('');
+  const edit = (patch: Partial<typeof form>) => setForm((cur) => {
+    const f = { ...cur, ...patch };
+    if (!('code' in patch) && (cur.code === '' || cur.code === offered.current)) { const c = suggestCode(f.name, f.type, accounts); if (c) { f.code = c; offered.current = c; } }
+    return f;
+  });
   const [adding, setAdding] = useState(!!create);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -947,7 +956,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const iss = (p: string) => issues.find((i) => i.path === p)?.message;
   // As the code is typed: the same warning the import's Add account gives (the engine still checks it when the account is made).
   const codeTaken = form.code.trim() !== '' && accounts.some((a) => a.code === form.code.trim());
-  const codeProblem = codeTaken ? `Code ${form.code.trim()} is already used by another account` : undefined;
+  const codeProblem = codeTaken ? `Code ${formatCode(form.code.trim())} is already used by another account` : undefined;
   const [q, setQ] = useSearch();
   const shown = accounts.filter((a) => passesFilter(a, filter) && matches(q, a.code, a.name, a.type));
   const nf = filterCount(filter);
@@ -985,11 +994,11 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
           <form id="new-account-form" onSubmit={(e) => { e.preventDefault(); void add(); }}>
             <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
               <div style={{ width: 140 }}><label className="f">Code</label>
-                <Field bare error={codeProblem ?? iss('code')}><input placeholder="Code" autoFocus value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} style={{ width: '100%' }} /></Field></div>
+                <Field bare error={codeProblem ?? iss('code')}><AccountCodeInput placeholder="####-####" aria-label="Code" autoFocus value={form.code} onChange={(v) => edit({ code: v })} style={{ width: '100%' }} /></Field></div>
               <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
-                <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} style={{ width: '100%' }} /></Field></div>
+                <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => edit({ name: e.target.value })} style={{ width: '100%' }} /></Field></div>
               <div><label className="f">Type</label>
-                <Field bare error={iss('type')}><Combobox value={form.type} onChange={(v) => setForm({ ...form, type: v })}>
+                <Field bare error={iss('type')}><Combobox value={form.type} onChange={(v) => edit({ type: v })}>
                   <option value="" disabled>Choose…</option>
                   {['asset', 'liability', 'equity', 'revenue', 'expense'].map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
                 </Combobox></Field></div>

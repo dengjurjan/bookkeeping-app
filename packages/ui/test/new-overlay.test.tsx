@@ -124,7 +124,7 @@ test('New > Account from the Invoices page, and Cancel or Escape on a New dialog
   dlg = await screen.findByRole('dialog', { name: 'New account' });
   const accountsBefore = (await api<any[]>('GET', '/api/accounts')).length;
   // a code that exists is warned about as it is typed, the same as in the bank import's Add account, and the button stays off
-  const code = within(dlg).getByPlaceholderText<HTMLInputElement>('Code');
+  const code = within(dlg).getByPlaceholderText<HTMLInputElement>('####-####');
   await w.user.type(code, '610');
   assert.equal(code.getAttribute('aria-invalid'), null, 'a code that is free is not warned about');
   await w.user.type(code, '0');
@@ -138,9 +138,9 @@ test('New > Account from the Invoices page, and Cancel or Escape on a New dialog
   assert.ok(screen.getByRole('dialog', { name: 'New account' }), 'the dialog stays so the person can correct it');
   assert.equal((await api<any[]>('GET', '/api/accounts')).length, accountsBefore, 'nothing was made');
   w.seenErrors.length = 0;
-  await w.user.clear(within(dlg).getByPlaceholderText('Code'));
+  await w.user.clear(within(dlg).getByPlaceholderText('####-####'));
   await w.user.clear(within(dlg).getByPlaceholderText('Name'));
-  await w.user.type(within(dlg).getByPlaceholderText('Code'), '7777');
+  await w.user.type(within(dlg).getByPlaceholderText('####-####'), '7777');
   await w.user.type(within(dlg).getByPlaceholderText('Name'), 'Overlay expense');
   await w.user.click(within(dlg).getAllByRole('combobox')[0]!);
   await w.user.click(await screen.findByRole('option', { name: /expense/i }));

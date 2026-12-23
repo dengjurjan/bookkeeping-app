@@ -16,11 +16,12 @@ import { useCan } from './Auth.tsx';
 import { Err, fail, useGet, type Fmt, type Go } from './Sales.tsx';
 import { useFit } from './fit.ts';
 import { FitCard } from './FitCard.tsx';
+import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
 import { DataList } from './DataTable.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
 import { Combobox, type ComboOption } from './Combobox.tsx';
 import { Field, issueAt } from './Field.tsx';
-import { freeCode, useStatementDrop } from './StatementDrop.tsx';
+import { freeCode, suggestCode, useStatementDrop, type KnownAccount } from './StatementDrop.tsx';
 import { takeHandedOff } from './handoff.ts';
 import { BankRules } from './BankRules.tsx';
 import { Reconcile } from './Reconcile.tsx';
@@ -235,21 +236,21 @@ type Proposed = {
 type Assist = { status: 'used' | 'unavailable' | 'off' | 'nothing_to_ask'; placed: number; provider: 'apple' | 'anthropic' | 'openai' | null; reason: string | null };
 const AI_NAME = { apple: 'Apple’s on-device model', anthropic: 'Anthropic', openai: 'OpenAI' } as const;
 /** Adds an account of the person's own for one line. Nothing is created yet: like the proposed ones, it is made when the drafts are. */
-function AddAccountModal({ line, taken, onAdd, onClose }: { line: { description: string; inbound: boolean }; taken: Set<string>; onAdd: (a: Omit<ProposedAccount, 'key' | 'lines'>) => void; onClose: () => void }) {
+function AddAccountModal({ line, taken, known, onAdd, onClose }: { line: { description: string; inbound: boolean }; taken: Set<string>; known: KnownAccount[]; onAdd: (a: Omit<ProposedAccount, 'key' | 'lines'>) => void; onClose: () => void }) {
   const [type, setType] = useState<ProposedAccount['type']>(line.inbound ? 'revenue' : 'expense');
   const [code, setCode] = useState(() => freeCode(line.inbound ? 'revenue' : 'expense', taken));
   const [codeEdited, setCodeEdited] = useState(false);
   const [name, setName] = useState('');
-  const problem = !name.trim() ? 'Give the account a name' : !code.trim() ? 'Give the account a code' : taken.has(code.trim()) ? `Code ${code.trim()} is already used by another account` : null;
+  const problem = !name.trim() ? 'Give the account a name' : !code.trim() ? 'Give the account a code' : taken.has(code.trim()) ? `Code ${formatCode(code.trim())} is already used by another account` : null;
   return (
     <Modal title="Add account" onClose={onClose} dismissible={false}>
       <p className="sub" style={{ marginTop: 0 }}>For “{line.description}”. The account is created when you make the draft entries, not before.</p>
       <form id="add-account-form" onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
         <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-          <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><input placeholder="Code" value={code} maxLength={20} onChange={(e) => { setCode(e.target.value); setCodeEdited(true); }} style={{ width: '100%' }} /></Field></div>
-          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => setName(e.target.value)} style={{ width: '100%' }} /></div>
+          <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><AccountCodeInput placeholder="####-####" aria-label="Code" value={code} maxLength={20} onChange={(v) => { setCode(v); setCodeEdited(v !== ''); }} style={{ width: '100%' }} /></Field></div>
+          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => { setName(e.target.value); if (!codeEdited) setCode(suggestCode(e.target.value, type, known) ?? code); }} style={{ width: '100%' }} /></div>
           <div><label className="f">Type</label>
-            <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(freeCode(t, taken)); }}>
+            <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); if (!codeEdited) setCode(suggestCode(name, t, known) ?? freeCode(t, taken)); }}>
               {(['expense', 'revenue', 'asset', 'liability'] as const).map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
             </Combobox></div>
         </div>
@@ -306,8 +307,8 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
   const choices = accounts.filter((a) => !a.archived && !a.isControl);
   const baseOptions: ComboOption[] = [
     { value: 'skip', label: 'Leave for now' },
-    ...(newAccts ?? []).map((n) => ({ value: `n:${n.key}`, label: `New: ${n.code} ${n.name}`, hint: n.type })),
-    ...choices.map((a) => ({ value: `a:${a.id}`, label: `${a.code} ${a.name}`, hint: a.type })),
+    ...(newAccts ?? []).map((n) => ({ value: `n:${n.key}`, label: `New: ${formatCode(n.code)} ${n.name}`, hint: n.type })),
+    ...choices.map((a) => ({ value: `a:${a.id}`, label: `${formatCode(a.code)} ${a.name}`, hint: a.type })),
   ];
   /** The person chose an account for one line. Other undecided lines of the same merchant follow, by local matching only (no model, no request). */
   const choose = (lineId: string, value: string) => {
@@ -327,7 +328,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
     }
     setPick(nextPick); setManual(nextManual); setFollows(nextFollows);
   };
-  const valueLabel = (v: string) => v.startsWith('n:') ? ((newAccts ?? []).find((n) => n.key === v.slice(2))?.name ?? 'the new account') : ((a) => a ? `${a.code} ${a.name}` : 'another account')(accounts.find((x) => `a:${x.id}` === v));
+  const valueLabel = (v: string) => v.startsWith('n:') ? ((newAccts ?? []).find((n) => n.key === v.slice(2))?.name ?? 'the new account') : ((a) => a ? `${formatCode(a.code)} ${a.name}` : 'another account')(accounts.find((x) => `a:${x.id}` === v));
   const chosen = data && pick ? data.proposals.filter((p) => pick[p.lineId] !== 'skip') : [];
   const usedKeys = new Set(chosen.map((p) => (pick![p.lineId]!.startsWith('n:') ? pick![p.lineId]!.slice(2) : '')).filter(Boolean));
   const created = (newAccts ?? []).filter((n) => usedKeys.has(n.key));
@@ -372,7 +373,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
           <table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
             {created.map((n) => <tr key={n.key}>
-              <td><input placeholder="Code" style={{ width: 130 }} value={n.code} maxLength={20} onChange={(e) => editAcct(n.key, { code: e.target.value })} /></td>
+              <td><AccountCodeInput placeholder="####-####" aria-label={`Code of ${n.name || 'the new account'}`} style={{ width: 130 }} value={n.code} maxLength={20} onChange={(v) => editAcct(n.key, { code: v })} /></td>
               <td><input placeholder="Name" style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
           </tbody></table></div>)}
@@ -388,7 +389,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
               <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>}{follows[p.lineId] && follows[p.lineId] === pick[p.lineId] && <span className="chip draft" title="Moved to the account you chose for a similar line. Change it if it is wrong."> Follows your change to {valueLabel(pick[p.lineId]!)}</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
-          taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} onClose={() => setAdding(null)}
+          taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} known={[...accounts, ...(newAccts ?? [])]} onClose={() => setAdding(null)}
           onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setAdding(null); choose(adding.lineId, `n:${key}`); }} />}
         <div className="row" style={{ marginTop: 12 }}>
           <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button><span className="spacer" />

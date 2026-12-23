@@ -18,7 +18,7 @@ type Detect = {
 };
 export type StatementStart = { file: File; accountId: string; account?: Account };
 
-const BLOCKS: Record<'asset' | 'liability' | 'revenue' | 'expense', [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
+const BLOCKS: Record<'asset' | 'liability' | 'equity' | 'revenue' | 'expense', [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], equity: [3000, 3999], revenue: [4000, 4999], expense: [6000, 6989] };
 /** The first free code in the type's usual block, in steps of 10 (the same rule the engine uses for the accounts it proposes). The block follows the
  *  width of the chart's codes: in a chart of 8-digit codes the asset block is 10000000 to 19999999. */
 export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
@@ -29,6 +29,25 @@ export function freeCode(type: keyof typeof BLOCKS, used: Set<string>): string {
   for (let n = lo; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
   for (let n = lo; n <= hi; n++) if (!used.has(String(n))) return String(n);
   return `${hi}.${used.size}`;
+}
+
+export type KnownAccount = { code: string; name: string; type: string };
+/**
+ * The code to offer for an account being named. Names read "Family - Entity" (Fuel - QT, Shopping - Target): a new account goes right after the others of its
+ * family (the next free code after the highest, within the same ten), so the family stays together. A new family, or a full one, gets the next free step of 10 in
+ * the block of the account's type. With no type chosen yet, an existing family still shows where it belongs; otherwise there is nothing to offer (null).
+ */
+export function suggestCode(name: string, type: string, known: KnownAccount[]): string | null {
+  const m = /^(.+?)\s+-\s+/.exec(name.trim() + ' ');
+  const family = m && name.includes('-') ? m[1]!.trim().toLowerCase() : '';
+  const used = new Set(known.map((a) => a.code));
+  const kin = family ? known.filter((a) => /^\d+$/.test(a.code) && a.name.toLowerCase().startsWith(family + ' - ') && (!type || a.type === type)) : [];
+  const kind = (type || kin[0]?.type || '') as keyof typeof BLOCKS;
+  if (kin.length > 0) {
+    const top = Math.max(...kin.map((a) => Number(a.code)));
+    for (let n = top + 1; Math.floor(n / 10) === Math.floor(top / 10); n++) if (!used.has(String(n))) return String(n);
+  }
+  return kind in BLOCKS ? freeCode(kind, used) : null;
 }
 
 const fileBase64 = (f: File) => new Promise<string>((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] ?? ''); r.onerror = () => reject(new Error('Could not read the file')); r.readAsDataURL(f); });
