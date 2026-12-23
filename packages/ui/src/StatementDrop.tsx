@@ -46,19 +46,28 @@ export type KnownAccount = { code: string; name: string; type: string };
  * the next free step of 10 (a free thousand, in 8-digit charts) in the block of the account's type. With no type chosen yet, an existing family still shows where it belongs; otherwise there is nothing to offer (null).
  */
 export function suggestCode(name: string, type: string, known: KnownAccount[]): string | null {
-  const m = /^(.+?)\s+-\s+/.exec(name.trim() + ' ');
-  const family = m && name.includes('-') ? m[1]!.trim().toLowerCase() : '';
+  const familyOf = (n: string) => { const m = /^(.+?)\s*[-\u2013\u2014]\s+/.exec(n.trim() + ' '); return m ? m[1]!.trim().replace(/\s+/g, ' ').toLowerCase() : ''; };
+  const family = /[-\u2013\u2014]/.test(name) ? familyOf(name) : '';
   const used = new Set(known.map((a) => a.code));
-  const kin = family ? known.filter((a) => /^\d+$/.test(a.code) && a.name.toLowerCase().startsWith(family + ' - ') && (!type || a.type === type)) : [];
+  const kin = family ? known.filter((a) => /^\d+$/.test(a.code) && familyOf(a.name) === family && (!type || a.type === type)) : [];
   const kind = (type || kin[0]?.type || '') as keyof typeof BLOCKS;
   // In a chart of 8-digit codes (####-####) a family owns a block of a thousand: Shopping at 6000-2001 to 6000-2999, the next family from 6000-3001.
   const wide = [...used].some((c) => /^\d{8,9}$/.test(c));
   const top = kin.length > 0 ? Math.max(...kin.map((a) => Number(a.code))) : 0;
-  if (kin.length > 0) {
-    const same = wide ? 1000 : 10; // the family's own stretch: its thousand, or (short codes) its ten
+  if (kin.length > 0 && wide) {
+    // the family's home is the thousand most of its accounts are in (the lowest on a tie), so one stray account elsewhere does not move it
+    const count = new Map<number, number>();
+    for (const a of kin) { const b = Math.floor(Number(a.code) / 1000); count.set(b, (count.get(b) ?? 0) + 1); }
+    const home = [...count.entries()].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0]![0];
+    const homeTop = Math.max(...kin.map((a) => Number(a.code)).filter((n) => Math.floor(n / 1000) === home));
+    for (let n = homeTop + 1; Math.floor(n / 1000) === home; n++) if (!used.has(String(n))) return String(n);
+    for (let n = home * 1000 + 1; n < homeTop; n++) if (!used.has(String(n))) return String(n);
+  }
+  if (kin.length > 0 && !wide) {
+    const same = 10; // the family's own stretch: its thousand, or (short codes) its ten
     for (let n = top + 1; Math.floor(n / same) === Math.floor(top / same); n++) if (!used.has(String(n))) return String(n);
     // that stretch is full: carry on after it, not back at the start of the block
-    if (!wide && kind in BLOCKS) for (let n = (Math.floor(top / 10) + 1) * 10, hi = blockOf(kind, used)[1]; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
+    if (kind in BLOCKS) for (let n = (Math.floor(top / 10) + 1) * 10, hi = blockOf(kind, used)[1]; n <= hi; n += 10) if (!used.has(String(n))) return String(n);
   }
   if (wide && kind in BLOCKS) {
     // a new family takes the first thousand of the type's range (after the first, which is left for the plain numbered accounts) that nothing uses yet, and starts at its 001

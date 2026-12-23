@@ -27,6 +27,7 @@ export function Modal({ title, onClose, children, dismissible = true, wide = fal
   useModal(ref);
   return (
     <dialog ref={ref} aria-modal="true" className={(wide ? 'modal wide' : 'modal') + (sharp ? ' sharp' : '')} aria-label={title} onCancel={(e) => { e.preventDefault(); if (dismissible) onClose(); }}
+      onClose={() => onClose()} /* the browser can close a dialog itself (a second Esc); the screen must then forget it, or the button that opened it does nothing the next time */
       onMouseDown={(e) => { if (dismissible && e.target === ref.current) onClose(); }}>
       <ModalHead title={title} onClose={dismissible ? onClose : undefined} />
       <FootSlot.Provider value={foot}><div className="modal-body">{children}</div></FootSlot.Provider>

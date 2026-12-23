@@ -61,3 +61,8 @@ test('in a chart of 8-digit codes a family owns a thousand: it runs on to 999 an
   const full = Array.from({ length: 999 }, (_, i) => ({ code: String(60002001 + i), name: `Shopping - S${i}`, type: 'expense' }));
   assert.equal(suggestCode('Shopping - New', 'expense', full), '60003001');
 });
+
+test('a family keeps to the thousand most of its accounts are in, even with a stray one elsewhere', () => {
+  const k = [['60001001', 'Shopping - Target'], ['60001002', 'Shopping - Costco'], ['60001003', 'Shopping \u2013 Kohls'], ['60003001', 'Shopping - Stray'], ['60002001', 'Fuel - Shell']].map(([code, name]) => ({ code: code!, name: name!, type: 'expense' }));
+  assert.equal(suggestCode('Shopping - Bass Pro', 'expense', k as never), '60001004');
+});
