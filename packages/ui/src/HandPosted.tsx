@@ -1,6 +1,7 @@
 // KP-2: a receivable or payable that was posted by hand (before the sub-ledgers, or in an imported old file) is moved onto customers or vendors.
 // Nothing here works out money. The engine adds up the chosen lines, builds the before/after proof, and says whether it ties; the button that
 // does it stays off until it does. The screen shows what the engine returns.
+import { SortTable } from './SortTable.tsx';
 import { DataList } from './DataTable.tsx';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { api, type ClearingListItem, type ClearingOptions, type ClearingPreview, type ClearingSide, type Customer, type Issue, type Vendor } from './api.ts';
@@ -142,7 +143,7 @@ function ClearModal({ side, opts, fmt, onClose, onDone }: { side: ClearingSide; 
               <div style={{ flex: 1 }}><label className="f">Reason</label><input aria-label="Reason" placeholder="Reason" style={{ width: '100%' }} value={reason} onChange={(e) => setReason(e.target.value)} /></div>
             </div>
             <div style={{ marginTop: 10 }}><b>Who owns it{total ? <span className="muted"> · to move: {fmt(total)}</span> : null}</b></div>
-            <table style={{ marginTop: 4 }}>
+            <SortTable style={{ marginTop: 4 }}>
               <thead><tr><th>{w.owner[0].toUpperCase() + w.owner.slice(1)}</th><th>Reference</th><th>Due</th><th className="num">Amount</th><th /></tr></thead>
               <tbody>{rows.map((r, i) => (
                 <tr key={r.key}>
@@ -153,7 +154,7 @@ function ClearModal({ side, opts, fmt, onClose, onDone }: { side: ClearingSide; 
                     {total && !r.amount && rows.length === 1 && <button type="button" className="btn" style={{ marginLeft: 4 }} onClick={() => setRow(r.key, { amount: total })}>All</button>}</td>
                   <td>{rows.length > 1 && <button type="button" className="btn" aria-label={`Remove row ${i + 1}`} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>Remove</button>}</td>
                 </tr>))}</tbody>
-            </table>
+            </SortTable>
             <button type="button" className="btn" style={{ marginTop: 6 }} onClick={() => setRows((rs) => [...rs, blankRow()])}>Add another {w.party}</button>
             {shownProblems.length > 0 && <ul style={{ margin: '10px 0 0', paddingLeft: 18 }} aria-label="What is wrong">{shownProblems.map((p, i) => <li key={i} className="bad">{p.message}</li>)}</ul>}
           </>
@@ -179,11 +180,11 @@ function Proof({ pv, fmt }: { pv: ClearingPreview | null; fmt: Fmt }) {
       <p style={{ marginTop: 0 }}>{pv.ties
         ? <>The figures below were worked out by the engine from the entries this would make. Everything stays as it is except who owns the balance. <span className="chip posted">ties</span></>
         : <>These figures do not tie, so nothing will be made. <span className="chip rev">does not tie</span></>}</p>
-      <table aria-label="Before and after">
+      <SortTable aria-label="Before and after">
         <thead><tr><th /><th className="num">Before</th><th className="num">After</th><th /></tr></thead>
         <tbody>{pv.proof.rows.map((r) => (
           <tr key={r.key}><td>{r.label}</td><td className="num">{fmt(r.before)}</td><td className="num">{fmt(r.after)}</td><td>{r.same ? <span className="chip posted">ok</span> : <span className="chip rev">off</span>}</td></tr>))}</tbody>
-      </table>
+      </SortTable>
       {pv.problems.length > 0 && <ul aria-label="What is wrong">{pv.problems.map((p, i) => <li key={i} className="bad">{p.message}</li>)}</ul>}
     </div>
   );

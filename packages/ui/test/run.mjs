@@ -11,6 +11,8 @@ const root = join(here, '..', '..', '..');
 const out = join(here, '..', '.test-build'); // inside the project, so the bundled tests find the installed packages
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true });
 const tests = readdirSync(here).filter((f) => f.endsWith('.test.tsx') && (!process.argv[2] || f.includes(process.argv[2]))).map((f) => join(here, f));
+// with no file, `node --test` would go looking for every test in the project
+if (!tests.length) { console.error(`No UI test file has "${process.argv[2]}" in its name.`); process.exit(1); }
 try {
   await build({
     entryPoints: [...tests, join(here, 'dom.ts')], outdir: out, bundle: true, format: 'esm', platform: 'node', target: 'node24', packages: 'external', jsx: 'automatic', outExtension: { '.js': '.mjs' },

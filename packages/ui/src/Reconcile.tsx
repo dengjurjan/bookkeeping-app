@@ -1,6 +1,7 @@
 // KP-12 part B: bank reconciliation. The person picks a bank or cash account, the statement's ending date and ending balance, ticks off the ledger
 // lines that have cleared the bank, and may finish only when the difference is exactly zero. Everything is the engine's (and the database's): this
 // screen shows what it says, mirrors its rules so a button is not offered when the engine would refuse, and says plainly why.
+import { SortTable } from './SortTable.tsx';
 import { useId, useState } from 'react';
 import { api, bankAccounts, downloadFile, NO_BANK_HINT, type Account, type Reconciliation, type ReconciliationDefaults, type ReconciliationDetail, type ReconciliationLine } from './api.ts';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -321,9 +322,9 @@ function ReconcileReport({ d, fmt, canExport, onBack }: { d: ReconciliationDetai
 
 function ReportTable({ lines, fmt, total, totalLabel }: { lines: ReconciliationLine[]; fmt: Fmt; total: string; totalLabel: string }) {
   return (
-    <table><thead><tr><th>Date</th><th>Entry</th><th>Description</th><th className="num">Amount</th></tr></thead><tbody>
+    <SortTable><thead><tr><th>Date</th><th>Entry</th><th>Description</th><th className="num">Amount</th></tr></thead><tbody>
       {lines.map((l) => <tr key={l.lineId}><td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td>#{l.entryNumber}</td><td>{l.memo}{l.clearedLater ? ' (cleared later)' : ''}</td><td className="num">{fmt(l.amount)}</td></tr>)}
       <tr><td colSpan={3}><b>{totalLabel}</b></td><td className="num"><b>{fmt(total)}</b></td></tr>
-    </tbody></table>
+    </tbody></SortTable>
   );
 }

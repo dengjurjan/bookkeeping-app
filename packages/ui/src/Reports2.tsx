@@ -1,4 +1,5 @@
 // The M6 reports. They only display what the engine returns, and each shows the engine's own proof that it ties to the books.
+import { SortTable } from './SortTable.tsx';
 import { useState } from 'react';
 import { FitCard } from './FitCard.tsx';
 import { DateInput } from './dates.tsx';
@@ -82,10 +83,10 @@ export function EquityStatementView({ fmt }: { fmt: Fmt }) {
           <tr><td>Net income for the period</td><td className="num">{fmt(d.netIncome)}</td></tr>
         </tbody></table>
         {d.accounts.length > 0 && (
-          <table style={{ marginTop: 10 }}>
+          <SortTable style={{ marginTop: 10 }}>
             <thead><tr><th>Equity account</th><th className="num">Balance at the start</th><th className="num">Added</th><th className="num">Taken out</th></tr></thead>
             <tbody>{d.accounts.map((a) => <tr key={a.accountId}><td>{a.code} · {a.name}</td><td className="num">{fmt(a.opening)}</td><td className="num">{fmt(a.increase)}</td><td className="num">{fmt(a.decrease)}</td></tr>)}</tbody>
-          </table>
+          </SortTable>
         )}
         <table style={{ marginTop: 10 }}><tbody>
           <tr><td>Contributions less withdrawals and other changes</td><td className="num">{fmt(d.otherChanges)}</td></tr>
@@ -109,7 +110,7 @@ export function SalesTaxView({ fmt }: { fmt: Fmt }) {
       <div className="row"><b>Sales tax summary</b><AccrualOnly why="Tax is counted when a document is posted. When sales tax is due on a cash basis depends on the tax rules that apply to you, which this program does not decide." /><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
       {d && (<div className="scrolltable">
-        <table style={{ marginTop: 8 }}>
+        <SortTable style={{ marginTop: 8 }}>
           <thead><tr><th>Tax rate</th><th className="num">Taxable sales</th><th className="num">Tax charged</th><th className="num">Credit memos</th><th className="num">Tax credited</th><th className="num">Net taxable</th><th className="num">Net tax due</th></tr></thead>
           <tbody>
             {d.rates.length === 0 && <tr><td colSpan={7} className="muted">No taxed sales in this period.</td></tr>}
@@ -117,13 +118,13 @@ export function SalesTaxView({ fmt }: { fmt: Fmt }) {
             <tr><td><b>Total</b></td><td className="num"><b>{fmt(d.totals.taxableSales)}</b></td><td className="num"><b>{fmt(d.totals.taxCharged)}</b></td><td className="num"><b>{fmt(d.totals.creditNet)}</b></td><td className="num"><b>{fmt(d.totals.creditTax)}</b></td><td className="num"><b>{fmt(d.totals.netTaxable)}</b></td><td className="num"><b>{fmt(d.totals.netTax)}</b></td></tr>
             <tr><td className="muted">Sales with no tax</td><td className="num">{fmt(d.notTaxed.sales)}</td><td /><td className="num">{fmt(d.notTaxed.creditNet)}</td><td /><td className="num">{fmt(d.notTaxed.net)}</td><td /></tr>
           </tbody>
-        </table>
+        </SortTable>
         <div style={{ marginTop: 14 }}>
           <b>Proof that it ties to the tax accounts</b>
-          <table style={{ marginTop: 6 }}>
+          <SortTable style={{ marginTop: 6 }}>
             <thead><tr><th>Tax account</th><th className="num">From documents</th><th className="num">In the ledger</th><th className="num">Other entries (payments to the authority…)</th><th /></tr></thead>
             <tbody>{d.reconciliation.map((a) => <tr key={a.accountId}><td>{a.code} · {a.name}</td><td className="num">{fmt(a.reported)}</td><td className="num">{fmt(a.ledger)}</td><td className="num">{fmt(a.otherEntries)}</td><td><Proof ok={a.agrees} good="agrees" bad="does not agree" /></td></tr>)}</tbody>
-          </table>
+          </SortTable>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>Accrual basis: tax is counted when a document is posted. A voided document is counted on its own date and reversed on the date it was voided. Whether a sale is taxable at all is your call and the authority's.</p>
       </div>)}

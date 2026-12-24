@@ -1,6 +1,7 @@
 // The tax-year report across every company that is open (PLAN.md MI-66). The engine does the sums; this only lays them out.
 // Each company is read as someone who is signed in to THAT company: the sign-ins this browser tab remembers go with the request, and a
 // company without one is listed as not included instead of being read.
+import { SortTable } from './SortTable.tsx';
 import { DataList } from './DataTable.tsx';
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { TAX_CATEGORIES, TAX_GROUPS, parseAmount, toCanonical } from '@shared';
@@ -26,7 +27,7 @@ function Entries({ company, year, accountId, fmt }: { company: TaxCompany; year:
   if (error) return <Err msg={error} />;
   if (!data) return <span className="muted">Loading…</span>;
   return (
-    <table>
+    <SortTable>
       <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th>Documents</th><th className="num">Amount</th></tr></thead>
       <tbody>
         {data.entries.map((e) => (
@@ -39,7 +40,7 @@ function Entries({ company, year, accountId, fmt }: { company: TaxCompany; year:
         {data.entries.length === 0 && <tr><td colSpan={5} className="muted">No entries in this year.</td></tr>}
         <tr><td colSpan={4} className="muted">These entries come to</td><td className="num"><b>{fmt(sum(data.entries.map((e) => e.amount)))}</b></td></tr>
       </tbody>
-    </table>
+    </SortTable>
   );
 }
 
@@ -101,7 +102,7 @@ export function TaxYearView({ fmt }: { fmt: Fmt }) {
           {ok.length === 0 && <p className="muted">No company can be read yet.</p>}
           {ok.length > 1 && !combine && <div className="banner warn">These companies use different currencies, so their figures are shown side by side and not added together.</div>}
           {ok.length > 0 && (
-            <table>
+            <SortTable>
               <thead><tr><th>Tax category</th>{ok.map((c) => <th key={c.file} className="num">{c.name}</th>)}{combine && <th className="num">Combined</th>}</tr></thead>
               <tbody>
                 {TAX_GROUPS.map(({ group, label }) => {
@@ -141,7 +142,7 @@ export function TaxYearView({ fmt }: { fmt: Fmt }) {
                   {ok.map((c) => <td key={c.file} className="num" style={{ paddingTop: 14 }}><b>{fmt(c.report!.totals.businessNet)}</b></td>)}
                   {combine && <td className="num" style={{ paddingTop: 14 }}><b>{fmt(sum(ok.map((c) => c.report!.totals.businessNet)))}</b></td>}</tr>
               </tbody>
-            </table>
+            </SortTable>
           )}
           {ok.some((c) => c.report!.uncategorised.length > 0) && (
             <>

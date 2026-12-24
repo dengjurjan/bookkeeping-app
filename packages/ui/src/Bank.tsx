@@ -1,5 +1,6 @@
 // M10a: bank and card statements. Nothing here decides anything: the engine reads the file, proves the statement adds up, and refuses
 // every decision it should refuse. These screens show what it says, in the order a person works: choose, check, import, decide.
+import { SortTable } from './SortTable.tsx';
 import { Toggle } from './Toggle.tsx';
 import { fd } from './dates.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
@@ -164,7 +165,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
 
 // ================================================================== payments entered twice
 type TwiceSide = { entryId: string; number: number | null; status: string; date: string; description: string; account: string; amount: string };
-type Twice = { keep: TwiceSide; drop: TwiceSide };
+type Twice = { keep: TwiceSide; drop: TwiceSide; sameAccounts: boolean };
 
 /** Nothing is ticked to begin with: a refund or a second real payment can look the same, and only the person knows. */
 function EnteredTwice({ fmt, onBack }: { fmt: Fmt; onBack: () => void }) {
@@ -174,6 +175,8 @@ function EnteredTwice({ fmt, onBack }: { fmt: Fmt; onBack: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useExtraCrumbs(['Entered twice'], onBack);
+  const frame = useRef<HTMLDivElement>(null);
+  useFit(frame);
   const rows = list.data ?? [];
   const chosen = rows.filter((p) => ticked.has(p.drop.entryId));
   const flip = (id: string) => setTicked((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
@@ -188,24 +191,24 @@ function EnteredTwice({ fmt, onBack }: { fmt: Fmt; onBack: () => void }) {
     } catch (e) { fail(e, setError); list.reload(); } finally { setBusy(false); }
   };
   return (
-    <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
+    <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}><div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
       <h1 className="sronly">Entered twice</h1>
       <Err msg={error ?? list.error} />
       {!list.data ? <span className="muted">Loading…</span> : rows.length === 0 ? <p className="muted">No payment is entered twice.</p> : <>
         <p className="muted" style={{ marginTop: 0 }}>Each row is one payment that has two entries. Tick the ones that are the same money; leave refunds and separate payments alone.</p>
-        <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr>
+        <div className="scrolltable" style={{ marginTop: 0 }}><SortTable><thead><tr>
           <th><input type="checkbox" aria-label="Tick all" checked={chosen.length === rows.length} onChange={(e) => setTicked(new Set(e.target.checked ? rows.map((p) => p.drop.entryId) : []))} /></th>
           <th className="num">Amount</th><th>Keep</th><th>Remove</th></tr></thead><tbody>
           {rows.map((p) => <tr key={p.drop.entryId}>
             <td><input type="checkbox" aria-label={`Remove the copy of ${fmt(p.drop.amount)} on ${fd(p.drop.date)}`} checked={ticked.has(p.drop.entryId)} onChange={() => flip(p.drop.entryId)} /></td>
-            <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.drop.amount)}</td><td>{side(p.keep)}</td><td>{side(p.drop)}</td></tr>)}
-        </tbody></table></div></>}
+            <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.drop.amount)}</td><td>{side(p.keep)}</td><td>{side(p.drop)}{!p.sameAccounts && <span className="chip draft" title="The two entries do not name the same two accounts. Check this one before ticking it.">Check: different account named</span>}</td></tr>)}
+        </tbody></SortTable></div></>}
       <div className="row" style={{ marginTop: 12 }}>
         <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
         {rows.length > 0 && <><span className="muted">{chosen.length} of {rows.length} ticked</span>
           <button className="btn primary" disabled={busy || !can('bank.write') || !can('entries.write') || chosen.length === 0} onClick={() => void fix()}>{busy ? 'Working…' : 'Remove ticked copies'}</button></>}
       </div>
-    </div>
+    </div></div>
   );
 }
 
@@ -431,14 +434,14 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
         </div>
         {tab === 'accounts' && (created.length === 0 ? <p className="muted">No new accounts are needed for the lines you have chosen.</p> : <div className="scrolltable" style={{ marginTop: 0 }}>
           <p className="muted" style={{ marginTop: 0 }}>None of your accounts fit these. Change a code or name if you like; nothing is created until you press the button below.</p>
-          <table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
+          <SortTable><thead><tr><th>Code</th><th>Name</th><th>Type</th><th className="num">Lines</th></tr></thead><tbody>
             {created.map((n) => <tr key={n.key}>
               <td><AccountCodeInput placeholder="####-####" aria-label={`Code of ${n.name || 'the new account'}`} style={{ width: 130 }} value={n.code} maxLength={20} onChange={(v) => editAcct(n.key, { code: v })} /></td>
               <td><input placeholder="Name" style={{ width: 240 }} value={n.name} maxLength={120} onChange={(e) => editAcct(n.key, { name: e.target.value })} /></td>
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
-          </tbody></table></div>)}
+          </tbody></SortTable></div>)}
         {tab === 'lines' && onlyUnrecognized && !data.proposals.some((p) => p.confidence === 'low') && <p className="muted">Every line was recognized.</p>}
-        {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
+        {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><SortTable><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
           {data.proposals.filter((p) => !onlyUnrecognized || p.confidence === 'low').map((p) => (
             <tr key={p.lineId}>
               <td style={{ whiteSpace: 'nowrap' }}>{fd(p.date)}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
@@ -447,7 +450,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
                   options={p.action === 'link' ? [{ value: 'link', label: 'Already recorded (no new entry)' }, ...baseOptions] : p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
                 <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button></td>
               <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>}{follows[p.lineId] && follows[p.lineId] === pick[p.lineId] && <span className="chip draft" title="Moved to the account you chose for a similar line. Change it if it is wrong."> Follows your change to {valueLabel(pick[p.lineId]!)}</span>} <span className="muted">{p.reason}</span></td></tr>))}
-        </tbody></table></div>}
+        </tbody></SortTable></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}
           taken={new Set([...accounts.map((a) => a.code), ...(newAccts ?? []).map((n) => n.code)])} known={[...accounts, ...(newAccts ?? [])]} onClose={() => setAdding(null)}
           onAdd={(a) => { const key = `own:${Date.now()}:${a.code}`; setNewAccts((cur) => [...(cur ?? []), { ...a, key, lines: 1 }]); setAdding(null); choose(adding.lineId, `n:${key}`); }} />}
@@ -637,9 +640,9 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
           <b>How to read the file</b>
           {pdf && pdf.notes.map((n, i) => <p key={i} className="muted" style={{ margin: '4px 0' }}>ℹ {n}</p>)}
           {pdf && <p className="muted" style={{ margin: '4px 0' }}>This is the text of the PDF laid out as a table. Rows that do not start with a date (titles, addresses, footnotes) are left out; if a real transaction is lost, the statement will not add up and you will be told.{pdf.rowCount > pdf.rows.length ? ` Showing the first ${pdf.rows.length} of ${pdf.rowCount} rows.` : ''}</p>}
-          <div style={{ overflowX: 'auto', margin: '8px 0' }}><table><thead><tr><th>#</th>{Array.from({ length: width }, (_, i) => <th key={i}>Column {i + 1}</th>)}</tr></thead><tbody>
+          <div style={{ overflowX: 'auto', margin: '8px 0' }}><SortTable><thead><tr><th>#</th>{Array.from({ length: width }, (_, i) => <th key={i}>Column {i + 1}</th>)}</tr></thead><tbody>
             {rows.map((r, i) => <tr key={i} className={i < mapping.skipRows ? 'muted' : undefined}><td>{i + 1}</td>{Array.from({ length: width }, (_, c) => <td key={c}>{r[c] ?? ''}</td>)}</tr>)}
-          </tbody></table></div>
+          </tbody></SortTable></div>
           <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <Field label="Rows to skip (titles and header)" error={errs.skipRows}><input placeholder="0" type="number" min={0} max={200} style={{ width: 70 }} value={mapping.skipRows} onChange={(e) => setM({ skipRows: Math.max(0, Number(e.target.value) || 0) })} /></Field>
             <Field label="Date" error={errs.dateColumn}>{col(mapping.dateColumn, (n) => setM({ dateColumn: n ?? 0 }))}</Field>

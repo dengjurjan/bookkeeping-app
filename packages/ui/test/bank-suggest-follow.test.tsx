@@ -44,7 +44,7 @@ async function start(t: any, file = FILE) {
   await api('POST', '/api/bank/statements', { accountId: acct('1000'), filename: 'may.csv', csv: file, mapping: MAP, openingBalance: '0.00' });
   await user.click((await screen.findAllByTitle('Accounting'))[0]);
   await user.click(within(await screen.findByRole('group', { name: 'Accounting' })).getByText('Bank'));
-  await user.click(await screen.findByText('Lines', { selector: 'button' }));
+  await user.click(await screen.findByText('Lines', { selector: 'button.btn' }));
   await user.click(await screen.findByText('Suggest entries', { selector: 'button' }));
   await screen.findAllByLabelText(/^Account for /, {}, { timeout: 15000 });
   return { user, acct, accounts };

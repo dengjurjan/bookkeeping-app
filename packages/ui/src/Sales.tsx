@@ -1,5 +1,6 @@
 // Sales screens. Rule: nothing here works out money. Totals, balances, suggested amounts and "can this be done?" all come
 // from the engine, and a button is switched off whenever the engine says the action would be refused.
+import { SortTable } from './SortTable.tsx';
 import { HandPostedPanel } from './HandPosted.tsx';
 import { AddBtn } from './AddBtn.tsx';
 import { confirmBox } from './Confirm';
@@ -449,7 +450,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
         </label>
       </div></div>
       <div className="card">
-        <table>
+        <SortTable>
           <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Revenue account</th><th>Tax</th><th className="num">Discount %</th><th className="num">Amount</th><th /></tr></thead>
           <tbody onKeyDown={(e) => { if (can) gridEnter(e, () => setLines((ls) => [...ls, blank()])); }} onPaste={(e) => { if (can) gridPaste(e, pasteLines); }}>{lines.map((l, i) => (
             <tr key={i}>
@@ -465,7 +466,7 @@ function DocEditor({ tab, kind, doc, prefillCustomer, fmt, accounts, settings, o
               <td>{can && lines.length > 1 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
           </tbody>
-        </table>
+        </SortTable>
         {can && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, blank()])}>Add line</button></div>}
         <div className="totals">
           {preview?.valid ? (<><span>Subtotal<b>{fmt(preview.subtotal!)}</b></span><span>Tax<b>{fmt(preview.taxTotal!)}</b></span><span>Total<b>{fmt(preview.total!)}</b></span></>)
@@ -624,7 +625,7 @@ function StatementModal({ customerId, name, fmt, onClose }: { customerId: string
       <DateInput aria-label="Statement as of date" value={asOf ?? d?.asOf ?? ''} onChange={(e) => setAsOf(e.target.value || undefined)} />
       {d && (
         <div className="scrolltable" style={{ marginTop: 10 }}>
-          <table>
+          <SortTable>
             <thead><tr><th>Invoice</th><th>Issued</th><th>Due</th><th className="num">Amount</th><th className="num">Days late</th><th className="num">Balance</th></tr></thead>
             <tbody>
               {d.items.length === 0 && <tr><td colSpan={6} className="muted">No open invoices on this day.</td></tr>}
@@ -634,7 +635,7 @@ function StatementModal({ customerId, name, fmt, onClose }: { customerId: string
               {d.unappliedPayments !== '0' && <tr><td colSpan={5}>Less payments not applied</td><td className="num">{fmt(d.unappliedPayments)}</td></tr>}
               <tr><td colSpan={5}><b>{credit ? 'Credit in the customer\'s favour' : 'Amount due'}</b></td><td className="num"><b>{fmt(credit ? d.amountDue.slice(1) : d.amountDue)}</b></td></tr>
             </tbody>
-          </table>
+          </SortTable>
           {!d.agrees && <div className="banner warn">The invoices listed do not add up to the aging report. Run Check my books.</div>}
         </div>
       )}
@@ -820,13 +821,13 @@ function DocDetail({ tab, kind, doc, fmt, go, accounts, settings, reload }: {
       {doc.memo && <div className="card" style={{ whiteSpace: 'pre-wrap' }}>{doc.memo}</div>}
       {doc.pricesIncludeTax && <p className="muted">Prices include tax: each amount below is what was charged for the line, and the tax is shown in the totals.</p>}
       <div className="card">
-        <table>
+        <SortTable>
           <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>Account</th><th>Tax</th><th className="num">Discount</th><th className="num">Amount</th></tr></thead>
           <tbody>{(doc.lines ?? []).map((l) => (
             <tr key={l.lineNo}><td>{l.description}</td><td className="num">{l.quantity}</td><td className="num">{fmt(l.unitPrice)}</td><td className="muted">{l.accountCode} · {l.accountName}</td>
               <td className="muted">{l.taxName ? `${l.taxName} (${l.taxPercent}%)` : ''}</td><td className="num">{l.discountPercent && l.discountPercent !== '0' ? `${l.discountPercent}%` : ''}</td><td className="num">{fmt(doc.pricesIncludeTax ? l.amount : l.net)}</td></tr>))}
           </tbody>
-        </table>
+        </SortTable>
         <div className="totals"><span>Subtotal<b>{fmt(doc.subtotal)}</b></span><span>Tax<b>{fmt(doc.taxTotal)}</b></span><span>Total<b>{fmt(doc.total)}</b></span></div>
         {kind === 'invoice' ? (
           <div className="totals"><span>Paid and credited<b>{fmt(doc.applied)}</b></span>{doc.writtenOff !== '0' && <span>Written off<b>{fmt(doc.writtenOff)}</b></span>}<span>Balance due<b>{fmt(doc.balance)}</b></span></div>
@@ -988,13 +989,13 @@ function PaymentForm({ fmt, accounts, settings, prefill, onBack, onOpen }: { fmt
           <div className="row"><b>Apply to invoices</b><span className="spacer" />
             <button className="btn" disabled={!can || !amount} onClick={async () => { try { const r = await api<{ allocations: { invoiceId: string; amount: string }[] }>('POST', '/api/payments/suggest', { customerId, amount }); setAlloc(Object.fromEntries(r.allocations.map((a) => [a.invoiceId, a.amount]))); } catch (e) { fail(e, setError); } }}>Fill oldest first</button></div>
           {open.length === 0 ? <p className="muted" style={{ marginBottom: 0 }}>This customer has no open invoices. The payment will be kept as credit.</p> : (
-            <table style={{ marginTop: 6 }}>
+            <SortTable style={{ marginTop: 6 }}>
               <thead><tr><th>Invoice</th><th>Due</th><th className="num">Balance</th><th className="num">Apply</th></tr></thead>
               <tbody>{open.map((i) => (
                 <tr key={i.id}><td>{i.label}</td><td className="muted">{fd(i.dueDate)}{i.daysOverdue > 0 ? ` · ${i.daysOverdue}d late` : ''}</td><td className="num">{fmt(i.balance)}</td>
                   <td className="num"><Field bare error={issueAt(merged, `allocations.${allocIdx(i.id)}.amount`)}><input placeholder="0.00" className={'amt' + (issueAt(merged, `allocations.${allocIdx(i.id)}.amount`) ? ' bad' : '')} inputMode="decimal" value={alloc[i.id] ?? ''} disabled={!can} onChange={(e) => setAlloc({ ...alloc, [i.id]: e.target.value })} /></Field></td></tr>))}
               </tbody>
-            </table>
+            </SortTable>
           )}
           <div className="totals">
             {preview?.allocated != null ? (<><span>Applied to invoices<b>{fmt(preview.allocated)}</b></span><span>Kept as credit<b>{fmt(preview.unapplied ?? '0')}</b></span></>) : <span className="muted">Enter an amount to see how it is split</span>}
@@ -1079,7 +1080,7 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
       <b>Sales tax rates</b>
       <p className="muted" style={{ margin: '4px 0 10px' }}>A rate that has been used on a document cannot change its percentage or account. Archive it and add a new one instead.</p>
       <Err msg={error} issues={issues} />
-      <table>
+      <SortTable>
         <thead><tr><th>Name</th><th className="num">Rate</th><th>Tax you owe is kept in</th><th /></tr></thead>
         <tbody>{(list.data ?? []).map((t) => (
           <tr key={t.id}>
@@ -1097,7 +1098,7 @@ export function TaxRates({ accounts }: { accounts: Account[] }) {
               </td></>)}
           </tr>))}
         </tbody>
-      </table>
+      </SortTable>
       {can && (
         <div className="row" style={{ marginTop: 12, alignItems: 'flex-start' }}>
           <div><label className="f">Name</label><Field bare error={issueAt(issues, 'name')}><input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field></div>
@@ -1122,14 +1123,14 @@ export function AgingView({ fmt }: { fmt: Fmt }) {
       <Err msg={a.error} />
       {a.data && (
         <div className="scrolltable">
-          <table style={{ marginTop: 8 }}>
+          <SortTable style={{ marginTop: 8 }}>
             <thead><tr><th>Customer</th>{cols.map(([, l]) => <th key={l} className="num">{l}</th>)}<th className="num">Owes</th><th className="num">Credit memos</th><th className="num">Unapplied payments</th></tr></thead>
             <tbody>
               {a.data.customers.map((c) => (
                 <tr key={c.customerId}><td>{c.customerName}</td>{cols.map(([k]) => <td key={k} className="num">{fmt(c[k as keyof typeof c] as string)}</td>)}<td className="num"><b>{fmt(c.owed)}</b></td><td className="num">{fmt(c.creditMemoCredit)}</td><td className="num">{fmt(c.unappliedPayments)}</td></tr>))}
               <tr><td><b>Total</b></td>{cols.map(([k]) => <td key={k} className="num"><b>{fmt(a.data!.totals[k])}</b></td>)}<td className="num"><b>{fmt(a.data.totals.owed)}</b></td><td className="num"><b>{fmt(a.data.totals.creditMemoCredit)}</b></td><td className="num"><b>{fmt(a.data.totals.unappliedPayments)}</b></td></tr>
             </tbody>
-          </table>
+          </SortTable>
           <div style={{ marginTop: 14 }}>
             <b>Proof that it ties to the books</b>
             <table style={{ marginTop: 6 }}><tbody>

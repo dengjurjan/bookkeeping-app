@@ -1,3 +1,4 @@
+import { SortTable } from './SortTable.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { useFit } from './fit.ts';
 import { fd } from './dates.tsx';
@@ -196,7 +197,7 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
     const t = window.setInterval(again, 60_000);
     return () => { document.removeEventListener('visibilitychange', again); window.clearInterval(t); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useFit(frame, 640, !!d); // the page takes the window's height: the chart stretches, the cards below stay in view
+  useFit(frame, 320, !!d); // the page takes the window's height: the chart stretches, the cards below stay in view
   if (!d) return <><h1 className="sronly">Dashboard</h1><Notify kind="err" message={error} />{!error && <span className="muted">Loading…</span>}</>;
   const noun = PERIODS.find((p) => p.key === d.period.key)!.noun;
   const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -228,10 +229,10 @@ export function Dashboard({ fmt, compact, headline, go }: { fmt: Fmt; compact: F
         <MonthsChart months={d.months} fmt={fmt} />
         <details className="tableview">
           <summary>Show as a table</summary>
-          <table>
+          <SortTable>
             <thead><tr><th>Month</th><th className="num">Revenue</th><th className="num">Expenses</th><th className="num">Net income</th></tr></thead>
             <tbody>{d.months.map((m) => <tr key={m.month}><td>{monthLong(m.month)}</td><td className="num">{fmt(m.revenue)}</td><td className="num">{fmt(m.expenses)}</td><td className="num">{fmt(m.netIncome)}</td></tr>)}</tbody>
-          </table>
+          </SortTable>
         </details>
       </div>
 

@@ -99,7 +99,7 @@ test('a matching rule is added, listed, and the suggestions say it fired; nothin
   await waitFor(async () => { if ((await api<any[]>('GET', '/api/bank/rules'))[0].name !== 'Fuel stops') throw new Error('not moved back yet'); }, { timeout: 8000 });
   // back to the statements, open the lines, ask for suggestions
   await user.click(screen.getByText('← Back', { selector: 'button' }));
-  await user.click(await screen.findByText('Lines', { selector: 'button' }));
+  await user.click(await screen.findByText('Lines', { selector: 'button.btn' }));
   await user.click(await screen.findByText('Suggest entries', { selector: 'button' }));
   await shown(/Your rule “Fuel stops”/);
   assert.ok(screen.getAllByText('Rule').length >= 1);

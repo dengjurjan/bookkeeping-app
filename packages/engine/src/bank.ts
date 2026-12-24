@@ -977,20 +977,26 @@ export function createBank(ctx: BankCtx) {
     };
     const rank = (x: ReturnType<typeof side>) => (x.status === 'posted' ? 4 : 0) + (x.accountType === 'asset' ? 2 : 0) + (x.amount < 0n ? 1 : 0);
     const used = new Set<string>();
-    const out: { keep: ReturnType<typeof side>; drop: ReturnType<typeof side> }[] = [];
+    // the kept entry has to be able to stand for the dropped copy's line: it moves that account by that amount
+    const covers = (keep: ReturnType<typeof side>, drop: ReturnType<typeof side>, dropAccount: string) =>
+      num((db.prepare('SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS n FROM journal_lines WHERE entry_id = ? AND account_id = ?').get(keep.entryId, dropAccount) as Row).n) === drop.amount;
+    const accountOf = (lineId: string) => (db.prepare('SELECT account_id FROM bank_lines WHERE id = ?').get(lineId) as Row).account_id as string;
+    const out: { keep: ReturnType<typeof side>; drop: ReturnType<typeof side>; sameAccounts: boolean }[] = [];
     for (const r of found) {
       const a = r.e1 as string, b = r.e2 as string;
       if (used.has(a) || used.has(b) || !isTransfer(a) || !isTransfer(b)) continue;
       used.add(a); used.add(b);
       const x = side(r.l1 as string), y = side(r.l2 as string);
-      out.push(rank(x) >= rank(y) ? { keep: x, drop: y } : { keep: y, drop: x });
+      // x covers y by how the pair was found; y covers x only when the two entries name the same two accounts
+      const sameAccounts = covers(y, x, accountOf(x.lineId));
+      out.push(!sameAccounts || rank(x) >= rank(y) ? { keep: x, drop: y, sameAccounts } : { keep: y, drop: x, sameAccounts });
     }
     return out;
   }
 
   const sideDto = ({ amount, accountType: _type, ...x }: ReturnType<typeof enteredTwice>[number]['keep']) => ({ ...x, amount: show(amount < 0n ? -amount : amount) });
   function listEnteredTwice() {
-    return enteredTwice().map((p) => ({ keep: sideDto(p.keep), drop: sideDto(p.drop) }));
+    return enteredTwice().map((p) => ({ keep: sideDto(p.keep), drop: sideDto(p.drop), sameAccounts: p.sameAccounts }));
   }
 
   /** Takes the second copy of each chosen pair out of the books and lets its statement line stand on the first. All of them or none. */

@@ -69,7 +69,7 @@ test('decisions on a line: match to a payment, a draft entry, ignore with a reas
   const st = await api<any>('POST', '/api/bank/statements', { accountId: w.acct('1000'), filename: 'may.csv', csv: CSV, mapping: MAP, openingBalance: '0.00' });
   await w.reload();
   await openBank(w);
-  await w.user.click(await screen.findByText('Lines', { selector: 'button' }));
+  await w.user.click(await screen.findByText('Lines', { selector: 'button.btn' }));
   await screen.findByRole('heading', { name: 'Lines of may.csv' });
   await screen.findByText('Opening deposit');
   const row = (text: string) => screen.getByText(text).closest('tr') as HTMLElement;
@@ -113,7 +113,7 @@ test('a viewer on Bank: no import, no decisions, and the engine refuses the same
   await w.addUser('vera', 'viewer');
   await w.asUser('vera');
   await openBank(w);
-  await w.user.click(await screen.findByText('Lines', { selector: 'button' }));
+  await w.user.click(await screen.findByText('Lines', { selector: 'button.btn' }));
   await screen.findByRole('heading', { name: 'Lines of may.csv' });
   await screen.findByText('Opening deposit');
   for (const label of ['Match', 'Make entry', 'Ignore']) for (const b of screen.getAllByText(label, { selector: 'button' })) assert.equal((b as HTMLButtonElement).disabled, true, `${label} is switched off`);

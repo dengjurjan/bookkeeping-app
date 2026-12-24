@@ -1,5 +1,6 @@
 // A tax return file's screen (PLAN.md MI-68): who is on the return, which companies feed it, what they add up to, and the facts it rests on.
 // The engine does the sums and the rules; this lays them out. Linked companies are read as someone signed in to THAT company (see TaxYear.tsx).
+import { SortTable } from './SortTable.tsx';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { FILING_STATUSES, hasSpouse, parseAmount, toCanonical } from '@shared';
 import { STATE_NAMES } from './taxStates.ts';
@@ -376,7 +377,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
         {okLinks.length > 0 && (<>
           <h3 className="setsection">What the linked companies add up to</h3>
           {currencies.size > 1 && <div className="banner warn">These companies use different currencies, so no total is shown across them.</div>}
-          <table>
+          <SortTable>
             <thead><tr><th>Company</th><th>Belongs to</th><th className="num">Business income</th><th className="num">Business expenses</th><th className="num">Business profit</th><th className="num">Other income</th><th className="num">Deductions (Sch. A)</th></tr></thead>
             <tbody>
               {okLinks.map((l) => (
@@ -388,7 +389,7 @@ export function TaxReturnScreen({ fmt }: { fmt: Fmt }) {
                   {(['businessIncome', 'businessExpenses', 'businessNet', 'personalIncome', 'personalDeductions'] as const).map((k) =>
                     <td key={k} className="num"><b>{fmt(sum(okLinks.map((l) => k === 'businessExpenses' ? sum([l.report!.totals.cogs, l.report!.totals.businessExpenses]) : l.report!.totals[k])))}</b></td>)}</tr>)}
             </tbody>
-          </table>
+          </SortTable>
           {okLinks.flatMap((l) => l.report!.warnings).length > 0 && <ul className="muted">{okLinks.flatMap((l) => l.report!.warnings).map((x) => <li key={x}>{x}</li>)}</ul>}
         </>)}
   </>);
@@ -484,7 +485,7 @@ function Working({ calc, fmt, unconfirmed }: { calc: Calc; fmt: Fmt; unconfirmed
       {calc.incomplete.map((m) => <div key={m} className="banner warn">{m}</div>)}
       {calc.error && <div className="banner warn" role="alert">{calc.error}</div>}
       {!calc.error && (
-        <table>
+        <SortTable>
           <thead><tr><th>Line</th><th>Description</th><th className="num">Amount</th><th>How it was worked out</th></tr></thead>
           <tbody>
             {sections.map((sec) => (<Fragment key={sec}>
@@ -495,7 +496,7 @@ function Working({ calc, fmt, unconfirmed }: { calc: Calc; fmt: Fmt; unconfirmed
                   <td className="muted" style={{ fontSize: 12 }}>{r.how}</td></tr>))}
             </Fragment>))}
           </tbody>
-        </table>)}
+        </SortTable>)}
       {!calc.error && calc.layoutNote && <p className="muted" style={{ fontSize: 12 }}>{calc.layoutNote}</p>}
       {calc.notUsed.map((m) => <div key={m} className="banner warn">{m}</div>)}
       {calc.warnings.length > 0 && <><b>Warnings</b><ul>{calc.warnings.map((w) => <li key={w}>{w}</li>)}</ul></>}

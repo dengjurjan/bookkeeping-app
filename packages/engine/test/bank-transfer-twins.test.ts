@@ -96,3 +96,16 @@ for (const posted of [true, false]) {
     const r = s.svc.checkBooks(); assert.equal(r.ok, true, JSON.stringify(r.checks.filter((x) => !x.ok)));
   });
 }
+
+test('when the copies name different accounts, the one that stands for both lines is kept and the pair is marked', () => {
+  const s = setup();
+  const b = s.bankFile(), c = s.cardFile();
+  const bankEntry = s.svc.codeBankLine(s.svc.listLines({ statementId: b.id }).lines[0]!.id, { accountId: s.acct('2500') });
+  const cardEntry = s.svc.codeBankLine(s.svc.listLines({ statementId: c.id }).lines[0]!.id, { accountId: s.bank });
+  s.svc.postEntry(bankEntry.entry!.id); s.svc.postEntry(cardEntry.entry!.id);
+  const [pair] = s.svc.listEnteredTwice();
+  assert.equal(pair!.sameAccounts, false);
+  assert.equal(pair!.keep.entryId, cardEntry.entry!.id);
+  assert.equal(s.svc.fixEnteredTwice({ pairs: [{ keepEntryId: pair!.keep.entryId, dropEntryId: pair!.drop.entryId }] }).reversed, 1);
+  assert.equal(s.svc.checkBooks().ok, true);
+});

@@ -1,3 +1,4 @@
+import { SortTable } from './SortTable.tsx';
 import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FillPane } from './FillPane.tsx';
@@ -400,6 +401,12 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
               onLogOut={async () => { if (getToken()) { try { await api('POST', '/api/session/logout', {}); } catch { /* the token is dropped locally either way */ } } onSwitchUser(); }} />
           </div>
           {!mismatch && (<>
+          {/* above every screen, so a screen that fills the window measures itself with it in place */}
+          {health && !health.ok && tab !== 'health' && (
+            <div className="banner err" role="alert" style={{ marginBottom: 14 }}>
+              “Check my books” found {health.failing.length} problem{health.failing.length === 1 ? '' : 's'}: {health.failing.slice(0, 3).join('; ')}{health.failing.length > 3 ? '…' : ''}. <button className="btn" onClick={() => go('health')}>See what to do</button>
+            </div>
+          )}
           {tab === 'dashboard' && !isReturn && <Dashboard fmt={fmt} compact={compact} headline={headline} go={go} />}
           {tab === 'customers' && <Customers key={JSON.stringify(params)} fmt={fmt} go={go} params={params} defaultTerms={settings.defaultTermsDays} accounts={accounts} settings={settings} />}
           {tab === 'invoices' && <Documents key={'i' + JSON.stringify(params)} kind="invoice" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
@@ -409,11 +416,6 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
           {tab === 'bills' && <PurchaseDocuments key={'b' + JSON.stringify(params)} kind="bill" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} onAccountsChanged={reload} />}
           {tab === 'billpayments' && <BillPayments key={'bp' + JSON.stringify(params)} fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
           {tab === 'vendorcredits' && <PurchaseDocuments key={'vc' + JSON.stringify(params)} kind="vendor_credit" fmt={fmt} go={go} params={params} accounts={accounts} settings={settings} />}
-          {health && !health.ok && tab !== 'health' && (
-            <div className="banner err" role="alert" style={{ marginBottom: 14 }}>
-              “Check my books” found {health.failing.length} problem{health.failing.length === 1 ? '' : 's'}: {health.failing.slice(0, 3).join('; ')}{health.failing.length > 3 ? '…' : ''}. <button className="btn" onClick={() => go('health')}>See what to do</button>
-            </div>
-          )}
           {tab === 'taxreturn' && isReturn && <TaxReturnScreen fmt={fmt} />}
           {tab === 'health' && <HealthScreen go={go} />}
           {tab === 'recurring' && <Recurring key={JSON.stringify(params)} accounts={accounts} go={go} create={!!params?.create} />}
@@ -859,7 +861,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
         </div>
       </div>
       <div className="card">
-        <table className="linegrid" style={{ ["--acts" as string]: !locked && lines.length > 2 ? "68px" : "28px" }}>
+        <SortTable className="linegrid" style={{ ["--acts" as string]: !locked && lines.length > 2 ? "68px" : "28px" }}>
           <thead><tr><th style={{ width: '34%' }}>Account</th><th className="num">Debit</th><th className="num">Credit</th><th /><th>Line memo</th></tr></thead>
           <tbody onKeyDown={(e) => { if (!locked) gridEnter(e, () => setLines((ls) => [...ls, blankLine()])); }} onPaste={(e) => { if (!locked) gridPaste(e, pasteLines); }}>
             {lines.map((l, i) => (
@@ -885,7 +887,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
               </tr>
             ))}
           </tbody>
-        </table>
+        </SortTable>
         {!locked && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, blankLine()])}>Add line</button></div>}
         <div className="totals">
           {locked && entry ? (<><span>Debits<b>{fmt(entry.totalDebit)}</b></span><span>Credits<b>{fmt(entry.totalCredit)}</b></span></>) :
@@ -897,9 +899,9 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
       </div>
       {!!entry?.onStatements?.length && <details style={{ marginTop: 16 }}>
         <summary>On your statements ({entry.onStatements.length})</summary>
-        <table style={{ marginTop: 8 }}><thead><tr><th>Date</th><th>Statement</th><th className="num">Amount</th></tr></thead><tbody>
+        <SortTable style={{ marginTop: 8 }}><thead><tr><th>Date</th><th>Statement</th><th className="num">Amount</th></tr></thead><tbody>
           {entry.onStatements.map((l) => <tr key={l.lineId}><td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td><div>{l.description}</div><div className="muted">{l.account} · {l.filename}</div></td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td></tr>)}
-        </tbody></table></details>}
+        </tbody></SortTable></details>}
       {!locked && !entry && canWrite && <CreateFilesField cf={cf} />}
       {posted && entry?.reversedBy !== null && entry?.reversedBy !== undefined && <div className="banner warn" style={{ marginTop: 16 }}>This entry was reversed by entry {entry.reversedBy}.</div>}
       </div>
@@ -1224,7 +1226,7 @@ function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt:
   const ours = q.kind === 'activity' ? acc.activity : acc.closingBalance;
   return (
     <>
-      <table>
+      <SortTable>
         <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
           {q.kind === 'balance' && <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>}
@@ -1235,7 +1237,7 @@ function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt:
           ))}
           {acc.lines.length === 0 && <tr><td colSpan={6} className="muted">No entries in this period.</td></tr>}
         </tbody>
-      </table>
+      </SortTable>
       <p style={{ margin: '8px 0 0' }}>{ours === q.expected
         ? <><span className="chip posted">matches</span> <span className="muted">These entries come to {fmt(ours)}, the figure above.</span></>
         : <><span className="chip rev">differs</span> <span className="muted">The {ledger.what} shows {fmt(q.expected)} but these entries come to {fmt(ours)}.</span></>}</p>
@@ -1243,7 +1245,7 @@ function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt:
   );
 }
 
-const Section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: string; rows: DrillRow[]; total?: string; totalLabel?: string; fmt: (v: string) => string; ledger?: Ledger }) => (
+const section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: string; rows: DrillRow[]; total?: string; totalLabel?: string; fmt: (v: string) => string; ledger?: Ledger }) => (
   <>
     <tr><td colSpan={3} style={{ paddingTop: 14 }}><b>{title}</b></td></tr>
     {rows.length === 0 && <tr><td colSpan={3} className="muted">None</td></tr>}
@@ -1283,18 +1285,18 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <div className="scrolltable"><table><tbody>
-        <Section title="Revenue" rows={data.revenue} total={data.totalRevenue} fmt={fmt} ledger={ledger} />
-        <Section title="Expenses" rows={data.expenses} total={data.totalExpenses} fmt={fmt} ledger={ledger} />
+      {data && <div className="scrolltable"><SortTable><thead><tr><th>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
+        {section({ title: 'Revenue', rows: data.revenue, total: data.totalRevenue, fmt, ledger })}
+        {section({ title: 'Expenses', rows: data.expenses, total: data.totalExpenses, fmt, ledger })}
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>{data.netIncome.startsWith('-') ? 'Net loss' : 'Net income'}</b></td><td className="num"><b>{fmt(data.netIncome)}</b></td></tr>
-      </tbody></table></div>}
+      </tbody></SortTable></div>}
       {cash && data?.bridge && (
         <div style={{ marginTop: 14 }}>
           <b>What changed from the accrual figures</b>
           <p className="muted" style={{ margin: '4px 0 6px' }}>Cash basis counts revenue and expenses when money moves. Net income is {data.timingDifference && !data.timingDifference.startsWith('-') && data.timingDifference !== '0' ? `${fmt(data.timingDifference)} higher` : data.timingDifference === '0' ? 'the same' : `${fmt(data.timingDifference!.slice(1))} lower`} than the accrual figure of {fmt(data.accrualNetIncome!)}.</p>
-          {data.bridge.length > 0 && <table><thead><tr><th>Account</th><th className="num">Accrual</th><th className="num">Cash basis</th><th className="num">Difference</th></tr></thead>
-            <tbody>{data.bridge.map((b) => <tr key={b.accountId}><td>{b.code} · {b.name}</td><td className="num">{fmt(b.accrual)}</td><td className="num">{fmt(b.cash)}</td><td className="num">{fmt(b.difference)}</td></tr>)}</tbody></table>}
+          {data.bridge.length > 0 && <SortTable><thead><tr><th>Account</th><th className="num">Accrual</th><th className="num">Cash basis</th><th className="num">Difference</th></tr></thead>
+            <tbody>{data.bridge.map((b) => <tr key={b.accountId}><td>{b.code} · {b.name}</td><td className="num">{fmt(b.accrual)}</td><td className="num">{fmt(b.cash)}</td><td className="num">{fmt(b.difference)}</td></tr>)}</tbody></SortTable>}
         </div>
       )}
       <p className="muted" style={{ marginBottom: 0 }}>Year-end closing entries are not included, so a closed year still shows its full results.
@@ -1323,14 +1325,14 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <div className="scrolltable"><table><tbody>
-        <Section title="Assets" ledger={ledger} rows={data.assets} total={data.totalAssets} totalLabel="Total assets" fmt={fmt} />
-        <Section title="Liabilities" ledger={ledger} rows={data.liabilities} total={data.totalLiabilities} totalLabel="Total liabilities" fmt={fmt} />
-        <Section title="Equity" ledger={ledger} rows={[...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }, ...(cash && data.timingDifference && data.timingDifference !== '0' ? [{ accountId: 'timing', code: '', name: 'Timing difference to cash basis', amount: data.timingDifference }] : [])]} total={data.totalEquity} totalLabel="Total equity" fmt={fmt} />
+      {data && <div className="scrolltable"><SortTable><thead><tr><th>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
+        {section({ title: 'Assets', ledger, rows: data.assets, total: data.totalAssets, totalLabel: 'Total assets', fmt })}
+        {section({ title: 'Liabilities', ledger, rows: data.liabilities, total: data.totalLiabilities, totalLabel: 'Total liabilities', fmt })}
+        {section({ title: 'Equity', ledger, rows: [...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }, ...(cash && data.timingDifference && data.timingDifference !== '0' ? [{ accountId: 'timing', code: '', name: 'Timing difference to cash basis', amount: data.timingDifference }] : [])], total: data.totalEquity, totalLabel: 'Total equity', fmt })}
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
         <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>
-      </tbody></table></div>}
+      </tbody></SortTable></div>}
     </FitCard>
   );
 }
@@ -1349,7 +1351,7 @@ function TrialBalanceView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <div className="scrolltable"><table>
+      {data && <div className="scrolltable"><SortTable>
         <thead><tr><th>Code</th><th>Account</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
           {data.accounts.map((a) => { const open = expand.has(a.accountId); return (
@@ -1359,7 +1361,7 @@ function TrialBalanceView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
             </Fragment>); })}
           <tr><td /><td><b>Total</b></td><td className="num"><b>{fmt(data.totalDebit)}</b></td><td className="num"><b>{fmt(data.totalCredit)}</b></td>
             <td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance</span>}</td></tr>
-        </tbody></table></div>}
+        </tbody></SortTable></div>}
     </FitCard>
   );
 }
@@ -1379,7 +1381,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {acc && <div className="scrolltable"><table>
+      {acc && <div className="scrolltable"><SortTable>
         <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
           <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>
@@ -1389,7 +1391,7 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
               <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
           ))}
           <tr><td colSpan={3}><b>Totals and closing balance</b></td><td className="num"><b>{fmt(acc.totalDebit)}</b></td><td className="num"><b>{fmt(acc.totalCredit)}</b></td><td className="num"><b>{fmt(acc.closingBalance)}</b></td></tr>
-        </tbody></table></div>}
+        </tbody></SortTable></div>}
     </FitCard>
   );
 }

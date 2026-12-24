@@ -1,5 +1,6 @@
 // The allowance for doubtful accounts. Rule: nothing here works out money. The engine estimates the allowance from the aging, says what the
 // adjusting entry would be, and posts it only when the person has seen the same figure (the amount is sent back with the request).
+import { SortTable } from './SortTable.tsx';
 import { useEffect, useState } from 'react';
 import { api, ApiFailure, type Account } from './api.ts';
 import { Combobox } from './Combobox.tsx';
@@ -84,7 +85,7 @@ export function AllowancePanel({ fmt }: { fmt: (v: string) => string }) {
   return (
     <div style={{ marginTop: 18 }}>
       <b>Allowance for doubtful accounts</b>
-      <table style={{ marginTop: 6 }}>
+      <SortTable style={{ marginTop: 6 }}>
         <thead><tr><th>Aging bucket</th><th className="num">Owed</th><th className="num">Percent</th><th className="num">Estimate</th></tr></thead>
         <tbody>
           {d.buckets.map((b) => <tr key={b.bucket}><td>{BUCKETS.find(([k]) => k === b.bucket)?.[1]}</td><td className="num">{fmt(b.balance)}</td><td className="num">{b.ratePercent}%</td><td className="num">{fmt(b.estimate)}</td></tr>)}
@@ -92,7 +93,7 @@ export function AllowancePanel({ fmt }: { fmt: (v: string) => string }) {
           <tr><td>Allowance in the books</td><td /><td /><td className="num">{fmt(d.current)}</td></tr>
           <tr><td><b>{d.direction === 'decrease' ? 'To release' : 'To add'}</b></td><td /><td /><td className="num"><b>{fmt(d.direction === 'decrease' ? d.adjustment.replace('-', '') : d.adjustment)}</b></td></tr>
         </tbody>
-      </table>
+      </SortTable>
       {!d.ratesSet && <p className="muted">Set the percentages in Settings, Accounts, before posting an adjustment.</p>}
       {can && d.ratesSet && d.direction !== 'none' && <button type="button" className="btn primary" style={{ marginTop: 8 }} onClick={() => setOpen(true)}>Post adjustment…</button>}
       {d.direction === 'none' && d.ratesSet && <p className="muted">The allowance equals the estimate.</p>}

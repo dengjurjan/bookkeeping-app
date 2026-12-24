@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { parseAmount } from '@shared';
+import { compareText, textOf } from './SortTable.tsx';
 
 /**
  * The app's one data table: the scrolling wrapper with its fixed header, right-aligned number columns, clickable and selectable rows, the empty message,
@@ -8,7 +9,8 @@ import { parseAmount } from '@shared';
  *   const table = useDataTable(rows, columns);                       // rows are already filtered by the search; this sorts them
  *   <DataTable table={table} rowKey={(r) => r.id} empty="Nothing yet." onRowClick={(ev, r) => …} isSelected={(r) => …} />
  *
- * A column with a `sort` type is sortable: clicking its header sorts ascending, again descending, again back to the order the rows came in.
+ * Every column with a header is sortable, by what its cells say; give `sort` and `value` when what is shown is not what to sort by.
+ * A sortable column: clicking its header sorts ascending, again descending, again back to the order the rows came in.
  * Empty values always sort last, either way. Ties keep the incoming order. `table.rows` is the order on screen (for a range selection, say).
  * Tables that are not lists (a report with subtotals, an editor grid) stay plain <table>s; the guard test names them and says why.
  */
@@ -43,14 +45,17 @@ export function compareBy(type: SortType, a: string | number, b: string | number
   return words.compare(String(a), String(b));
 }
 
+const sortable = <R,>(c: Column<R>): boolean => !!c.sort && !!c.value ? true : !!textOf(c.header).trim();
+
 /** The rows in the order the sort asks for (a new array); with no sort, or a column that cannot sort, the rows as they came. */
 export function sortRows<R>(rows: R[], columns: Column<R>[], sort: SortState): R[] {
   const col = sort ? columns.find((c) => c.key === sort.key) : undefined;
-  if (!sort || !col?.sort || !col.value) return rows;
-  const get = col.value; const type = col.sort; const sign = sort.dir === 'asc' ? 1 : -1;
+  if (!sort || !col || !sortable(col)) return rows;
+  const type = col.sort && col.value ? col.sort : null;
+  const get = type ? col.value! : (row: R) => textOf(col.cell(row)); const sign = sort.dir === 'asc' ? 1 : -1;
   return rows.map((row, i) => ({ row, i, v: get(row) })).sort((x, y) => {
     if (empty(x.v) || empty(y.v)) return empty(x.v) && empty(y.v) ? x.i - y.i : empty(x.v) ? 1 : -1; // empty last, whichever way
-    return sign * compareBy(type, x.v!, y.v!) || x.i - y.i;
+    return sign * (type ? compareBy(type, x.v!, y.v!) : compareText(String(x.v), String(y.v))) || x.i - y.i;
   }).map((x) => x.row);
 }
 
@@ -96,11 +101,11 @@ export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSe
       {headed && <thead><tr>
         {columns.map((c) => {
           const cls = c.align === 'right' ? 'num' : undefined;
-          if (!c.sort || !c.value) return <th key={c.key} className={cls} style={c.style}>{c.header}</th>;
+          if (!sortable(c)) return <th key={c.key} className={cls} style={c.style}>{c.header}</th>;
           const on = sort?.key === c.key ? sort.dir : null;
           return (
             <th key={c.key} className={cls} style={c.style} aria-sort={on === 'asc' ? 'ascending' : on === 'desc' ? 'descending' : 'none'}>
-              <button type="button" className="sorthead" aria-label={`Sort by ${c.label ?? (typeof c.header === 'string' ? c.header : c.key)}`} onClick={() => toggle(c.key)}>
+              <button type="button" className="sorthead" aria-label={`Sort by ${c.label ?? (textOf(c.header) || c.key)}`} onClick={() => toggle(c.key)}>
                 {c.header}<span className="sortarrow" aria-hidden="true">{on === 'asc' ? '▲' : on === 'desc' ? '▼' : ''}</span>
               </button>
             </th>

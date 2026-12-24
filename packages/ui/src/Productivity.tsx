@@ -1,5 +1,6 @@
 // M7 screens: attachments on records, recurring templates, and data in and out.
 // Nothing here decides anything: the engine validates every file and template, and these screens show what it says.
+import { SortTable } from './SortTable.tsx';
 import { DataList } from './DataTable.tsx';
 import { useOverlayExit } from './NewOverlay.ts';
 import { confirmBox } from './Confirm';
@@ -383,7 +384,7 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
           <div className="muted" style={{ fontSize: 11 }}>{'{month}'} becomes the month (2026-03), {'{date}'} the date and {'{year}'} the year.</div></div>
       </div></div>
       <div className="card">
-        <table>
+        <SortTable>
           <thead>{kind === 'journal_entry'
             ? <tr><th>Account</th><th className="num">Debit</th><th className="num">Credit</th><th>Line memo</th><th /></tr>
             : <tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th>{kind === 'invoice' ? 'Revenue account' : 'Charged to'}</th><th /></tr>}</thead>
@@ -403,7 +404,7 @@ function TemplateForm({ id, accounts, go, onBack, onOpen }: { id: string; accoun
               <td>{can && lines.length > 1 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
             </tr>))}
           </tbody>
-        </table>
+        </SortTable>
         {can && <div style={{ paddingTop: 10 }}><button data-icon="plus" title="Add line" aria-label="Add line" className="btn" onClick={() => setLines((ls) => [...ls, { description: '', quantity: '1', unitPrice: '', accountId: '', debit: '', credit: '' }])}>Add line</button></div>}
         <p className="muted" style={{ marginBottom: 0, fontSize: 12 }}>The engine checks the document this would create (amounts, accounts, balance) when you save, exactly as if you had entered it by hand. {used && 'The first date and repeat interval are fixed because this template has already created documents.'}</p>
       </div>
@@ -506,8 +507,8 @@ function CsvPreview({ name, csv, onClose }: { name: string; csv: string; onClose
     <Modal title={`Preview of ${name}`} onClose={onClose} dismissible={false} wide sharp>
       <p className="muted" style={{ marginTop: 0 }}>{body.length} row{body.length === 1 ? '' : 's'}, {head.length} column{head.length === 1 ? '' : 's'}. Nothing is imported from here.{body.length > shown.length ? ` Showing the first ${shown.length}.` : ''}</p>
       <div className="scrolltable" style={{ maxHeight: '55vh', overflow: 'auto', border: '1px solid var(--line)' }}>
-        <table><thead><tr><th>#</th>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
-          <tbody>{shown.map((r, i) => <tr key={i}><td className="muted">{i + 2}</td>{head.map((_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody></table>
+        <SortTable><thead><tr><th>#</th>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+          <tbody>{shown.map((r, i) => <tr key={i}><td className="muted">{i + 2}</td>{head.map((_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody></SortTable>
       </div>
       <ModalActions><button data-icon="x" title="Close" aria-label="Close" type="button" className="btn cancel" onClick={onClose}>Close</button></ModalActions>
     </Modal>

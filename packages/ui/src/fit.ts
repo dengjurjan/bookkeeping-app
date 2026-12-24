@@ -11,9 +11,13 @@ export function useFit(ref: React.RefObject<HTMLDivElement | null>, min = 320, r
       const el = ref.current; if (!el) return;
       const bottomMargin = parseFloat(getComputedStyle(el.closest('main') ?? document.body).paddingBottom) || 0;
       // measured from the page's own top, not from wherever it happens to be scrolled
-      el.style.height = `${Math.max(min, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - bottomMargin)}px`;
+      const height = `${Math.max(min, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - bottomMargin)}px`;
+      if (el.style.height !== height) el.style.height = height;
     };
     window.scrollTo(0, 0); fit(); window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    // something that arrives later above it (a warning banner, say) moves it down: measure again
+    const later = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fit());
+    later?.observe(ref.current?.closest('main') ?? document.body);
+    return () => { window.removeEventListener('resize', fit); later?.disconnect(); };
   }, [ref, min, ready]);
 }
