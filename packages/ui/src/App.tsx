@@ -3,6 +3,7 @@ import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useS
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
 import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
+import { GroupNameInput } from './GroupNameInput.tsx';
 import { groupKey, groupRows, isHeaderCode } from './accountGroups.ts';
 import { suggestCode, typeForCode } from './StatementDrop.tsx';
 import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
@@ -1022,7 +1023,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
               <div style={{ width: 140 }}><label className="f">Code</label>
                 <Field bare error={codeProblem ?? iss('code')}><AccountCodeInput placeholder="####-####" aria-label="Code" autoFocus value={form.code} onChange={(v) => edit({ code: v })} style={{ width: '100%' }} /></Field></div>
               <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label>
-                <Field bare error={iss('name')}><input placeholder="Name" value={form.name} onChange={(e) => edit({ name: e.target.value })} style={{ width: '100%' }} /></Field></div>
+                <Field bare error={iss('name')}><GroupNameInput placeholder="Name" accounts={accounts} value={form.name} onChange={(v) => edit({ name: v })} /></Field></div>
               <div><label className="f">Type</label>
                 <Field bare error={iss('type')}><Combobox value={form.type} onChange={(v) => { typePicked.current = true; edit({ type: v }); }}>
                   <option value="" disabled>Choose…</option>

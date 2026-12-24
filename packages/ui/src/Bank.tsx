@@ -16,6 +16,7 @@ import { useCan } from './Auth.tsx';
 import { Err, fail, useGet, type Fmt, type Go } from './Sales.tsx';
 import { useFit } from './fit.ts';
 import { FitCard } from './FitCard.tsx';
+import { GroupNameInput } from './GroupNameInput.tsx';
 import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
 import { DataList } from './DataTable.tsx';
 import { useExtraCrumbs } from './Crumbs.tsx';
@@ -249,7 +250,7 @@ function AddAccountModal({ line, taken, known, onAdd, onClose }: { line: { descr
       <form id="add-account-form" onSubmit={(e) => { e.preventDefault(); if (!problem) onAdd({ code: code.trim(), name: name.trim(), type }); }}>
         <div className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
           <div style={{ width: 140 }}><label className="f">Code</label><Field bare error={name.trim() && problem ? problem : undefined}><AccountCodeInput placeholder="####-####" aria-label="Code" value={code} maxLength={20} onChange={(v) => { setCode(v); setCodeEdited(v !== ''); const t = typePicked ? null : typeForCode(v); if (t && t !== 'equity') setType(t); }} style={{ width: '100%' }} /></Field></div>
-          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><input placeholder="Name" autoFocus value={name} maxLength={120} onChange={(e) => { setName(e.target.value); if (!codeEdited) setCode(suggestCode(e.target.value, type, known) ?? code); }} style={{ width: '100%' }} /></div>
+          <div style={{ flex: 1, minWidth: 0 }}><label className="f">Name</label><GroupNameInput placeholder="Name" autoFocus accounts={known} value={name} maxLength={120} onChange={(v) => { setName(v); if (!codeEdited) setCode(suggestCode(v, type, known) ?? code); }} /></div>
           <div><label className="f">Type</label>
             <Combobox value={type} onChange={(v) => { const t = v as ProposedAccount['type']; setType(t); setTypePicked(true); if (!codeEdited) setCode(suggestCode(name, t, known) ?? freeCode(t, taken)); }}>
               {(['expense', 'revenue', 'asset', 'liability'] as const).map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}

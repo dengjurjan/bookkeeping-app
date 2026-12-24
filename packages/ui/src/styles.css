@@ -752,3 +752,8 @@ tr.selected td.chevcol { background: color-mix(in srgb, var(--accent) 26%, var(-
 .chevbtn:hover:not(:disabled) { background: var(--bg); color: var(--ink); }
 .chevbtn:disabled { cursor: default; opacity: .6; }
 tr.grouphead td { border-top: 1px solid var(--line); }
+.groupmatches { position: fixed; z-index: 2000; list-style: none; margin: 0; padding: 4px; box-shadow: 0 6px 20px rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.groupmatches li[role=option] { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.groupmatches li[role=option]:hover { background: var(--bg); }
+.groupmatches-name { display: block; }
+.groupmatches-code { display: block; font-size: 12px; font-variant-numeric: tabular-nums; }
