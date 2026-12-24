@@ -16,7 +16,7 @@ import { extractPdfTable, extractPdfTableAsync, PdfProblem, type PdfTable } from
 import { detectDelimiter, normalizeDescription, orderAndCheck, parseMoney, readTable, show, type Issue, type ReadLine } from './bank-read.ts';
 import { suggest, type Candidate, type SuggestRule, type Twin } from './bank-suggest.ts';
 import { askModel, askModelLive, type AiOutcome, type AiRoute } from './ai-suggest.ts';
-import { bankRuleInput, bankRuleOrderInput, parseAmount, bankApplyInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
+import { bankRuleInput, bankRuleOrderInput, parseAmount, bankApplyInput, bankTwiceFixInput, bankProposeInput, bankCodeInput, bankPdfInput, bankIgnoreInput, bankMatchInput, bankStatementInput, isWithinPlaces, toCanonical, type BankStatementInput, type BankMapping } from '../../shared/src/index.ts';
 
 type Row = Record<string, any>;
 type Perm = 'read' | 'bank.write';
@@ -34,7 +34,7 @@ export type BankCtx = {
   aiRoute: () => AiRoute;
   appleAllowed: () => boolean;
   /** The same functions a person's click uses. Entries made from bank lines go through them, so they get the same rules and safeguards. */
-  ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown; createAccount: (i: unknown) => { id: string; code: string; name: string } };
+  ops: () => { createDraft: (i: unknown) => { id: string }; deleteDraft: (id: string) => unknown; reverseEntry: (id: string) => unknown; createAccount: (i: unknown) => { id: string; code: string; name: string } };
 };
 
 const refuse = (status: number, code: string, message: string, issues: Issue[] = []) => new ApiError(status, code, message, issues);
@@ -535,6 +535,16 @@ export function createBank(ctx: BankCtx) {
          AND e.id NOT IN (SELECT entry_id FROM bank_lines WHERE entry_id IS NOT NULL)
          AND ${net} = ? AND abs(julianday(e.date) - julianday(?)) <= 30
        ORDER BY days, e.date DESC LIMIT 10`).all(l.date, l.account_id, amount, l.date) as Row[]).map((r) => ({ kind: 'receipt', ...r })));
+    // The same transfer, entered already from the other account's statement.
+    const seen = new Set(out.map((r) => r.id));
+    out.push(...(db.prepare(
+      `SELECT e.id, e.number, e.date, e.status AS method, e.memo AS party, '' AS reference, abs(julianday(e.date) - julianday(?)) AS days
+       FROM journal_entries e
+       WHERE e.reversal_of IS NULL AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)
+         AND NOT EXISTS (SELECT 1 FROM bank_lines bl WHERE bl.entry_id = e.id AND bl.account_id = ?)
+         AND ${net} = ? AND abs(julianday(e.date) - julianday(?)) <= 5
+       ORDER BY days, e.date DESC LIMIT 10`).all(l.date, l.account_id, l.account_id, amount, l.date) as Row[])
+      .filter((r) => !seen.has(r.id) && isTransfer(r.id as string)).map((r) => ({ kind: 'transfer', ...r })));
     // An invoice that would be this payment is only shown: money is paid through the bill, and then the payment matches here.
     if (amount < 0n) {
       out.push(...(db.prepare(
@@ -547,6 +557,14 @@ export function createBank(ctx: BankCtx) {
     return out.map((r) => ({ kind: r.kind as string, id: r.id as string, number: r.number as number | null, date: r.date as string, party: r.party as string, reference: r.reference as string, method: r.method as string, daysApart: Math.round(Number(r.days)) }));
   }
 
+  /** Two lines, both on the person's own accounts (bank, cash, card, loan). Receivables, payables and deposits are not: their entries are sales and bills. */
+  const isTransfer = (entryId: string) => {
+    const r = db.prepare(`SELECT COUNT(*) AS n, SUM(a.type IN ('asset','liability') AND a.id NOT IN (
+      SELECT COALESCE(receivables_account_id, '') FROM company_settings UNION SELECT COALESCE(deposits_account_id, '') FROM company_settings
+      UNION SELECT COALESCE(payables_account_id, '') FROM company_settings UNION SELECT COALESCE(prepayments_account_id, '') FROM company_settings)) AS own FROM journal_lines l JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = ?`).get(entryId) as Row;
+    return Number(r.n) === 2 && Number(r.own) === 2;
+  };
+
   function matchLine(id: string, input: unknown) {
     requirePerm('bank.write');
     const m = ctx.validate(bankMatchInput, input);
@@ -555,15 +573,16 @@ export function createBank(ctx: BankCtx) {
     const amount = num(l.amount);
     const bad = (message: string, status = 422) => refuse(status, 'cannot_match', message, [{ path: m.paymentId ? 'paymentId' : m.entryId ? 'entryId' : 'billPaymentId', message }]);
     if (m.entryId) {
-      const e = db.prepare('SELECT e.status, e.reversal_of, e.date FROM mail_entry_drafts d JOIN journal_entries e ON e.id = d.entry_id WHERE e.id = ?').get(m.entryId) as Row | undefined;
-      if (!e) throw bad('That is not an entry made from a receipt', 404);
+      const receipt = db.prepare('SELECT 1 FROM mail_entry_drafts WHERE entry_id = ?').get(m.entryId);
+      const e = db.prepare('SELECT reversal_of FROM journal_entries WHERE id = ?').get(m.entryId) as Row | undefined;
+      if (!e || (!receipt && !isTransfer(m.entryId))) throw bad('That is not an entry made from a receipt, or a transfer between your accounts', 404);
       if (e.reversal_of || db.prepare('SELECT 1 FROM journal_entries WHERE reversal_of = ?').get(m.entryId)) throw bad('That entry was reversed');
       const moved = num((db.prepare('SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS n FROM journal_lines WHERE entry_id = ? AND account_id = ?').get(m.entryId, l.account_id) as Row).n);
-      if (moved !== amount) throw bad(`That receipt moves this account by ${show(moved)}, not ${show(amount)}`);
-      if (db.prepare('SELECT 1 FROM bank_lines WHERE entry_id = ?').get(m.entryId)) throw bad('That receipt is already linked to another bank line', 409);
+      if (moved !== amount) throw bad(`That entry moves this account by ${show(moved)}, not ${show(amount)}`);
+      if (db.prepare('SELECT 1 FROM bank_lines WHERE entry_id = ? AND account_id = ?').get(m.entryId, l.account_id)) throw bad('That entry is already linked to another line of this account', 409);
       tx(() => {
         decide(id, { state: 'drafted', entry_id: m.entryId });
-        ctx.log('bank_lines', id, 'link_receipt', { entryId: m.entryId, amount: show(amount), date: l.date });
+        ctx.log('bank_lines', id, receipt ? 'link_receipt' : 'link_transfer', { entryId: m.entryId, amount: show(amount), date: l.date });
       });
       return lineDto(lineRow(id));
     }
@@ -738,26 +757,37 @@ export function createBank(ctx: BankCtx) {
     const matches = new Map<string, Candidate[]>();
     const taken = new Set<string>(); // one payment is offered to one line only
     for (const l of lines) {
-      const c = suggestions(l.id).filter((x) => !taken.has(x.id)).map((x) => ({ kind: x.kind as 'payment' | 'bill_payment', id: x.id, number: x.number, party: x.party }));
+      const c = suggestions(l.id).filter((x) => x.kind !== 'transfer' && !taken.has(x.id)).map((x) => ({ kind: x.kind as 'payment' | 'bill_payment', id: x.id, number: x.number, party: x.party }));
       if (c.length === 1) taken.add(c[0]!.id);
       matches.set(l.id, c);
     }
     // a transfer between two of the person's own accounts shows on both statements; the first import made an entry, so the second must not make another
     const twins = new Map<string, Twin>();
     const typeOf = new Map(accounts.map((a) => [a.id, a]));
+    const takenTwin = new Set<string>(); // one entry can be one line of an account, not two
     for (const l of lines) {
       const mag = l.amount < 0n ? -l.amount : l.amount;
       const found = (db.prepare(`SELECT e.id, e.number, e.date FROM journal_entries e
-        WHERE e.status = 'posted' AND e.reversal_of IS NULL AND abs(julianday(e.date) - julianday(?)) <= 5
+        WHERE e.status IN ('draft','posted') AND e.reversal_of IS NULL AND abs(julianday(e.date) - julianday(?)) <= 5
           AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)
           AND (SELECT COUNT(*) FROM journal_lines x WHERE x.entry_id = e.id) = 2
           AND NOT EXISTS (SELECT 1 FROM bank_lines bl WHERE bl.entry_id = e.id AND bl.account_id = ?)
           AND NOT EXISTS (SELECT 1 FROM journal_lines x WHERE x.entry_id = e.id AND x.debit != ? AND x.credit != ?)
         ORDER BY abs(julianday(e.date) - julianday(?)) LIMIT 5`).all(l.date, l.accountId, Number(mag), Number(mag), l.date) as Row[]);
+      let warn: Twin | null = null, same: Twin | null = null;
       for (const e of found) {
-        const accts = (db.prepare('SELECT account_id FROM journal_lines WHERE entry_id = ?').all(e.id) as Row[]).map((r) => typeOf.get(r.account_id as string)).filter(Boolean) as { code: string; name: string; type: string }[];
-        if (accts.length === 2 && accts.every((a) => a.type === 'asset' || a.type === 'liability')) { twins.set(l.id, { number: (e.number as number | null) ?? null, date: e.date as string, between: `${accts[0]!.code} ${accts[0]!.name} and ${accts[1]!.code} ${accts[1]!.name}` }); break; }
+        const moves = db.prepare('SELECT account_id, CAST(debit - credit AS TEXT) AS net FROM journal_lines WHERE entry_id = ?').all(e.id) as Row[];
+        const accts = moves.map((r) => typeOf.get(r.account_id as string)).filter(Boolean) as { id: string; code: string; name: string; type: string }[];
+        if (accts.length !== 2 || !isTransfer(e.id as string)) continue;
+        const mine = moves.some((r) => r.account_id === l.accountId && num(r.net) === l.amount) && !takenTwin.has(`${e.id}|${l.accountId}`);
+        const twin: Twin = { number: (e.number as number | null) ?? null, date: e.date as string, between: `${accts[0]!.code} ${accts[0]!.name} and ${accts[1]!.code} ${accts[1]!.name}`,
+          entryId: e.id as string, same: mine, otherAccountId: accts.find((a) => a.id !== l.accountId)?.id ?? accts[0]!.id };
+        if (mine) { same = twin; break; }
+        warn ??= twin;
       }
+      if (same) takenTwin.add(`${same.entryId}|${l.accountId}`);
+      const twin = same ?? warn;
+      if (twin) twins.set(l.id, twin);
     }
     const history = (db.prepare(`SELECT l.description, CAST(l.amount AS TEXT) AS amount, (SELECT jl.account_id FROM journal_lines jl WHERE jl.entry_id = l.entry_id AND jl.account_id != l.account_id LIMIT 1) AS account_id
       FROM bank_lines l WHERE l.state = 'drafted' AND l.entry_id IS NOT NULL`).all() as Row[]).filter((h) => h.account_id).map((h) => ({ description: h.description as string, accountId: h.account_id as string, inbound: num(h.amount) > 0n }));
@@ -831,10 +861,15 @@ export function createBank(ctx: BankCtx) {
         if (!needed.has(n.key)) continue; // an account no chosen line uses is not created
         made.set(n.key, ctx.ops().createAccount({ code: n.code, name: n.name, type: n.type }).id);
       }
-      let drafts = 0, matched = 0;
-      for (const i of a.items) {
+      let drafts = 0, matched = 0, linked = 0;
+      for (const i of [...a.items].sort((x, y) => Number(!!x.linkLineId) - Number(!!y.linkLineId))) {
         const l = lineRow(i.lineId);
         try {
+          if (i.entryId || i.linkLineId) {
+            const entryId = i.entryId ?? (lineRow(i.linkLineId!).entry_id as string | null);
+            if (!entryId) throw refuse(422, 'cannot_match', 'The other side of this transfer was not entered, so there is nothing to link to');
+            matchLine(i.lineId, { entryId }); linked++; continue;
+          }
           if (i.paymentId || i.billPaymentId) { matchLine(i.lineId, { paymentId: i.paymentId, billPaymentId: i.billPaymentId }); matched++; continue; }
           const accountId = i.accountId ?? (i.newAccountKey ? made.get(i.newAccountKey) : undefined);
           if (!accountId) throw refuse(422, 'validation_failed', 'Some fields are not valid', [{ path: 'accountId', message: 'Choose an account' }]);
@@ -845,8 +880,8 @@ export function createBank(ctx: BankCtx) {
           throw e;
         }
       }
-      ctx.log('bank_lines', 'batch', 'apply_proposals', { drafts, matched, newAccounts: made.size });
-      return { drafts, matched, newAccounts: made.size };
+      ctx.log('bank_lines', 'batch', 'apply_proposals', { drafts, matched, linked, newAccounts: made.size });
+      return { drafts, matched, linked, newAccounts: made.size };
     });
   }
 
@@ -874,6 +909,10 @@ export function createBank(ctx: BankCtx) {
     if (l.state === 'drafted') {
       if (l.entry_status !== 'draft')
         throw refuse(409, 'entry_posted', 'The entry made from this line is posted and locked. To undo it, reverse that entry in the journal.');
+      if (db.prepare('SELECT 1 FROM bank_lines WHERE entry_id = ? AND id <> ?').get(l.entry_id, id)) {
+        // the other account's statement stands on this entry too: only this line lets go of it
+        return tx(() => { decide(id, { state: 'new' }); ctx.log('bank_lines', id, 'undo', { was: 'linked_transfer', entryId: l.entry_id }); return lineDto(lineRow(id)); });
+      }
       return tx(() => {
         ctx.ops().deleteDraft(l.entry_id as string); // a database trigger sets the line free as the draft goes
         if ((lineRow(id).state as string) !== 'new') decide(id, { state: 'new' });
@@ -911,7 +950,74 @@ export function createBank(ctx: BankCtx) {
   }
 
   // ================================================================= proof (the health check)
-  function healthProblems(): { totals: string[]; links: string[] } {
+  /**
+   * The same transfer entered from each statement: two entries, one standing only for a line of one account and one only for a line of the other,
+   * both moving that second account by the same amount within a few days. Two real payments have both their lines on their entries, so are not named.
+   * Of the two, the one to keep is the posted one; between equals, the bank's (the card's copy goes); between two banks, the side the money left.
+   */
+  function enteredTwice() {
+    const found = db.prepare(`
+      SELECT l1.id AS l1, l2.id AS l2, e1.id AS e1, e2.id AS e2
+      FROM bank_lines l1
+      JOIN journal_entries e1 ON e1.id = l1.entry_id
+      JOIN journal_lines j ON j.entry_id = e1.id AND j.account_id <> l1.account_id
+      JOIN bank_lines l2 ON l2.account_id = j.account_id AND l2.state = 'drafted' AND l2.date BETWEEN date(e1.date, '-5 days') AND date(e1.date, '+5 days')
+        AND l2.amount = j.debit - j.credit AND l2.entry_id <> e1.id
+      JOIN journal_entries e2 ON e2.id = l2.entry_id
+      WHERE e1.reversal_of IS NULL AND e2.reversal_of IS NULL
+        AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of IN (e1.id, e2.id))
+        AND (SELECT COUNT(*) FROM bank_lines x WHERE x.entry_id = e1.id) = 1
+        AND (SELECT COUNT(*) FROM bank_lines x WHERE x.entry_id = e2.id) = 1
+      ORDER BY l2.date, abs(julianday(e2.date) - julianday(e1.date))`).all() as Row[];
+    const side = (lineId: string) => {
+      const r = db.prepare(`SELECT l.id AS line_id, l.date, l.description, CAST(l.amount AS TEXT) AS amount, a.code, a.name, a.type, e.id AS entry_id, e.number, e.status
+        FROM bank_lines l JOIN accounts a ON a.id = l.account_id JOIN journal_entries e ON e.id = l.entry_id WHERE l.id = ?`).get(lineId) as Row;
+      return { lineId: r.line_id as string, entryId: r.entry_id as string, number: (r.number as number | null) ?? null, status: r.status as string, date: r.date as string,
+        description: r.description as string, account: `${r.code} ${r.name}`, accountType: r.type as string, amount: num(r.amount) };
+    };
+    const rank = (x: ReturnType<typeof side>) => (x.status === 'posted' ? 4 : 0) + (x.accountType === 'asset' ? 2 : 0) + (x.amount < 0n ? 1 : 0);
+    const used = new Set<string>();
+    const out: { keep: ReturnType<typeof side>; drop: ReturnType<typeof side> }[] = [];
+    for (const r of found) {
+      const a = r.e1 as string, b = r.e2 as string;
+      if (used.has(a) || used.has(b) || !isTransfer(a) || !isTransfer(b)) continue;
+      used.add(a); used.add(b);
+      const x = side(r.l1 as string), y = side(r.l2 as string);
+      out.push(rank(x) >= rank(y) ? { keep: x, drop: y } : { keep: y, drop: x });
+    }
+    return out;
+  }
+
+  const sideDto = ({ amount, accountType: _type, ...x }: ReturnType<typeof enteredTwice>[number]['keep']) => ({ ...x, amount: show(amount < 0n ? -amount : amount) });
+  function listEnteredTwice() {
+    return enteredTwice().map((p) => ({ keep: sideDto(p.keep), drop: sideDto(p.drop) }));
+  }
+
+  /** Takes the second copy of each chosen pair out of the books and lets its statement line stand on the first. All of them or none. */
+  function fixEnteredTwice(input: unknown) {
+    requirePerm('bank.write');
+    const a = ctx.validate(bankTwiceFixInput, input);
+    return tx(() => {
+      const now = new Map(enteredTwice().map((p) => [`${p.keep.entryId}|${p.drop.entryId}`, p]));
+      let reversed = 0, deleted = 0;
+      for (const chosen of a.pairs) {
+        const p = now.get(`${chosen.keepEntryId}|${chosen.dropEntryId}`);
+        if (!p) throw refuse(409, 'not_a_pair', 'One of those pairs has changed since the list was shown. Open the list again.');
+        try {
+          if (p.drop.status === 'draft') { undoLine(p.drop.lineId); deleted++; }
+          else { ctx.ops().reverseEntry(p.drop.entryId); undoLine(p.drop.lineId); reversed++; }
+          matchLine(p.drop.lineId, { entryId: p.keep.entryId });
+        } catch (e) {
+          if (e instanceof ApiError) throw refuse(e.status, e.code, `${p.drop.date} ${p.drop.description.slice(0, 40)}: ${e.message}`, e.issues);
+          throw e;
+        }
+      }
+      ctx.log('bank_lines', 'batch', 'fix_entered_twice', { reversed, deleted });
+      return { reversed, deleted };
+    });
+  }
+
+  function healthProblems(): { totals: string[]; links: string[]; twice: string[] } {
     const totals: string[] = [];
     const links: string[] = [];
     for (const s of db.prepare(
@@ -934,13 +1040,13 @@ export function createBank(ctx: BankCtx) {
       if (r.entry_id && !r.e_status) links.push(`${where} points to an entry that does not exist`);
       if (r.entry_id && r.e_status === 'posted' && num(r.e_net) !== num(r.amount)) links.push(`${where} was posted with an amount on the bank account that is not the bank's`);
     }
-    return { totals, links };
+    return { totals, links, twice: enteredTwice().map(({ keep, drop }) => `entries #${keep.number ?? 'draft'} and #${drop.number ?? 'draft'} (${sideDto(keep).amount}, ${drop.date})`) };
   }
 
   return {
     api: {
       pdfToRead, readPdfAhead, readPdfTable, detectStatement, previewStatement, importStatement, listStatements, getStatement, statementFile, removeStatement,
-      listLines, listBankRules: listRules, createBankRule: createRule, updateBankRule: updateRule, deleteBankRule: deleteRule, orderBankRules: orderRules, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine,
+      listLines, listBankRules: listRules, createBankRule: createRule, updateBankRule: updateRule, deleteBankRule: deleteRule, orderBankRules: orderRules, bankLineSuggestions: suggestions, matchBankLine: matchLine, codeBankLine: codeLine, proposeBankEntries: proposeEntries, proposeBankEntriesAsync: proposeEntriesAsync, startBankProposals: startProposals, bankProposalProgress: proposalProgress, applyBankProposals: applyProposals, ignoreBankLine: ignoreLine, undoBankLine: undoLine, listEnteredTwice, fixEnteredTwice,
     },
     undecidedCount,
     reversedCount,

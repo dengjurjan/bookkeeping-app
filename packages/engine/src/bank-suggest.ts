@@ -19,7 +19,11 @@ export type AcctRef = { id: string; code: string; name: string; type: string; ar
 export type WaitingLine = { id: string; date: string; description: string; amount: bigint; accountId: string };
 export type History = { description: string; accountId: string; /** money came in (true) or went out (false): the same shop is a purchase one way and a refund the other */ inbound: boolean };
 /** A posted entry that already moves this line's amount between two of the person's own accounts, near this line's date: the same transfer seen from the other statement. */
-export type Twin = { number: number | null; date: string; between: string };
+export type Twin = {
+  number: number | null; date: string; between: string; entryId: string;
+  /** the entry moves THIS line's account by exactly this line's amount, so the line can simply be that entry */
+  same: boolean; otherAccountId: string;
+};
 export type Candidate = { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string };
 
 /** A person-defined rule, as the engine hands it over: already in the person's order, amounts as the books store them (millionths, a size). */
@@ -48,8 +52,13 @@ export type Confidence = 'high' | 'medium' | 'low';
 export type NewAccountProposal = { key: string; code: string; name: string; type: 'expense' | 'revenue' | 'asset' | 'liability'; lines: number };
 export type Proposal = {
   lineId: string;
-  action: 'match' | 'entry';
+  action: 'match' | 'entry' | 'link';
   match: Candidate | null;
+  /** 'link': the money is entered already (or is being entered from another line here), so nothing new is made */
+  linkEntryId?: string;
+  linkLineId?: string;
+  /** looks like money that is in the books already but cannot be linked: left for the person, not made by default */
+  duplicate?: boolean;
   accountId: string | null;
   newAccountKey: string | null;
   reason: string;
@@ -96,6 +105,9 @@ export function merchantKey(description: string): string {
 import { scaleStart, widthOfCodes } from './codes.ts';
 
 const BLOCKS: Record<NewAccountProposal['type'], [number, number]> = { asset: [1000, 1999], liability: [2000, 2999], revenue: [4000, 4999], expense: [6000, 6989] };
+
+/** A draft has no number yet. */
+const entryName = (n: number | null) => (n === null ? 'a draft entry' : `entry #${n}`);
 
 /** The first free code in the type's usual block, in steps of 10 so there is room between accounts. Numbers already used by the books or by this batch are skipped.
  *  The block follows the chart's width: in a chart of 8-digit codes the asset block is 10000000 to 19999999. */
@@ -160,8 +172,12 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
     const p = propose1(l);
     const t = input.twins?.get(l.id);
     if (!t || p.action === 'match') return p;
-    return { ...p, confidence: 'low', reason: `Possibly a duplicate: entry #${t.number ?? 'draft'} of ${t.date} already moves this amount between ${t.between}. Check it before creating another. ${p.reason}` };
+    if (t.same) return { ...p, action: 'link', linkEntryId: t.entryId, accountId: t.otherAccountId, newAccountKey: null, rule: null, source: 'rules', confidence: 'high',
+      reason: `Already recorded: ${entryName(t.number)} of ${t.date} moves this amount between ${t.between}. No second entry is made; this line is linked to it.` };
+    return { ...p, duplicate: true, confidence: 'low', reason: `Possibly a duplicate: ${entryName(t.number)} of ${t.date} already moves this amount between ${t.between}. Check it before creating another. ${p.reason}` };
   });
+
+  pairTransfers(lines, proposals, accounts);
 
   function propose1(l: WaitingLine): Proposal {
     const base = { source: 'rules' as 'rules' | 'apple', lineId: l.id, rule: null as Proposal['rule'], match: null as Candidate | null, accountId: null as string | null, newAccountKey: null as string | null };
@@ -243,4 +259,44 @@ export function suggest(input: SuggestInput): { proposals: Proposal[]; newAccoun
   }
 
   return { proposals, newAccounts: [...newAccounts.values()], unplaced };
+}
+
+/** Days apart at which two statements can still be showing the same transfer. */
+const PAIR_DAYS = 5;
+/**
+ * The same transfer waiting on two statements (the bank's line out, the card's line in): one entry is made from the outgoing line and the other
+ * line is linked to it. Only when at least one of the two already reads as a transfer to the other account, so a refund and a purchase of the
+ * same amount are not taken for one.
+ */
+function pairTransfers(lines: WaitingLine[], proposals: Proposal[], accounts: AcctRef[]): void {
+  const own = new Set(accounts.filter((a) => a.type === 'asset' || a.type === 'liability').map((a) => a.id));
+  const at = new Map(proposals.map((p, i) => [p.lineId, i]));
+  const free = (l: WaitingLine) => { const p = proposals[at.get(l.id)!]!; return p.action === 'entry' && !p.duplicate && !p.rule; };
+  const day = (d: string) => Date.parse(d) / 86_400_000;
+  const pairs: { out: WaitingLine; inn: WaitingLine; apart: number; named: number }[] = [];
+  const ins = new Map<bigint, WaitingLine[]>();
+  for (const l of lines) if (l.amount > 0n && own.has(l.accountId) && free(l)) (ins.get(l.amount) ?? ins.set(l.amount, []).get(l.amount)!).push(l);
+  for (const out of lines) {
+    if (out.amount >= 0n || !own.has(out.accountId) || !free(out)) continue;
+    for (const inn of ins.get(-out.amount) ?? []) {
+      const apart = Math.abs(day(inn.date) - day(out.date));
+      if (inn.accountId === out.accountId || apart > PAIR_DAYS) continue;
+      const po = proposals[at.get(out.id)!]!, pi = proposals[at.get(inn.id)!]!;
+      const named = (po.accountId === inn.accountId ? 1 : 0) + (pi.accountId === out.accountId ? 1 : 0);
+      const reads = named > 0 || (po.accountId !== null && own.has(po.accountId)) || (pi.accountId !== null && own.has(pi.accountId));
+      if (reads) pairs.push({ out, inn, apart, named });
+    }
+  }
+  pairs.sort((a, b) => b.named - a.named || a.apart - b.apart || a.out.date.localeCompare(b.out.date));
+  const used = new Set<string>();
+  const nameOf = (id: string) => { const a = accounts.find((x) => x.id === id)!; return `${a.code} ${a.name}`; };
+  for (const { out, inn } of pairs) {
+    if (used.has(out.id) || used.has(inn.id)) continue;
+    used.add(out.id); used.add(inn.id);
+    const o = at.get(out.id)!, i = at.get(inn.id)!;
+    proposals[o] = { ...proposals[o]!, accountId: inn.accountId, newAccountKey: null, confidence: 'high', source: 'rules',
+      reason: `A transfer to ${nameOf(inn.accountId)}: the same amount arrives there on ${inn.date}. One entry is made for both lines.` };
+    proposals[i] = { ...proposals[i]!, action: 'link', linkLineId: out.id, accountId: out.accountId, newAccountKey: null, confidence: 'high', source: 'rules',
+      reason: `The same transfer as the line of ${out.date} on ${nameOf(out.accountId)}. No second entry is made.` };
+  }
 }

@@ -105,7 +105,7 @@ test('a transfer already in the books from the other statement is flagged as a p
   const acct = (id: string, code: string, name: string, type: string): AcctRef => ({ id, code, name, type, archived: false, control: false });
   const accounts = [acct('bank', '10000001', 'Test Bank', 'asset'), acct('card', '20000010', 'Test Card', 'liability'), acct('exp', '60000010', 'Uncategorized expense', 'expense')];
   const line = { id: 'a', date: '2026-01-20', description: 'TEST EPAYMENT ACH PMT', amount: -5000000000n, accountId: 'bank' };
-  const twins = new Map([['a', { number: 70, date: '2026-01-18', between: '20000010 Test Card and 10000000 Checking Account' }]]);
+  const twins = new Map([['a', { number: 70, date: '2026-01-18', between: '20000010 Test Card and 10000000 Checking Account' , entryId: 'e1', same: false, otherAccountId: 'bank' }]]);
   const withTwin = suggest({ lines: [line], accounts, matches: new Map(), history: [], twins }).proposals[0]!;
   assert.match(withTwin.reason, /^Possibly a duplicate: entry #70 of 2026-01-18/);
   assert.equal(withTwin.confidence, 'low');

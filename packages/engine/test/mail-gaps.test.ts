@@ -337,5 +337,5 @@ test('the health check notices a link that no longer agrees with its capture or 
 });
 
 test('the new migration is the last one and is counted', () => {
-  assert.ok(MIGRATIONS[MIGRATIONS.length - 2].includes('mail_invoice_links'), 'migration 55 is the mail gaps one (tax stage 5 came after it)');
+  assert.ok(MIGRATIONS[MIGRATIONS.length - 3].includes('mail_invoice_links'), 'migration 55 is the mail gaps one (tax stage 5 and transfer links came after it)');
 });

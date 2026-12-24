@@ -571,6 +571,12 @@ export function createService(
       totalDebit: toCanonical(d),
       totalCredit: toCanonical(c),
       lines: outLines,
+      /** The bank and card statement lines this entry stands for: a transfer can be on two. */
+      onStatements: (db.prepare(`SELECT b.id, b.date, b.description, CAST(b.amount AS TEXT) AS amount, a.code, a.name, s.filename
+          FROM bank_lines b JOIN accounts a ON a.id = b.account_id JOIN bank_statements s ON s.id = b.statement_id
+          WHERE b.entry_id = ? ORDER BY b.date, a.code`).all(id) as Row[]).map((r) => ({
+        lineId: r.id as string, date: r.date as string, description: r.description as string, amount: toCanonical(BigInt(r.amount as string)), account: `${r.code} ${r.name}`, filename: r.filename as string,
+      })),
     };
   }
 
@@ -1589,7 +1595,7 @@ export function createService(
 
   const bank = createBank({
     db, tx, validate, log, actor, requirePerm, now, getSettings: () => getSettings() as any, aiRoute: ai.route, appleAllowed: ai.appleAllowed,
-    ops: () => ({ createDraft, deleteDraft, createAccount }),
+    ops: () => ({ createDraft, deleteDraft, createAccount, reverseEntry }),
   });
 
   const reconcile = createReconcile({ db, tx, validate, log, actor, requirePerm, now, today, getSettings });
@@ -2081,6 +2087,8 @@ export function createService(
       bankProblems.totals.length ? bankProblems.totals.slice(0, 3).join('; ') : 'Statements add up');
     add('bank_links', 'Every bank line that was matched or turned into an entry still agrees with it', bankProblems.links.length === 0,
       bankProblems.links.length ? bankProblems.links.slice(0, 3).join('; ') : 'Bank lines agree with the books');
+    add('bank_twice', 'No transfer between your accounts was entered once from each statement', bankProblems.twice.length === 0,
+      bankProblems.twice.length ? `${bankProblems.twice.length} look entered twice; open Bank, then Entered twice: ${bankProblems.twice.slice(0, 3).join('; ')}` : 'None found');
 
     const mailProblems = mail.healthProblems();
     add('mail_mailboxes', 'Every connected mailbox was approved by an owner, at the access it uses, and has someone who may look after it', mailProblems.mailboxes.length === 0,

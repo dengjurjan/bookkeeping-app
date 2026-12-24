@@ -157,3 +157,19 @@ WHEN NEW.entry_id IS NOT NULL AND EXISTS (
     AND (e.reversal_of IS NOT NULL OR EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id)))
 BEGIN SELECT RAISE(ABORT, 'a reversed entry, or the reversal of one, is not what a bank line stands for'); END;
 `;
+
+// A transfer between two of the person's own accounts is on both statements: one entry, and one line of EACH account may stand for it.
+// (Before, one entry could be one line only, so the second statement made the payment a second time.) The second line can let go again.
+export const BANK_TRANSFER_LINK_MIGRATION = `
+DROP INDEX uq_bank_line_entry;
+CREATE UNIQUE INDEX uq_bank_line_entry ON bank_lines(entry_id, account_id) WHERE entry_id IS NOT NULL;
+
+DROP TRIGGER bank_line_keeps_posted_entry;
+CREATE TRIGGER bank_line_keeps_posted_entry BEFORE UPDATE OF entry_id ON bank_lines
+WHEN OLD.entry_id IS NOT NULL AND NEW.entry_id IS NULL
+ AND EXISTS (SELECT 1 FROM journal_entries e WHERE e.id = OLD.entry_id AND e.status = 'posted' AND e.reversal_of IS NULL
+             AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = e.id))
+ AND NOT EXISTS (SELECT 1 FROM mail_entry_drafts d WHERE d.entry_id = OLD.entry_id)
+ AND NOT EXISTS (SELECT 1 FROM bank_lines b WHERE b.entry_id = OLD.entry_id AND b.id <> OLD.id)
+BEGIN SELECT RAISE(ABORT, 'the entry made from this line is posted; reverse that entry first, then release the line'); END;
+`;

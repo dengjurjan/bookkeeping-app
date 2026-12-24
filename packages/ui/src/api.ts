@@ -170,6 +170,7 @@ export type Entry = {
   rev?: number;
   id: string; number: number | null; date: string; memo: string; status: 'draft' | 'posted'; reversalOf: string | null; reversedBy: number | null;
   source: string; totalDebit: string; totalCredit: string; lines: Line[]; postedAt: string | null;
+  onStatements?: { lineId: string; date: string; description: string; amount: string; account: string; filename: string }[];
 };
 export type Preview = { valid: boolean; issues: Issue[]; totalDebit: string | null; totalCredit: string | null; difference: string | null; balanced: boolean; periodClosed: boolean };
 export type StatementLine = { accountId: string; code: string; name: string; amount: string };
@@ -431,7 +432,7 @@ export type ReconciliationDefaults = {
   inProgressId: string | null; statements: { id: string; filename: string; periodFrom: string; periodTo: string; opening: string; closing: string }[];
   suggested: { statementId: string; statementDate: string; endingBalance: string } | null;
 };
-export type BankSuggestion = { kind: 'payment' | 'bill_payment' | 'receipt' | 'bill'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };
+export type BankSuggestion = { kind: 'payment' | 'bill_payment' | 'receipt' | 'bill' | 'transfer'; id: string; number: number | null; date: string; party: string; reference: string; method: string; daysApart: number };
 
 // ---------------------------------------------------------------- tax year (across the open companies)
 export type TaxAccountLine = { accountId: string; code: string; name: string; amount: string };

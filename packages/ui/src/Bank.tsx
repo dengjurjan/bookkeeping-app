@@ -99,11 +99,12 @@ function guessPdfMapping(rows: string[][]): BankMappingInput {
 }
 
 export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { fmt: Fmt; accounts: Account[]; go: Go; onAccountsChanged?: () => void; params?: { statementId?: string; view?: string; create?: number } }) {
-  const [mode, setMode] = useState<'list' | 'import' | 'rules' | 'reconcile'>(params?.create ? 'import' : 'list');
+  const [mode, setMode] = useState<'list' | 'import' | 'rules' | 'reconcile' | 'twice'>(params?.create ? 'import' : 'list');
   const [open, setOpen] = useState<string | null>(params?.statementId ?? null);
   const [onlyWaiting, setOnlyWaiting] = useState(params?.view === 'waiting');
   const can = useCan();
   const statements = useGet<BankStatement[]>('/api/bank/statements');
+  const twice = useGet<Twice[]>('/api/bank/twice');
   const [needle, setNeedle] = useSearch();
   const [error, setError] = useState<string | null>(null);
   // a statement dropped on the page: the engine says which account it is for (or one is made), and the wizard starts with it
@@ -120,6 +121,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   if (mode === 'import') return <ImportWizard fmt={fmt} accounts={withMade} start={start ?? undefined} onCancel={() => { setMode('list'); setStart(null); }} onDone={(id) => { setMode('list'); setStart(null); setOpen(id); statements.reload(); }} />;
   if (mode === 'rules') return <BankRules fmt={fmt} accounts={accounts} onBack={() => setMode('list')} />;
   if (mode === 'reconcile') return <Reconcile fmt={fmt} accounts={accounts} go={go} onBack={() => setMode('list')} />;
+  if (mode === 'twice') return <EnteredTwice fmt={fmt} onBack={() => { setMode('list'); twice.reload(); statements.reload(); }} />;
   const remove = async (s: BankStatement) => {
     if (!await confirmBox(`Remove “${s.filename}”? Its ${s.lineCount} lines go away and the file can be imported again. Nothing in your books changes.`)) return;
     try { await api('DELETE', `/api/bank/statements/${s.id}`); toast('Statement removed.'); if (open === s.id) setOpen(null); statements.reload(); } catch (e) { fail(e, setError); }
@@ -131,6 +133,7 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
       {drop.overlay}{drop.chooser}
       <h1 className="sronly">Bank</h1>
       <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.">
+        {!!twice.data?.length && <button className="btn" style={{ whiteSpace: 'nowrap' }} onClick={() => setMode('twice')} title="Payments entered once from each statement: pick the copies to remove">Entered twice ({twice.data.length})</button>}
         <button className="btn" onClick={() => setMode('reconcile')} title="Check a bank or cash account against the statement's ending balance, line by line">Reconcile</button>
         <button className="btn" onClick={() => setMode('rules')} title="Plain-words rules that suggest an account for lines you see often">Matching rules</button>
       </ListBar>
@@ -155,6 +158,53 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
                 </div></> },
             ]} />}
       </FitCard>
+    </div>
+  );
+}
+
+// ================================================================== payments entered twice
+type TwiceSide = { entryId: string; number: number | null; status: string; date: string; description: string; account: string; amount: string };
+type Twice = { keep: TwiceSide; drop: TwiceSide };
+
+/** Nothing is ticked to begin with: a refund or a second real payment can look the same, and only the person knows. */
+function EnteredTwice({ fmt, onBack }: { fmt: Fmt; onBack: () => void }) {
+  const list = useGet<Twice[]>('/api/bank/twice');
+  const can = useCan();
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useExtraCrumbs(['Entered twice'], onBack);
+  const rows = list.data ?? [];
+  const chosen = rows.filter((p) => ticked.has(p.drop.entryId));
+  const flip = (id: string) => setTicked((cur) => { const next = new Set(cur); if (!next.delete(id)) next.add(id); return next; });
+  const side = (x: TwiceSide) => <><div>{x.description}</div><div className="muted">{x.account} · {fd(x.date)} · {x.number === null ? 'draft' : `entry #${x.number}`}</div></>;
+  const fix = async () => {
+    if (!await confirmBox(`Remove ${chosen.length} second cop${chosen.length === 1 ? 'y' : 'ies'}? A posted copy is reversed and a draft copy is deleted. Its statement line is linked to the entry you keep.`)) return;
+    setBusy(true); setError(null);
+    try {
+      const r = await api<{ reversed: number; deleted: number }>('POST', '/api/bank/twice/fix', { pairs: chosen.map((p) => ({ keepEntryId: p.keep.entryId, dropEntryId: p.drop.entryId })) });
+      toast(`Removed ${r.reversed + r.deleted} second cop${r.reversed + r.deleted === 1 ? 'y' : 'ies'}.`);
+      setTicked(new Set()); list.reload();
+    } catch (e) { fail(e, setError); list.reload(); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
+      <h1 className="sronly">Entered twice</h1>
+      <Err msg={error ?? list.error} />
+      {!list.data ? <span className="muted">Loading…</span> : rows.length === 0 ? <p className="muted">No payment is entered twice.</p> : <>
+        <p className="muted" style={{ marginTop: 0 }}>Each row is one payment that has two entries. Tick the ones that are the same money; leave refunds and separate payments alone.</p>
+        <div className="scrolltable" style={{ marginTop: 0 }}><table><thead><tr>
+          <th><input type="checkbox" aria-label="Tick all" checked={chosen.length === rows.length} onChange={(e) => setTicked(new Set(e.target.checked ? rows.map((p) => p.drop.entryId) : []))} /></th>
+          <th className="num">Amount</th><th>Keep</th><th>Remove</th></tr></thead><tbody>
+          {rows.map((p) => <tr key={p.drop.entryId}>
+            <td><input type="checkbox" aria-label={`Remove the copy of ${fmt(p.drop.amount)} on ${fd(p.drop.date)}`} checked={ticked.has(p.drop.entryId)} onChange={() => flip(p.drop.entryId)} /></td>
+            <td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.drop.amount)}</td><td>{side(p.keep)}</td><td>{side(p.drop)}</td></tr>)}
+        </tbody></table></div></>}
+      <div className="row" style={{ marginTop: 12 }}>
+        <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onBack}>Cancel</button><span className="spacer" />
+        {rows.length > 0 && <><span className="muted">{chosen.length} of {rows.length} ticked</span>
+          <button className="btn primary" disabled={busy || !can('bank.write') || !can('entries.write') || chosen.length === 0} onClick={() => void fix()}>{busy ? 'Working…' : 'Remove ticked copies'}</button></>}
+      </div>
     </div>
   );
 }
@@ -230,7 +280,8 @@ function Lines({ statement, fmt, accounts, go, onChanged }: { statement: BankSta
 }
 
 type Proposed = {
-  lineId: string; date: string; description: string; amount: string; action: 'match' | 'entry';
+  lineId: string; date: string; description: string; amount: string; action: 'match' | 'entry' | 'link';
+  linkEntryId?: string; linkLineId?: string; duplicate?: boolean;
   match: { kind: 'payment' | 'bill_payment'; id: string; number: number | null; party: string } | null;
   accountId: string | null; newAccountKey: string | null; reason: string; confidence: 'high' | 'medium' | 'low'; source: 'rules' | 'apple'; rule: { id: string; name: string } | null;
 };
@@ -294,7 +345,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
           if (r.done && r.result) {
             const d = r.result;
             setData(d); setNewAccts(d.newAccounts);
-            setPick(Object.fromEntries(d.proposals.map((p) => [p.lineId, p.action === 'match' ? 'match' : p.accountId ? `a:${p.accountId}` : `n:${p.newAccountKey}`])));
+            setPick(Object.fromEntries(d.proposals.map((p) => [p.lineId, p.action === 'link' ? 'link' : p.duplicate ? 'skip' : p.action === 'match' ? 'match' : p.accountId ? `a:${p.accountId}` : `n:${p.newAccountKey}`])));
             return;
           }
           setProgress({ done: r.processed, total: r.total, current: r.current });
@@ -319,7 +370,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
     const nextManual = { ...manual, [lineId]: true as const };
     const nextFollows = { ...follows }; delete nextFollows[lineId];
     if (value.startsWith('a:') || value.startsWith('n:')) {
-      const lockedFor = (p: Proposed) => nextManual[p.lineId] || p.rule !== null || (p.match !== null && nextPick[p.lineId] === 'match') || nextPick[p.lineId] === 'skip';
+      const lockedFor = (p: Proposed) => nextManual[p.lineId] || p.rule !== null || nextPick[p.lineId] === 'link' || p.duplicate === true || (p.match !== null && nextPick[p.lineId] === 'match') || nextPick[p.lineId] === 'skip';
       const src = data.proposals.find((p) => p.lineId === lineId);
       if (src) {
         const cands = data.proposals.filter((p) => !lockedFor(p)).map((p) => ({ id: p.lineId, description: p.description, inbound: !p.amount.startsWith('-') }));
@@ -331,7 +382,13 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
     setPick(nextPick); setManual(nextManual); setFollows(nextFollows);
   };
   const valueLabel = (v: string) => v.startsWith('n:') ? ((newAccts ?? []).find((n) => n.key === v.slice(2))?.name ?? 'the new account') : ((a) => a ? `${formatCode(a.code)} ${a.name}` : 'another account')(accounts.find((x) => `a:${x.id}` === v));
-  const chosen = data && pick ? data.proposals.filter((p) => pick[p.lineId] !== 'skip') : [];
+  // a line linked to an entry still to be made goes only while the other line is still being entered to this line's account
+  const linkStands = (p: Proposed) => {
+    if (pick![p.lineId] !== 'link' || !p.linkLineId) return true;
+    const other = data!.proposals.find((x) => x.lineId === p.linkLineId);
+    return !!other && pick![other.lineId] === `a:${other.accountId}`;
+  };
+  const chosen = data && pick ? data.proposals.filter((p) => pick[p.lineId] !== 'skip' && linkStands(p)) : [];
   const usedKeys = new Set(chosen.map((p) => (pick![p.lineId]!.startsWith('n:') ? pick![p.lineId]!.slice(2) : '')).filter(Boolean));
   const created = (newAccts ?? []).filter((n) => usedKeys.has(n.key));
   const editAcct = (key: string, patch: Partial<ProposedAccount>) => setNewAccts((cur) => (cur ?? []).map((n) => (n.key === key ? { ...n, ...patch } : n)));
@@ -341,11 +398,12 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
     try {
       const items = chosen.map((p) => {
         const v = pick[p.lineId]!;
-        return v === 'match' ? { lineId: p.lineId, ...(p.match!.kind === 'payment' ? { paymentId: p.match!.id } : { billPaymentId: p.match!.id }) }
+        return v === 'link' ? { lineId: p.lineId, ...(p.linkEntryId ? { entryId: p.linkEntryId } : { linkLineId: p.linkLineId! }) }
+          : v === 'match' ? { lineId: p.lineId, ...(p.match!.kind === 'payment' ? { paymentId: p.match!.id } : { billPaymentId: p.match!.id }) }
           : v.startsWith('n:') ? { lineId: p.lineId, newAccountKey: v.slice(2) } : { lineId: p.lineId, accountId: v.slice(2) };
       });
-      const r = await api<{ drafts: number; matched: number; newAccounts: number }>('POST', '/api/bank/proposals/apply', { newAccounts: created, items });
-      toast(`Made ${r.drafts} draft entr${r.drafts === 1 ? 'y' : 'ies'}${r.matched ? `, matched ${r.matched}` : ''}${r.newAccounts ? `, created ${r.newAccounts} account${r.newAccounts === 1 ? '' : 's'}` : ''}. Review and post them in the Journal.`);
+      const r = await api<{ drafts: number; matched: number; linked: number; newAccounts: number }>('POST', '/api/bank/proposals/apply', { newAccounts: created, items });
+      toast(`Made ${r.drafts} draft entr${r.drafts === 1 ? 'y' : 'ies'}${r.matched ? `, matched ${r.matched}` : ''}${r.linked ? `, ${r.linked} already recorded` : ''}${r.newAccounts ? `, created ${r.newAccounts} account${r.newAccounts === 1 ? '' : 's'}` : ''}. Review and post them in the Journal.`);
       onDone();
     } catch (e) { fail(e, setError); } finally { setBusy(false); }
   };
@@ -386,7 +444,7 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
               <td style={{ whiteSpace: 'nowrap' }}>{fd(p.date)}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
               <td style={{ whiteSpace: 'nowrap' }}>
                 <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => choose(p.lineId, v)}
-                  options={p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
+                  options={p.action === 'link' ? [{ value: 'link', label: 'Already recorded (no new entry)' }, ...baseOptions] : p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
                 <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button></td>
               <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>}{follows[p.lineId] && follows[p.lineId] === pick[p.lineId] && <span className="chip draft" title="Moved to the account you chose for a similar line. Change it if it is wrong."> Follows your change to {valueLabel(pick[p.lineId]!)}</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></table></div>}
@@ -408,20 +466,20 @@ function MatchPanel({ line, fmt, go, onDone, onCancel }: { line: BankLine; fmt: 
   const sug = useGet<BankSuggestion[]>(`/api/bank/lines/${line.id}/suggestions`);
   const [error, setError] = useState<string | null>(null);
   const pick = async (s: BankSuggestion) => {
-    try { await api('POST', `/api/bank/lines/${line.id}/match`, s.kind === 'payment' ? { paymentId: s.id } : s.kind === 'receipt' ? { entryId: s.id } : { billPaymentId: s.id }); onDone(s.kind === 'receipt' ? 'Linked to the receipt. No second entry is made.' : 'Matched.'); } catch (e) { fail(e, setError); }
+    try { await api('POST', `/api/bank/lines/${line.id}/match`, s.kind === 'payment' ? { paymentId: s.id } : s.kind === 'receipt' || s.kind === 'transfer' ? { entryId: s.id } : { billPaymentId: s.id }); onDone(s.kind === 'receipt' ? 'Linked to the receipt. No second entry is made.' : s.kind === 'transfer' ? 'Linked to the transfer. No second entry is made.' : 'Matched.'); } catch (e) { fail(e, setError); }
   };
   return (
     <div style={{ padding: '6px 0' }}>
       <Err msg={error ?? sug.error} />
-      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'}, and receipts read from mail, for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet. A receipt already has its entry, so linking it makes no second one.</div>
+      <div className="muted" style={{ marginBottom: 6 }}>Posted {line.amount.startsWith('-') ? 'bill payments' : 'customer payments'}, receipts read from mail, and transfers already entered from another account, for exactly {fmt(line.amount.replace('-', ''))} in this account, within 30 days of {fd(line.date)}, not matched yet. A receipt already has its entry, so linking it makes no second one.</div>
       {!sug.data ? <span className="muted">Looking…</span> : sug.data.length === 0 ? <p className="muted">Nothing in the books fits. Make an entry for this line instead.</p> :
         <DataList inline rowKey={(s) => s.id} rows={sug.data}
           columns={[
-          { key: 'c0', cell: (s) => <>{s.kind === 'payment' ? 'Payment' : s.kind === 'bill_payment' ? 'Bill payment' : s.kind === 'receipt' ? 'Receipt' : 'Invoice'}{s.number ? ` #${s.number}` : s.kind === 'bill' ? ' (draft)' : ''}</> },
+          { key: 'c0', cell: (s) => <>{s.kind === 'payment' ? 'Payment' : s.kind === 'bill_payment' ? 'Bill payment' : s.kind === 'receipt' ? 'Receipt' : s.kind === 'transfer' ? 'Already recorded' : 'Invoice'}{s.number ? ` #${s.number}` : s.kind === 'bill' ? ' (draft)' : ''}</> },
           { key: 'c1', cell: (s) => <>{s.party}</> },
           { key: 'c2', cell: (s) => <>{fd(s.date)} ({s.daysApart} day{s.daysApart === 1 ? '' : 's'} apart)</> },
           { key: 'c3', cell: (s) => <>{s.reference}</> },
-          { key: 'c4', cell: (s) => <>{s.kind === 'bill' ? <><span className="muted small">Not paid yet. Record the payment on the bill, then it matches here. </span><button className="btn" onClick={() => go('bills', { id: s.id })}>Open bill</button></> : <button className="btn primary" onClick={() => void pick(s)}>{s.kind === 'receipt' ? 'Link' : 'Match'}</button>}</> },
+          { key: 'c4', cell: (s) => <>{s.kind === 'bill' ? <><span className="muted small">Not paid yet. Record the payment on the bill, then it matches here. </span><button className="btn" onClick={() => go('bills', { id: s.id })}>Open bill</button></> : <button className="btn primary" onClick={() => void pick(s)}>{s.kind === 'receipt' || s.kind === 'transfer' ? 'Link' : 'Match'}</button>}</> },
           ]} />}
       <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" style={{ marginTop: 6 }} onClick={onCancel}>Cancel</button>
     </div>

@@ -797,6 +797,8 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/bank/proposals/start') return service.startBankProposals(body);
     if (method === 'GET' && (m = at(`/api/bank/proposals/${ID}`))) return service.bankProposalProgress(m[1]);
     if (method === 'POST' && path === '/api/bank/proposals/apply') return service.applyBankProposals(body);
+    if (method === 'GET' && path === '/api/bank/twice') return service.listEnteredTwice();
+    if (method === 'POST' && path === '/api/bank/twice/fix') return service.fixEnteredTwice(body);
     if (method === 'GET' && (m = at(`/api/bank/lines/${ID}/suggestions`))) return service.bankLineSuggestions(m[1]);
     if (method === 'POST' && (m = at(`/api/bank/lines/${ID}/(match|code|ignore|undo)`))) {
       return m[2] === 'match' ? service.matchBankLine(m[1], body) : m[2] === 'code' ? service.codeBankLine(m[1], body) : m[2] === 'ignore' ? service.ignoreBankLine(m[1], body) : service.undoBankLine(m[1]);

@@ -493,10 +493,23 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   const [jfilter, setJfilter] = useState<JournalFilter>(NO_JOURNAL_FILTER);
   const [jfiltering, setJfiltering] = useState(false);
   const shownEntries = entries.filter((e) => passesJournalFilter(e, jfilter) && matches(q, sideAccounts(e, 'from').map((a) => a.code + ' ' + a.name).join(' '), sideAccounts(e, 'to').map((a) => a.code + ' ' + a.name).join(' '), e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  // A reversal holds the entry it reversed, shown the way accounts show their groups: closed until the chevron is pressed.
+  const [openPairs, setOpenPairs] = useState<ReadonlySet<string>>(new Set());
+  const reversals = new Map(shownEntries.filter((e) => e.reversalOf && shownEntries.some((o) => o.id === e.reversalOf)).map((e) => [e.id, e.reversalOf!]));
+  const nestedIds = new Set(reversals.values());
   const columns: Column<Entry>[] = [
-    { key: 'number', header: 'No.', sort: 'number', value: (e) => e.number, cell: (e) => e.number ?? '—' },
+    ...(reversals.size === 0 ? [] : [{ key: 'chev', label: 'Reversed entry', className: 'chevcol', style: { width: 32, minWidth: 32, padding: '0 4px' },
+      cell: (e: Entry) => {
+        if (!reversals.has(e.id)) return null;
+        const isOpen = flat || openPairs.has(e.id);
+        return <button type="button" className="chevbtn" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} reversal ${e.number} (1 reversed entry)`} disabled={flat}
+          onClick={(ev) => { ev.stopPropagation(); setOpenPairs((cur) => { const next = new Set(cur); if (next.has(e.id)) next.delete(e.id); else next.add(e.id); return next; }); }}>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform: isOpen ? 'rotate(90deg)' : undefined, transition: 'transform .12s' }}><path d="M4 2l4 4-4 4" /></svg>
+        </button>;
+      } }]),
+    { key: 'number', header: 'No.', sort: 'number', value: (e) => e.number, cell: (e) => !flat && nestedIds.has(e.id) ? <span style={{ paddingLeft: 20 }}>{e.number ?? '—'}</span> : e.number ?? '—' },
     { key: 'date', header: 'Date', sort: 'date', value: (e) => e.date, cell: (e) => fd(e.date) },
-    { key: 'memo', header: 'Memo', sort: 'text', value: (e) => e.memo, cell: (e) => e.memo || <span className="muted">(no memo)</span> },
+    { key: 'memo', header: 'Memo', sort: 'text', value: (e) => e.memo, cell: (e) => { const text = e.memo || <span className="muted">(no memo)</span>; return !flat && (nestedIds.has(e.id) || reversals.has(e.id)) ? <span style={{ paddingLeft: nestedIds.has(e.id) ? 24 : 0, fontWeight: reversals.has(e.id) ? 600 : undefined }}>{text}</span> : text; } },
     { key: 'from', header: 'From', sort: 'text', value: (e) => sideText(e, 'from'), cell: (e) => <span title={sideAccounts(e, 'from').map((a) => `${a.code} · ${a.name}`).join('\n')}>{sideText(e, 'from') || <span className="muted">—</span>}</span> },
     { key: 'to', header: 'To', sort: 'text', value: (e) => sideText(e, 'to'), cell: (e) => <span title={sideAccounts(e, 'to').map((a) => `${a.code} · ${a.name}`).join('\n')}>{sideText(e, 'to') || <span className="muted">—</span>}</span> },
     { key: 'status', header: 'Status', sort: 'text', value: (e) => e.status, cell: (e) => (<>
@@ -507,6 +520,12 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
     { key: 'amount', header: 'Amount', align: 'right', sort: 'amount', value: (e) => e.totalDebit, cell: (e) => fmt(e.totalDebit) },
   ];
   const table = useDataTable(shownEntries, columns);
+  // As on Accounts: a search, a filter or another sort order shows every matching entry, flat.
+  const flat = q.trim() !== '' || journalFilterCount(jfilter) > 0 || table.sort !== null;
+  const rows = flat ? table.rows : table.rows.filter((e) => !nestedIds.has(e.id)).flatMap((e) => {
+    const original = openPairs.has(e.id) ? table.rows.find((o) => o.id === reversals.get(e.id)) : undefined;
+    return original ? [e, original] : [e];
+  });
   // Selecting drafts like files: click selects one (and opens it), Ctrl/Cmd-click adds or removes one, Shift-click takes the range from the last click.
   // Posted entries are never selected, so the account change below can only reach drafts.
   const [sel, setSel] = useState<string[]>([]);
@@ -522,8 +541,8 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   }, [sel.length]);
   const pick = (ev: React.MouseEvent, e: Entry) => {
     const draft = e.status === 'draft';
-    if (ev.shiftKey && anchor.current && table.rows.some((x) => x.id === anchor.current)) {
-      const onScreen = table.rows; // the order the person sees, sorted or not
+    if (ev.shiftKey && anchor.current && rows.some((x) => x.id === anchor.current)) {
+      const onScreen = rows; // the order the person sees, sorted or not
       const ids = onScreen.map((x) => x.id);
       const [a, b] = [ids.indexOf(anchor.current), ids.indexOf(e.id)].sort((x, y) => x - y) as [number, number];
       const range = onScreen.slice(a, b + 1).filter((x) => x.status === 'draft').map((x) => x.id);
@@ -577,10 +596,10 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
       <Notify kind="err" message={error} />
       <div className="sronly" role="status" aria-live="polite">{chosen.length > 1 ? `${chosen.length} drafts selected` : ''}</div>
       <FitCard>
-        <DataTable table={table} rowKey={(e) => e.id} multiselectable
+        <DataTable table={{ ...table, rows }} rowKey={(e) => e.id} multiselectable
           empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : jfilter.statuses.length === 1 && jfilter.statuses[0] === 'draft' && journalFilterCount(jfilter) === 1 && entries.length > 0 ? 'No drafts waiting.' : journalFilterCount(jfilter) > 0 && entries.length > 0 ? 'No entries match the filters.' : 'No entries yet. Create your first one.'}
           isSelected={(e) => open === e.id || sel.includes(e.id)}
-          rowProps={() => ({ onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
+          rowProps={(e) => ({ className: !flat && reversals.has(e.id) ? 'grouphead' : undefined, onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
           onRowClick={pick} />
       </FitCard>
       {open && open !== 'new' && <EntrySlideout tone={open === 'new' || entries.find((x) => x.id === open)?.status === 'draft' ? 'draft' : entries.find((x) => x.id === open)?.status === 'posted' ? (entries.find((x) => x.id === open)?.reversalOf ? 'reversal' : 'posted') : undefined} title={open === 'new' ? 'New journal entry' : (() => { const e = entries.find((x) => x.id === open); return `${e?.status === 'posted' ? 'Posted' : 'Draft'} - ${e?.memo || '(no memo)'}`; })()}
@@ -876,6 +895,11 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
             </>) : <span className="muted">Fill in the lines to see totals{preview?.issues[0] ? ` — ${preview.issues[0].message}` : ''}</span>}
         </div>
       </div>
+      {!!entry?.onStatements?.length && <details style={{ marginTop: 16 }}>
+        <summary>On your statements ({entry.onStatements.length})</summary>
+        <table style={{ marginTop: 8 }}><thead><tr><th>Date</th><th>Statement</th><th className="num">Amount</th></tr></thead><tbody>
+          {entry.onStatements.map((l) => <tr key={l.lineId}><td style={{ whiteSpace: 'nowrap' }}>{fd(l.date)}</td><td><div>{l.description}</div><div className="muted">{l.account} · {l.filename}</div></td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(l.amount)}</td></tr>)}
+        </tbody></table></details>}
       {!locked && !entry && canWrite && <CreateFilesField cf={cf} />}
       {posted && entry?.reversedBy !== null && entry?.reversedBy !== undefined && <div className="banner warn" style={{ marginTop: 16 }}>This entry was reversed by entry {entry.reversedBy}.</div>}
       </div>

@@ -530,13 +530,14 @@ export const bankPdfInput = z.object({ pdfBase64: z.string().min(1, 'The file is
 export const bankMatchInput = z.object({
   paymentId: z.string().min(1).max(64).optional(),
   billPaymentId: z.string().min(1).max(64).optional(),
-  entryId: z.string().min(1).max(64).optional(), // the entry a receipt from mail already made for this money
+  entryId: z.string().min(1).max(64).optional(), // an entry already made for this money: a receipt's, or a transfer seen on the other account's statement
 }).refine((v) => (v.paymentId ? 1 : 0) + (v.billPaymentId ? 1 : 0) + (v.entryId ? 1 : 0) === 1, 'Choose one payment or receipt');
 export const bankCodeInput = z.object({
   accountId: z.string().min(1, 'Choose the account').max(64),
   memo: z.string().trim().max(200).optional(),
 });
 export const bankProposeInput = z.object({ statementId: z.string().min(1).max(64).optional() });
+export const bankTwiceFixInput = z.object({ pairs: z.array(z.object({ keepEntryId: z.string().min(1).max(64), dropEntryId: z.string().min(1).max(64) })).min(1).max(1000) });
 export const bankApplyInput = z.object({
   newAccounts: z.array(z.object({
     key: z.string().min(1).max(120),
@@ -550,6 +551,8 @@ export const bankApplyInput = z.object({
     billPaymentId: z.string().min(1).max(64).optional(),
     accountId: z.string().min(1).max(64).optional(),
     newAccountKey: z.string().min(1).max(120).optional(),
+    entryId: z.string().min(1).max(64).optional(), // link to the entry already in the books
+    linkLineId: z.string().min(1).max(64).optional(), // link to the entry being made, in this same request, from that line
   })).min(1, 'Choose at least one line').max(5000),
 });
 // ---- matching rules for bank lines (KP-12): plain text comparisons that only suggest an account; there is no pattern kind on purpose
