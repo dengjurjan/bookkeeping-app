@@ -785,3 +785,6 @@ tr.grouphead td { border-top: 1px solid var(--line); }
 .notebtn:disabled:hover { background: transparent; color: var(--accent); }
 .combo2 { display: flex; flex-direction: column; min-width: 0; }
 .combosub { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* a table cell never wraps: text that does not fit is cut with an ellipsis, and the full text shows on hover (DataTable) */
+.scrolltable td.clip { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -27,6 +27,8 @@ export type Column<R> = {
   label?: string;
   className?: string;
   style?: React.CSSProperties;
+  /** Text that does not fit on one line is cut with an ellipsis (hover shows all of it). On by default for header-labelled columns that are not numbers; `false` lets a column wrap. */
+  clip?: boolean;
 };
 export type SortState = { key: string; dir: 'asc' | 'desc' } | null;
 
@@ -77,6 +79,13 @@ export type DataTableProps<R> = {
   detail?: (row: R) => ReactNode;
 };
 
+/** A cell whose text was cut off says all of it when pointed at (and nothing when it fits). */
+function hintTruncated(e: MouseEvent<HTMLTableSectionElement>) {
+  const td = (e.target as HTMLElement).closest?.('td.clip') as HTMLElement | null;
+  if (!td) return;
+  if (td.scrollWidth > td.clientWidth + 1) { const t = td.textContent?.trim(); if (t) td.title = t; } else if (td.title) td.removeAttribute('title');
+}
+
 export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSelected, rowProps, multiselectable, caption, inline, detail }: DataTableProps<R>) {
   const { rows, columns, sort, toggle } = table;
   const none = rows.length === 0 && emptyText !== undefined; // the headers stay and one row says why there is nothing
@@ -98,7 +107,7 @@ export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSe
           );
         })}
       </tr></thead>}
-      <tbody>
+      <tbody onMouseOver={inline ? undefined : hintTruncated}>
         {none && <tr><td colSpan={columns.length}>{typeof emptyText === 'string' ? <span className="muted">{emptyText}</span> : emptyText}</td></tr>}
         {rows.map((r) => {
           const on = isSelected?.(r) ?? false;
@@ -108,7 +117,7 @@ export function DataTable<R>({ table, rowKey, empty: emptyText, onRowClick, isSe
             <Fragment key={rowKey(r)}>
               <tr {...extra} className={[onRowClick ? 'click' : '', on ? 'selected' : '', extra?.className ?? ''].filter(Boolean).join(' ') || undefined}
                 aria-selected={isSelected ? on : undefined} onClick={onRowClick ? (ev) => onRowClick(ev, r) : extra?.onClick}>
-                {columns.map((c) => <td key={c.key} className={[c.align === 'right' ? 'num' : '', c.className ?? ''].filter(Boolean).join(' ') || undefined} style={c.style}>{c.cell(r)}</td>)}
+                {columns.map((c) => <td key={c.key} className={[c.align === 'right' ? 'num' : '', !inline && (c.clip ?? (c.align !== 'right' && !!c.header)) ? 'clip' : '', c.className ?? ''].filter(Boolean).join(' ') || undefined} style={c.style}>{c.cell(r)}</td>)}
               </tr>
               {more && <tr><td colSpan={columns.length}>{more}</td></tr>}
             </Fragment>
