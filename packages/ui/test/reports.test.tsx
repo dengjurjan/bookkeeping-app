@@ -34,6 +34,7 @@ async function books(t: any) {
 test('the income statement and balance sheet follow the dates typed, with the engine\'s figures; an account opens to entries that come to its figure', async (t) => {
   const w = await books(t);
   await openReport(w, 'Income statement');
+  for (const name of [/Revenue$/, /Expenses$/]) await w.user.click(await screen.findByRole('button', { name })); // both sections start closed
   const [from, to] = await waitFor(() => { const i = screen.getAllByPlaceholderText('MM/DD/YYYY'); if (i.length < 2) throw new Error('no dates'); return i; });
   // May only: 500 revenue, 120 expenses, 380 net
   await typeDate(w, from, '05/01/2026'); await typeDate(w, to, '05/31/2026');
@@ -69,6 +70,7 @@ test('the income statement and balance sheet follow the dates typed, with the en
   assert.equal(bs.balanced, true);
   const ar = bs.assets.find((a: any) => /Receivable/i.test(a.name));
   assert.equal(ar.amount, '300');
+  await w.user.click(await screen.findByRole('button', { name: /Assets$/ })); // every section starts closed
   await rowHas(ar.name, '300.00');
   assert.deepEqual(w.seenErrors, []);
 });

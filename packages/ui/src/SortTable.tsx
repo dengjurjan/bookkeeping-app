@@ -49,6 +49,11 @@ const stays = (cells: El[]) => cells.some((c) => Number(c.props.colSpan) > 1 || 
 const editable = (node: ReactNode): boolean => elements(node).some((e) => !!e.props.onChange || editable(e.props.children));
 const cellsOf = (row: El): El[] => (row.type === Fragment ? cellsOf(elements(row.props.children).find((e) => e.type === 'tr') ?? <tr />) : elements(row.props.children));
 
+/** The chevron that opens and closes a row or a section of a table. */
+export const RowToggle = ({ open, onClick, children }: { open: boolean; onClick: () => void; children: React.ReactNode }) => (
+  <button className="crumblink rowtoggle" aria-expanded={open} title={open ? 'Hide the entries' : 'Show the entries behind this figure'} onClick={onClick}><span aria-hidden="true" className="rowchev">{open ? '▾' : '▸'}</span>{children}</button>
+);
+
 export function SortTable({ children, ...rest }: TableHTMLAttributes<HTMLTableElement>) {
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   const toggle = (col: number) => setSort((cur) => (cur?.col !== col ? { col, dir: 1 } : cur.dir === 1 ? { col, dir: -1 } : null));

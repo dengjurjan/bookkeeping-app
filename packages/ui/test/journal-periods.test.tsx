@@ -53,6 +53,7 @@ test('a journal entry is made from the New dialog and is refused while out of ba
   await shown('Reverse only');
   const rd = w.dialog();
   await waitFor(() => { if ((within(rd).getByText('Reverse only', { selector: 'button' }) as HTMLButtonElement).disabled) throw new Error('still checking'); });
+  assert.equal((within(rd).getAllByPlaceholderText('MM/DD/YYYY')[0] as HTMLInputElement).value, '05/04/2026', 'the correction starts on the date of the entry it corrects');
   await typeDate(w, within(rd).getAllByPlaceholderText('MM/DD/YYYY')[0]!, '05/20/2026');
   await waitFor(() => { if ((within(rd).getByText('Reverse only', { selector: 'button' }) as HTMLButtonElement).disabled) throw new Error('not offered again'); });
   await w.user.click(within(rd).getByText('Reverse only', { selector: 'button' }));

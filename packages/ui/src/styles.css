@@ -71,6 +71,9 @@ td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: mid
 tr:last-child td { border-bottom: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.click { cursor: pointer; } tr.click:hover td { background: var(--bg); }
+/* in the reports every row lights up under the pointer, so a figure can be followed across to its name; the wrapper takes no part in the layout */
+.reports { display: contents; }
+.reports :is(tbody, tfoot) tr:not(.selected):not(:has(.inline-ledger, hr)):hover > td { background: var(--bg); }
 /* Buttons. A secondary button is quiet: no box until you point at it, then a faint border and background. A primary button is the one filled action. */
 button.btn { border: 1px solid transparent; background: transparent; color: var(--ink); padding: 7px 13px; border-radius: 0; font: inherit; cursor: pointer; }
 button.btn:hover:not(:disabled), button.btn:focus-visible { border-color: color-mix(in srgb, var(--ink) 16%, transparent); background: color-mix(in srgb, var(--ink) 6%, transparent); }
@@ -338,6 +341,10 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .scrolltable { flex: 1; min-height: 120px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 0; }
 .scrolltable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 .scrolltable .btn { white-space: nowrap; }
+/* the ledger's opening and closing balances stay in view while its entries scroll between them; --head is the header row's height */
+.scrolltable tr.pintop td, .scrolltable tr.pinbottom td { position: sticky; z-index: 1; background: var(--panel); }
+.scrolltable tr.pintop td { top: var(--head, 30px); border-bottom: 1px solid var(--line); }
+.scrolltable tr.pinbottom td { bottom: 0; border-top: 1px solid var(--line); }
 .inlinetable { margin-top: 6px; }
 /* A sortable column header: a button that looks like the header text, with an arrow once it is sorting. */
 .sorthead { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; display: inline-flex; align-items: center; gap: 4px; vertical-align: top; line-height: 16px; }

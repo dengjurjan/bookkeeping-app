@@ -42,6 +42,7 @@ test('the cash-basis income statement and balance sheet open to the entries behi
   };
   // income statement, cash basis: Sales Revenue shows 200 (the paid share), and its entries are the payment, not the invoice
   await open('Income statement');
+  await user.click(await screen.findByRole('button', { name: /Revenue$/ })); // the section starts closed
   await user.click(await screen.findByRole('tab', { name: 'Cash basis' }));
   await user.click(await screen.findByRole('button', { name: /Sales Revenue/ }));
   await shown(/payment PMT-0001 received/);
@@ -53,6 +54,7 @@ test('the cash-basis income statement and balance sheet open to the entries behi
   // balance sheet, cash basis: the bank account opens to its entries, which come to its figure
   await open('Balance sheet');
   await user.click(await screen.findByRole('tab', { name: 'Cash basis' }));
+  await user.click(await screen.findByRole('button', { name: /Assets$/ })); // the section starts closed
   await user.click(await screen.findByRole('button', { name: /Cash and Bank/ }));
   await waitFor(() => { if (!screen.queryByText('matches')) throw new Error('the entries have not come'); }, { timeout: 8000 });
 

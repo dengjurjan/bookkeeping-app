@@ -61,6 +61,7 @@ test('trial balance, general ledger, cash flow, equity statement and sales tax s
   // cash flow, equity statement and sales tax: the engine's figures for the screen's own default period
   await openReport(w, 'Cash flow');
   await shown('Cash flow statement');
+  for (const name of [/Operating activities$/, /Investing activities$/, /Financing activities$/]) await w.user.click(await screen.findByRole('button', { name })); // every section starts closed
   await showsAll('cash flow', await api<any>('GET', '/api/reports/cash-flow'));
   await openReport(w, 'Equity statement');
   await shown("Statement of owner's equity");

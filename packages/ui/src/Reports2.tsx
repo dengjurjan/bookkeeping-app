@@ -1,5 +1,5 @@
 // The M6 reports. They only display what the engine returns, and each shows the engine's own proof that it ties to the books.
-import { SortTable } from './SortTable.tsx';
+import { RowToggle, SortTable } from './SortTable.tsx';
 import { useState } from 'react';
 import { FitCard } from './FitCard.tsx';
 import { DateInput } from './dates.tsx';
@@ -23,34 +23,43 @@ const Proof = ({ ok, good, bad }: { ok: boolean; good: string; bad: string }) =>
 
 // ================================================================== cash flow
 
-function CfSection({ title, lines, total, fmt, totalLabel }: { title: string; lines: CashFlowLine[]; total: string; fmt: Fmt; totalLabel: string }) {
-  return (<>
-    <tr><td colSpan={3}><b>{title}</b></td></tr>
-    {lines.length === 0 && <tr><td /><td className="muted">Nothing in this period</td><td /></tr>}
-    {lines.map((l) => <tr key={(l.accountId ?? 'ni') + l.name}><td className="muted">{l.code}</td><td>{l.kind === 'net_income' ? l.name : `Change in ${l.name}`}</td><td className="num">{fmt(l.amount)}</td></tr>)}
+// a function, not a component, so that SortTable sees its rows. Folded, the heading carries the total, as on the income statement.
+const cfSection = ({ title, lines, total, fmt, totalLabel, open, toggle }: { title: string; lines: CashFlowLine[]; total: string; fmt: Fmt; totalLabel: string; open: boolean; toggle: () => void }) => (<>
+  <tr><td colSpan={2} style={{ paddingTop: 14 }}><RowToggle open={open} onClick={toggle}><b>{title}</b></RowToggle></td><td className="num" style={{ paddingTop: 14 }}>{!open && <b>{fmt(total)}</b>}</td></tr>
+  {open && <>
+    {lines.length === 0 && <tr><td colSpan={3} className="muted">Nothing in this period</td></tr>}
+    {lines.map((l) => <tr key={(l.accountId ?? 'ni') + l.name}><td style={{ width: 70 }}>{l.code}</td><td>{l.kind === 'net_income' ? l.name : `Change in ${l.name}`}</td><td className="num">{fmt(l.amount)}</td></tr>)}
     <tr><td /><td><b>{totalLabel}</b></td><td className="num"><b>{fmt(total)}</b></td></tr>
-  </>);
-}
+  </>}
+</>);
 
 export function CashFlowView({ fmt }: { fmt: Fmt }) {
   const [r, setR] = useState<{ from?: string; to?: string }>({});
   const q = useGet<CashFlow>('/api/reports/cash-flow' + qs(r));
   const d = q.data;
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set()); // every section starts closed
+  const fold = (key: string) => ({ open: opened.has(key), toggle: () => setOpened((cur) => { const next = new Set(cur); if (!next.delete(key)) next.add(key); return next; }) });
   return (
     <FitCard>
       <div className="row"><b>Cash flow statement</b><AccrualOnly why="A cash-basis cash flow statement has not been built." /><span className="spacer" /><Range r={r} setR={setR} shown={d} onRefresh={q.reload} /></div>
       <Err msg={q.error} />
       {d && (<div className="scrolltable">
-        <table style={{ marginTop: 8 }}><tbody>
-          <CfSection title="Operating activities" lines={d.operating.lines} total={d.operating.total} totalLabel="Cash from operating activities" fmt={fmt} />
-          <CfSection title="Investing activities" lines={d.investing.lines} total={d.investing.total} totalLabel="Cash from investing activities" fmt={fmt} />
-          <CfSection title="Financing activities" lines={d.financing.lines} total={d.financing.total} totalLabel="Cash from financing activities" fmt={fmt} />
-          <Rule />
-          <tr><td /><td><b>Net change in cash</b></td><td className="num"><b>{fmt(d.netChange)}</b></td></tr>
-          <tr><td /><td>Cash at the start</td><td className="num">{fmt(d.openingCash)}</td></tr>
-          <tr><td /><td><b>Cash at the end</b></td><td className="num"><b>{fmt(d.closingCash)}</b></td></tr>
-          <tr><td /><td>Cash accounts in the ledger</td><td className="num">{fmt(d.ledgerClosingCash)} <Proof ok={d.agrees} good="agrees" bad="does not agree" /></td></tr>
-        </tbody></table>
+        <SortTable>
+          <thead><tr><th style={{ width: 70 }}>Code</th><th>Account</th><th className="num">Amount</th></tr></thead>
+          <tbody>
+            {cfSection({ title: 'Operating activities', lines: d.operating.lines, total: d.operating.total, totalLabel: 'Cash from operating activities', fmt, ...fold('operating') })}
+            {cfSection({ title: 'Investing activities', lines: d.investing.lines, total: d.investing.total, totalLabel: 'Cash from investing activities', fmt, ...fold('investing') })}
+            {cfSection({ title: 'Financing activities', lines: d.financing.lines, total: d.financing.total, totalLabel: 'Cash from financing activities', fmt, ...fold('financing') })}
+          </tbody>
+          {/* not part of the body, so sorting leaves these where they are */}
+          <tfoot>
+            <Rule />
+            <tr><td /><td><b>Net change in cash</b></td><td className="num"><b>{fmt(d.netChange)}</b></td></tr>
+            <tr><td /><td>Cash at the start</td><td className="num">{fmt(d.openingCash)}</td></tr>
+            <tr><td /><td><b>Cash at the end</b></td><td className="num"><b>{fmt(d.closingCash)}</b></td></tr>
+            <tr><td /><td>Cash accounts in the ledger</td><td className="num">{fmt(d.ledgerClosingCash)} <Proof ok={d.agrees} good="agrees" bad="does not agree" /></td></tr>
+          </tfoot>
+        </SortTable>
         <p className="muted" style={{ marginBottom: 0 }}>
           {d.cashAccounts.length === 0 ? 'No account is classed as cash yet. Set the cash flow class on the Accounts screen. ' : `Cash accounts: ${d.cashAccounts.map((a) => `${a.code} ${a.name}`).join(', ')}. `}
           Indirect method: net income plus the movement of every other account, grouped by the cash flow class set on the Accounts screen.

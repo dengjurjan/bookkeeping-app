@@ -1,4 +1,4 @@
-import { SortTable } from './SortTable.tsx';
+import { RowToggle, SortTable } from './SortTable.tsx';
 import { createPortal } from 'react-dom';
 import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { FillPane } from './FillPane.tsx';
@@ -693,7 +693,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [busy, setBusy] = useState(false);
-  const [reverseDate, setReverseDate] = useState(todayIso());
+  const [reverseDate, setReverseDate] = useState(entry?.date ?? todayIso()); // a correction belongs in the month of what it corrects
   const [memoOpen, setMemoOpen] = useState<ReadonlySet<number>>(new Set()); // lines whose memo row was opened with the note button (a line that has a memo always shows it)
   const [correcting, setCorrecting] = useState(false);
   const [reversal, setReversal] = useState<ReversalCheck | null>(null);
@@ -907,7 +907,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
       </div>
       {correcting && posted && canWrite && entry && !entry.reversalOf && entry.reversedBy === null && (
         <Modal title="Correct this entry" onClose={() => setCorrecting(false)} dismissible={false}>
-          <p className="muted" style={{ marginTop: 0 }}>Posted entries are never edited. A reversing entry cancels this one, and you can enter the corrected version. Pick a date in an open period.</p>
+          <p className="muted" style={{ marginTop: 0 }}>Posted entries are never edited. A reversing entry cancels this one, and you can enter the corrected version. It is dated the same as this entry, so the correction stays in the same month; pick another date only if that month is closed.</p>
           <label className="f">Date of the reversal</label>
           <Field bare error={reversal && !reversal.ok ? reversal.message : undefined}><DateInput value={reverseDate} onChange={(e) => setReverseDate(e.target.value)} /></Field>
           <ModalActions>
@@ -1189,7 +1189,7 @@ function Reports({ report: tab, fmt, accounts, settings, go }: { report: ReportT
     );
   }
   return (
-    <>
+    <div className="reports">
       <h1 className="sronly">{REPORTS.find(([r]) => r === tab)?.[1] ?? 'Reports'}</h1>
       <p className="sub">Only posted entries are included. Drafts never appear in reports. Every figure is calculated by the engine.</p>
       {tab === 'is' && <IncomeStatementView fmt={fmt} ctx={ctx} />}
@@ -1207,15 +1207,12 @@ function Reports({ report: tab, fmt, accounts, settings, go }: { report: ReportT
         {(tab) => entry ? <EntryEditor key={openEntry} tab={tab} accounts={accounts} settings={settings} fmt={fmt} entry={entry}
           onClose={() => { setOpenEntry(null); void loadEntries(); }} onOpen={async (id) => { await loadEntries(); setOpenEntry(id); }} /> : <span className="muted">Loading…</span>}
       </EntrySlideout>}
-    </>
+    </div>
   );
 }
 
 const Err = ({ msg }: { msg: string | null }) => <Notify kind="err" message={msg} />;
 /** An account name that opens and closes the entries behind its figure, right under the row. */
-const RowToggle = ({ open, onClick, children }: { open: boolean; onClick: () => void; children: React.ReactNode }) => (
-  <button className="crumblink rowtoggle" aria-expanded={open} title={open ? 'Hide the entries' : 'Show the entries behind this figure'} onClick={onClick}><span aria-hidden="true" className="rowchev">{open ? '▾' : '▸'}</span>{children}</button>
-);
 
 /** The entries of one account over the dates a report covers, shown inside the report. They come to the figure that was clicked, and the line below says so. */
 function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt: (v: string) => string }) {
@@ -1245,9 +1242,11 @@ function InlineLedger({ q, ledger, fmt }: { q: LedgerQuery; ledger: Ledger; fmt:
   );
 }
 
-const section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: string; rows: DrillRow[]; total?: string; totalLabel?: string; fmt: (v: string) => string; ledger?: Ledger }) => (
+const section = ({ title, rows, total, totalLabel, fmt, ledger, fold }: { title: string; rows: DrillRow[]; total?: string; totalLabel?: string; fmt: (v: string) => string; ledger?: Ledger; fold?: { closed: boolean; toggle: () => void } }) => (
   <>
-    <tr><td colSpan={3} style={{ paddingTop: 14 }}><b>{title}</b></td></tr>
+    {/* folded, the heading carries the total, so the figure does not disappear with its rows */}
+    <tr><td colSpan={2} style={{ paddingTop: 14 }}>{fold ? <RowToggle open={!fold.closed} onClick={fold.toggle}><b>{title}</b></RowToggle> : <b>{title}</b>}</td><td className="num" style={{ paddingTop: 14 }}>{fold?.closed && total !== undefined && <b>{fmt(total)}</b>}</td></tr>
+    {!fold?.closed && <>
     {rows.length === 0 && <tr><td colSpan={3} className="muted">None</td></tr>}
     {rows.map((r) => {
       const can = !!ledger && r.accountId !== 'unclosed' && r.accountId !== 'timing';
@@ -1260,12 +1259,15 @@ const section = ({ title, rows, total, totalLabel, fmt, ledger }: { title: strin
       );
     })}
     {total !== undefined && <tr><td /><td><b>{totalLabel ?? `Total ${title.toLowerCase()}`}</b></td><td className="num"><b>{fmt(total)}</b></td></tr>}
+    </>}
   </>
 );
 
 function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: LedgerCtx }) {
   const [r, setR] = useState<{ from?: string; to?: string; basis?: string }>({});
   const expand = useExpand();
+  const unfolded = useExpand(); // the sections opened with their chevron; both start closed, showing their totals
+  const fold = (key: string) => ({ closed: !unfolded.has(key), toggle: () => unfolded.toggle(key) });
   const { data, error, refresh } = useReport<IncomeStatement>('/api/reports/income-statement' + qs(r));
   const cash = r.basis === 'cash';
   // closing entries are left out, as the statement leaves them out; on the cash basis the entries are the ones that count (manual entries and each payment's share), and they come to the figure too
@@ -1285,9 +1287,9 @@ function IncomeStatementView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Le
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <div className="scrolltable"><SortTable><thead><tr><th>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
-        {section({ title: 'Revenue', rows: data.revenue, total: data.totalRevenue, fmt, ledger })}
-        {section({ title: 'Expenses', rows: data.expenses, total: data.totalExpenses, fmt, ledger })}
+      {data && <div className="scrolltable"><SortTable><thead><tr><th style={{ width: 70 }}>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
+        {section({ title: 'Revenue', rows: data.revenue, total: data.totalRevenue, fmt, ledger, fold: fold('revenue') })}
+        {section({ title: 'Expenses', rows: data.expenses, total: data.totalExpenses, fmt, ledger, fold: fold('expenses') })}
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>{data.netIncome.startsWith('-') ? 'Net loss' : 'Net income'}</b></td><td className="num"><b>{fmt(data.netIncome)}</b></td></tr>
       </tbody></SortTable></div>}
@@ -1309,6 +1311,8 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
   const [asOf, setAsOf] = useState<string | undefined>(undefined);
   const [cash, setCash] = useState(false);
   const expand = useExpand();
+  const unfolded = useExpand(); // the sections opened with their chevron; all start closed, showing their totals
+  const fold = (key: string) => ({ closed: !unfolded.has(key), toggle: () => unfolded.toggle(key) });
   const { data, error, refresh } = useReport<BalanceSheet>('/api/reports/balance-sheet' + qs({ asOf, basis: cash ? 'cash' : undefined }));
   const ledger: Ledger | undefined = data ? { ctx, expand, what: cash ? 'cash-basis balance sheet' : 'balance sheet', query: (row) => ({ accountId: row.accountId, to: data.asOf, basis: cash ? 'cash' : undefined, kind: 'balance', expected: row.amount }) } : undefined;
   return (
@@ -1325,14 +1329,17 @@ function BalanceSheetView({ fmt, ctx }: { fmt: (v: string) => string; ctx: Ledge
         <button data-icon="refresh" title="Refresh" aria-label="Refresh" className="btn" onClick={refresh}>Refresh</button>
       </div>
       <Err msg={error} />
-      {data && <div className="scrolltable"><SortTable><thead><tr><th>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
-        {section({ title: 'Assets', ledger, rows: data.assets, total: data.totalAssets, totalLabel: 'Total assets', fmt })}
-        {section({ title: 'Liabilities', ledger, rows: data.liabilities, total: data.totalLiabilities, totalLabel: 'Total liabilities', fmt })}
-        {section({ title: 'Equity', ledger, rows: [...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }, ...(cash && data.timingDifference && data.timingDifference !== '0' ? [{ accountId: 'timing', code: '', name: 'Timing difference to cash basis', amount: data.timingDifference }] : [])], total: data.totalEquity, totalLabel: 'Total equity', fmt })}
+      {data && <div className="scrolltable"><SortTable><thead><tr><th style={{ width: 70 }}>Code</th><th>Account</th><th className="num">Amount</th></tr></thead><tbody>
+        {section({ title: 'Assets', ledger, rows: data.assets, total: data.totalAssets, totalLabel: 'Total assets', fmt, fold: fold('assets') })}
+        {section({ title: 'Liabilities', ledger, rows: data.liabilities, total: data.totalLiabilities, totalLabel: 'Total liabilities', fmt, fold: fold('liabilities') })}
+        {section({ title: 'Equity', ledger, rows: [...data.equity, { accountId: 'unclosed', code: '', name: 'Current earnings (not yet closed to equity)', amount: data.unclosedEarnings }, ...(cash && data.timingDifference && data.timingDifference !== '0' ? [{ accountId: 'timing', code: '', name: 'Timing difference to cash basis', amount: data.timingDifference }] : [])], total: data.totalEquity, totalLabel: 'Total equity', fmt, fold: fold('equity') })}
+      </tbody>
+      {/* not part of the body, so sorting leaves these where they are */}
+      <tfoot>
         <tr><td colSpan={3}><hr style={{ border: 0, borderTop: '1px solid var(--line)' }} /></td></tr>
         <tr><td /><td><b>Total liabilities and equity</b></td><td className="num"><b>{fmt(data.totalLiabilitiesAndEquity)}</b></td></tr>
         <tr><td /><td /><td className="num">{data.balanced ? <span className="chip posted">balanced</span> : <span className="chip rev">out of balance by {fmt(data.difference)}</span>}</td></tr>
-      </tbody></SortTable></div>}
+      </tfoot></SortTable></div>}
     </FitCard>
   );
 }
@@ -1384,13 +1391,13 @@ function GeneralLedgerView({ fmt, accounts }: { fmt: (v: string) => string; acco
       {acc && <div className="scrolltable"><SortTable>
         <thead><tr><th>Date</th><th>No.</th><th>Memo</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
         <tbody>
-          <tr><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>
+          <tr className="pintop"><td colSpan={5} className="muted">Opening balance</td><td className="num">{fmt(acc.openingBalance)}</td></tr>
           {acc.lines.map((l, i) => (
             <tr key={i}><td>{fd(l.date)}</td><td>{l.entryNumber}</td>
               <td>{l.lineMemo || l.memo}{l.source === 'year_end_close' && <> <span className="chip draft">year-end close</span></>}</td>
               <td className="num">{l.debit === '0' ? '' : fmt(l.debit)}</td><td className="num">{l.credit === '0' ? '' : fmt(l.credit)}</td><td className="num">{fmt(l.balance)}</td></tr>
           ))}
-          <tr><td colSpan={3}><b>Totals and closing balance</b></td><td className="num"><b>{fmt(acc.totalDebit)}</b></td><td className="num"><b>{fmt(acc.totalCredit)}</b></td><td className="num"><b>{fmt(acc.closingBalance)}</b></td></tr>
+          <tr className="pinbottom"><td colSpan={3}><b>Totals and closing balance</b></td><td className="num"><b>{fmt(acc.totalDebit)}</b></td><td className="num"><b>{fmt(acc.totalCredit)}</b></td><td className="num"><b>{fmt(acc.closingBalance)}</b></td></tr>
         </tbody></SortTable></div>}
     </FitCard>
   );

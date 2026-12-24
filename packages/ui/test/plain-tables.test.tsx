@@ -12,7 +12,7 @@ const PLAIN: Record<string, { count: number; why: string }> = {
   'Company.tsx': { count: 1, why: 'key and value: the open company\u2019s name, file and folder' },
   'Purchases.tsx': { count: 2, why: 'key and value blocks with no header row' },
   'Reconcile.tsx': { count: 1, why: 'a key and value summary with no header row' },
-  'Reports2.tsx': { count: 3, why: 'key and value proof blocks with no header row' },
+  'Reports2.tsx': { count: 2, why: 'key and value proof blocks with no header row' },
   'Sales.tsx': { count: 1, why: 'a key and value block with no header row' },
 };
 
