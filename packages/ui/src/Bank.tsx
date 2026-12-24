@@ -475,7 +475,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const [closing, setClosing] = useState('');
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [gapReason, setGapReason] = useState('');
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [tried, setTried] = useState(false); // after the first press of Next, every problem in step 1 is shown, not just the ones typed so far
   // the wizard fills the window from where it starts down to the page's bottom margin, so its buttons always sit at the very bottom
   const frame = useRef<HTMLDivElement>(null);
@@ -520,11 +520,11 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   useEffect(() => { if (start) void pick(start.file, start.accountId); }, []); // a dropped statement: read it for the account already chosen
   const check = async () => {
     setBusy(true); setError(null); setProblems([]);
-    try { const r = await api<BankPreview>('POST', '/api/bank/statements/preview', request()); setPreview(r); setChecked(key); setStep(2); } catch (e) { fail(e, setError, setProblems); setPreview(null); } finally { setBusy(false); }
+    try { const r = await api<BankPreview>('POST', '/api/bank/statements/preview', request()); setPreview(r); setChecked(key); setConfirmed(false); setStep(r.ok ? 3 : 2); } catch (e) { fail(e, setError, setProblems); setPreview(null); } finally { setBusy(false); }
   };
   const recheck = async () => {
     setBusy(true); setError(null); setProblems([]);
-    try { const r = await api<BankPreview>('POST', '/api/bank/statements/preview', request()); setPreview(r); setChecked(key); } catch (e) { fail(e, setError, setProblems); } finally { setBusy(false); }
+    try { const r = await api<BankPreview>('POST', '/api/bank/statements/preview', request()); setPreview(r); setChecked(key); if (r.ok) { setConfirmed(false); setStep(3); } } catch (e) { fail(e, setError, setProblems); } finally { setBusy(false); }
   };
   const run = async () => {
     setBusy(true); setError(null);
@@ -550,7 +550,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const setM = (p: Partial<BankMappingInput>) => setMapping((m) => (m ? { ...m, ...p } : m));
   const gapIssue = preview?.issues.some((i) => i.path === 'gap') || !!gapReason;
   const dupIssue = preview?.issues.some((i) => /already in the books/.test(i.message)) || skipDuplicates;
-  const steps = ['File and options', 'Preview', 'Verify', 'Import'];
+  const steps = ['File and options', 'Preview', 'Import'];
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column', minHeight: 420 }}>
       <div className="row"><h1>Import a statement</h1></div>
@@ -674,9 +674,6 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
           {preview.duplicateCount > 0 && <div className="muted">{preview.duplicateCount} line{preview.duplicateCount === 1 ? '' : 's'} already in the books from an earlier statement will be skipped.</div>}
           <label style={{ display: 'block', marginTop: 12 }}><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> The opening balance, closing balance and period match my statement.</label>
         </div>
-      </>}
-
-      {step === 4 && preview && ready && <>
         <div className="card">
           <b>Ready to import</b>
           <p style={{ margin: '8px 0' }}>{preview.lineCount - preview.duplicateCount} line{preview.lineCount - preview.duplicateCount === 1 ? '' : 's'} from <b>{filename}</b> into <b>{preview.account.code} {preview.account.name}</b>. The original file is kept with the statement.</p>
@@ -687,11 +684,10 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
       <div className="row" style={{ borderTop: '1px solid var(--line)', paddingTop: 12, marginTop: 12 }}>
         <button data-icon="x" title="Cancel" aria-label="Cancel" className="btn cancel" onClick={onCancel}>Cancel</button>
         <span className="spacer" />
-        {step > 1 && <button className="btn" onClick={() => setStep((step - 1) as 1 | 2 | 3)}>Back: {['file', 'preview', 'verify'][step - 2]}</button>}
+        {step > 1 && <button className="btn" onClick={() => setStep((step - 1) as 1 | 2)}>Back: {['file', 'preview'][step - 2]}</button>}
         {step === 1 && <button className="btn primary" disabled={busy} onClick={next}>Next: preview</button>}
-        {step === 2 && <button className="btn primary" disabled={!ready} title={ready ? '' : 'Fix the problems first'} onClick={() => { setConfirmed(false); setStep(3); }}>Next: verify</button>}
-        {step === 3 && <button className="btn primary" disabled={!confirmed} onClick={() => setStep(4)}>Next: import</button>}
-        {step === 4 && <button className="btn primary" disabled={busy} onClick={() => void run()}>Import the statement</button>}
+        {step === 2 && <button className="btn primary" disabled={!ready} title={ready ? '' : 'Fix the problems first'} onClick={() => { setConfirmed(false); setStep(3); }}>Next: import</button>}
+        {step === 3 && <button className="btn primary" disabled={busy || !confirmed} title={confirmed ? '' : 'Tick the box to say the figures match your statement'} onClick={() => void run()}>Import the statement</button>}
       </div>
     </div>
   );

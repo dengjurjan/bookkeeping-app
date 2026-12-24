@@ -1,7 +1,7 @@
 import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-export type ComboOption = { value: string; label: string; hint?: string; group?: string; /** Shown in the list but not choosable (greyed, skipped by the arrow keys); `hint` can say why. */ disabled?: boolean; /** What the closed box says when this is chosen, if the label alone would be ambiguous outside its group ("Month" under Previous). */ display?: string };
+export type ComboOption = { value: string; label: string; hint?: string; /** A second line under the label (the account's id under its name). */ sub?: string; group?: string; /** Shown in the list but not choosable (greyed, skipped by the arrow keys); `hint` can say why. */ disabled?: boolean; /** What the closed box says when this is chosen, if the label alone would be ambiguous outside its group ("Month" under Previous). */ display?: string };
 
 type OptionProps = { value?: string | number; children?: ReactNode; label?: string; disabled?: boolean; title?: string };
 const textOf = (n: ReactNode): string => (typeof n === 'string' || typeof n === 'number' ? String(n) : Array.isArray(n) ? n.map(textOf).join('') : isValidElement(n) ? textOf((n.props as { children?: ReactNode }).children) : '');
@@ -47,6 +47,8 @@ export type ComboboxProps = {
   invalid?: boolean;
   describedBy?: string;
   placeholder?: string;
+  /** Always open the list above the box. */
+  above?: boolean;
   ariaLabel?: string;
   'aria-label'?: string;
   'aria-invalid'?: boolean | 'true' | 'false';
@@ -76,12 +78,12 @@ export function Combobox(props: ComboboxProps) {
 
   const shown = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return words.length ? options.filter((o) => words.every((w) => `${o.group ?? ''} ${o.label} ${o.hint ?? ''}`.toLowerCase().includes(w))) : options;
+    return words.length ? options.filter((o) => words.every((w) => `${o.group ?? ''} ${o.label} ${o.sub ?? ''} ${o.hint ?? ''}`.toLowerCase().includes(w))) : options;
   }, [options, query]);
 
   const place = () => {
     const r = input.current?.getBoundingClientRect(); if (!r) return;
-    const below = window.innerHeight - r.bottom, up = below < 220 && r.top > below;
+    const below = window.innerHeight - r.bottom, up = !!props.above || (below < 220 && r.top > below);
     const width = Math.min(Math.max(r.width, 260), window.innerWidth - 16);
     // a picker near the right edge opens with its right edge under the picker's, so the list is never cut off by the window
     const left = r.left + width <= window.innerWidth - 8 ? r.left : Math.max(8, Math.min(r.right - width, window.innerWidth - 8 - width));
@@ -123,9 +125,9 @@ export function Combobox(props: ComboboxProps) {
           {shown.map((o, i) => (
             <Fragment key={o.value}>
             {o.group && o.group !== shown[i - 1]?.group && <li role="presentation" className="combogroup">{o.group}</li>}
-            <li id={`${id}-${i}`} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined} className={'comboopt' + (i === active ? ' on' : '') + (o.value === value ? ' sel' : '') + (o.disabled ? ' off' : '')}
+            <li id={`${id}-${i}`} role="option" aria-label={o.sub ? `${o.sub} · ${o.label}` : undefined} aria-selected={o.value === value} aria-disabled={o.disabled || undefined} className={'comboopt' + (i === active ? ' on' : '') + (o.value === value ? ' sel' : '') + (o.disabled ? ' off' : '')}
               onMouseEnter={() => { if (!o.disabled) setActive(i); }} onClick={() => choose(o)}>
-              <span>{o.label}</span>{o.hint && <span className="muted combohint">{o.hint}</span>}
+              {o.sub ? <span className="combo2"><span>{o.label}</span><span className="muted combosub">{o.sub}</span></span> : <span>{o.label}</span>}{o.hint && <span className="muted combohint">{o.hint}</span>}
             </li></Fragment>))}
         </ul>, input.current?.closest('dialog') ?? document.body)} {/* inside an open dialog, or the list would be drawn behind it */}
     </>

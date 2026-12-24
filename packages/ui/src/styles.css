@@ -757,3 +757,31 @@ tr.grouphead td { border-top: 1px solid var(--line); }
 .groupmatches li[role=option]:hover { background: var(--bg); }
 .groupmatches-name { display: block; }
 .groupmatches-code { display: block; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* the Journal with an entry open: the page keeps clear of the slideout (narrowed to 640px) so the table narrows instead of being covered; on a narrow window the panel covers it as before */
+@media (min-width: 1100px) {
+  main.squeezed { padding-right: calc(640px + 14px); transition: padding-right .22s ease-out; }
+  body:has(main.squeezed) aside.slideout { width: 640px; }
+}
+
+/* the lines of a journal entry: account, amounts and a note button on one row, the line's memo on a row of its own beneath when it has one (the cells stay in one <tr>, so Enter and paste keep their column order) */
+.linegrid thead tr, .linegrid tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) 110px 110px var(--acts, 28px); /* the last column holds the note button (and the remove button when there are more than two lines); the same width in the header and every row */ column-gap: 8px; align-items: center; }
+.linegrid thead th:nth-child(5) { display: none; }
+.linegrid thead th, .linegrid tbody td { width: auto !important; min-width: 0 !important; padding-left: 0; padding-right: 0; border-bottom: 0; }
+.linegrid tbody tr { padding: 6px 0 8px; border-bottom: 1px solid var(--line); }
+.linegrid tbody td:nth-child(5) { grid-column: 1 / 4; grid-row: 2; } /* from the account's left edge to the credit field's right edge */
+.linegrid tbody td:nth-child(5).memohide { display: none; }
+.linegrid tbody td:nth-child(4) { grid-column: 4; grid-row: 1; }
+.linegrid td.lineacts { display: flex; justify-content: flex-end; gap: 4px; min-width: 28px !important; }
+.linegrid td.lineacts .btn { padding: 2px 8px; }
+.notebtn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.notebtn:hover { background: var(--bg); color: var(--ink); }
+.notebtn.on { color: var(--accent); }
+.linegrid input.amt { width: 100%; box-sizing: border-box; }
+.linegrid td.num { text-align: right; }
+.notebtn svg { width: 17px; height: 17px; }
+.linegrid thead th.num { text-align: center; } /* the labels sit in the middle of their columns */
+.notebtn:disabled { cursor: default; }
+.notebtn:disabled:hover { background: transparent; color: var(--accent); }
+.combo2 { display: flex; flex-direction: column; min-width: 0; }
+.combosub { font-size: 12px; font-variant-numeric: tabular-nums; }

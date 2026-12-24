@@ -553,6 +553,15 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
     finally { setPosting(false); await load(); }
   };
 
+  // an open entry takes the right side of the page and the table narrows to what is left, instead of the panel covering it
+  const panelOpen = !!open && open !== 'new';
+  useEffect(() => {
+    if (!panelOpen) return;
+    const m = document.querySelector('main');
+    m?.classList.add('squeezed');
+    return () => m?.classList.remove('squeezed');
+  }, [panelOpen]);
+
   return (
     <>
       <h1 className="sronly">Journal</h1>
@@ -664,6 +673,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
   const [issues, setIssues] = useState<Issue[]>([]);
   const [busy, setBusy] = useState(false);
   const [reverseDate, setReverseDate] = useState(todayIso());
+  const [memoOpen, setMemoOpen] = useState<ReadonlySet<number>>(new Set()); // lines whose memo row was opened with the note button (a line that has a memo always shows it)
   const [correcting, setCorrecting] = useState(false);
   const [reversal, setReversal] = useState<ReversalCheck | null>(null);
 
@@ -709,10 +719,33 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
   const rev = useRef(entry?.rev ?? 0);
   const [conflict, setConflict] = useState<string | null>(null);
   const cf = useCreateFiles('journal_entry');
+  // A draft saves itself: a moment after the last change, when the lines are complete, the engine keeps it (no button needed). The buttons still save and post at once.
+  const baseline = useRef<string | null>(null); // the body the engine holds, as text
+  const saving = useRef(false);
+  const [autoFailed, setAutoFailed] = useState(false); // only then is the Save draft button offered
+  useEffect(() => {
+    if (!entry || locked || entry.status !== 'draft') return;
+    const key = JSON.stringify(body);
+    if (baseline.current === null) { baseline.current = key; return; }
+    if (key === baseline.current || !preview?.valid || busy) return;
+    const t = setTimeout(async () => {
+      if (saving.current) return;
+      saving.current = true;
+      try {
+        const saved = await api<Entry>('PUT', `/api/entries/${entry.id}`, { ...body, baseRev: rev.current });
+        rev.current = saved.rev ?? rev.current; baseline.current = key; setAutoFailed(false); toast('Draft saved.');
+        if (onSaved) await onSaved();
+      } catch (e) { if (isConflict(e)) setConflict(e.message); else { setAutoFailed(true); toast(e instanceof Error ? `Draft not saved: ${e.message}` : 'Draft not saved.', 'err'); } }
+      finally { saving.current = false; }
+    }, 800);
+    return () => clearTimeout(t);
+  }, [body, preview, busy, entry?.id, entry?.status, locked]); // eslint-disable-line react-hooks/exhaustive-deps -- a change to the entry itself is handled by the effect that reads it
   // The panel stays open after a save: when the saved entry comes back (a new revision, or posted), show what the engine now holds and use its revision for the next save.
   useEffect(() => {
     if (!entry) return;
+    if (entry.status === 'draft' && entry.rev === rev.current && baseline.current !== null) return; // that is the revision this panel itself just saved: what is on screen is current
     rev.current = entry.rev ?? 0;
+    baseline.current = null;
     setDate(entry.date); setMemo(entry.memo);
     setLines(entry.lines.map((l) => ({ accountId: l.accountId, debit: l.debit === '0' ? '' : l.debit, credit: l.credit === '0' ? '' : l.credit, memo: l.memo })));
   }, [entry?.id, entry?.rev, entry?.status]);
@@ -725,6 +758,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
         : await api<Entry>('POST', '/api/entries', body);
       if (!entry && !await cf.afterSave(saved.id, andPost)) { kept = true; return; } // saved, but a file did not go: the dialog says so and keeps the draft
       if (andPost) await api<Entry>('POST', `/api/entries/${saved.id}/post`);
+      baseline.current = null; setAutoFailed(false);
     });
     if (ok && !kept) { if (entry && onSaved) await onSaved(); else onClose(); }
   };
@@ -773,7 +807,7 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
       {entry && <SlideoutActions>
         {!locked && <>
           {postBlock && <span className="muted">{postBlock}</span>}
-          <button className="btn" disabled={busy || !canSave} title={canSave ? '' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>
+          {autoFailed && <button className="btn" disabled={busy || !canSave} title={canSave ? 'The draft could not be saved on its own: try again' : 'Complete every line first'} onClick={() => save(false)}>Save draft</button>}
           <button className="btn primary" disabled={busy || !!postBlock} title={postBlock ?? ''} onClick={() => save(true)}>Post entry</button>
           <button data-icon="trash" title="Delete draft" aria-label="Delete draft" className="btn danger" disabled={busy} onClick={del}>Delete draft</button>
         </>}
@@ -806,17 +840,15 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
         </div>
       </div>
       <div className="card">
-        <table>
-          <thead><tr><th style={{ width: '34%' }}>Account</th><th className="num">Debit</th><th className="num">Credit</th><th style={{ minWidth: 160 }}>Line memo</th><th /></tr></thead>
+        <table className="linegrid" style={{ ["--acts" as string]: !locked && lines.length > 2 ? "68px" : "28px" }}>
+          <thead><tr><th style={{ width: '34%' }}>Account</th><th className="num">Debit</th><th className="num">Credit</th><th /><th>Line memo</th></tr></thead>
           <tbody onKeyDown={(e) => { if (!locked) gridEnter(e, () => setLines((ls) => [...ls, blankLine()])); }} onPaste={(e) => { if (!locked) gridPaste(e, pasteLines); }}>
             {lines.map((l, i) => (
               <tr key={i}>
                 <td>
                   <Field bare error={issueFor(`lines.${i}.accountId`)}>
-                    <Combobox value={l.accountId} disabled={locked} style={{ width: '100%' }} onChange={(v) => setLine(i, { accountId: v })}>
-                      <option value="">Choose account…</option>
-                      {accounts.filter((a) => (!a.archived || a.id === l.accountId) && (!controlIds.has(a.id) || a.id === l.accountId)).map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
-                    </Combobox>
+                    <Combobox value={l.accountId} disabled={locked} above placeholder="Choose account…" style={{ width: '100%' }} onChange={(v) => setLine(i, { accountId: v })}
+                      options={accounts.filter((a) => (!a.archived || a.id === l.accountId) && (!controlIds.has(a.id) || a.id === l.accountId)).map((a) => ({ value: a.id, label: a.name, sub: formatCode(a.code), display: `${formatCode(a.code)} · ${a.name}` }))} />
                   </Field>
                 </td>
                 <td className="num"><Field bare error={issueFor(`lines.${i}.debit`)}>
@@ -827,8 +859,10 @@ function EntryEditor({ accounts, settings, fmt, entry, tab, onClose, onOpen, onS
                   <input placeholder="0.00" className="amt" inputMode="decimal" value={l.credit} disabled={locked}
                     onChange={(e) => setLine(i, { credit: e.target.value, debit: e.target.value ? '' : l.debit })} />
                 </Field></td>
-                <td><input placeholder="Memo (optional)" style={{ width: '100%' }} value={l.memo} maxLength={200} disabled={locked} onChange={(e) => setLine(i, { memo: e.target.value })} /></td>
-                <td>{!locked && lines.length > 2 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>×</button>}</td>
+                <td className="lineacts">{!locked && <button type="button" className={'notebtn' + (l.memo || memoOpen.has(i) ? ' on' : '')} aria-label={l.memo ? `Note of row ${i + 1}` : `${memoOpen.has(i) ? 'Hide' : 'Add'} the note of row ${i + 1}`} aria-expanded={memoOpen.has(i) || !!l.memo} disabled={!!l.memo} title={l.memo ? 'A line with a note always shows it' : 'Line memo'}
+                  onClick={() => setMemoOpen((cur) => { const n = new Set(cur); if (n.has(i)) n.delete(i); else n.add(i); return n; })}>
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 2.5h10v8.5l-3 2.5H3z" /><path d="M10 13.5V11h3M5.5 6h5M5.5 8.5h3" /></svg></button>}{!locked && lines.length > 2 && <button data-icon="x" title="Remove line" className="btn" aria-label="Remove line" onClick={() => { setMemoOpen(new Set()); setLines((ls) => ls.filter((_, j) => j !== i)); }}>×</button>}</td>
+                <td className={l.memo || memoOpen.has(i) || (locked && l.memo) ? undefined : 'memohide'}><input placeholder="Line memo (optional)" aria-label={`Line memo, row ${i + 1}`} style={{ width: '100%' }} value={l.memo} maxLength={200} disabled={locked} onChange={(e) => setLine(i, { memo: e.target.value })} /></td>
               </tr>
             ))}
           </tbody>

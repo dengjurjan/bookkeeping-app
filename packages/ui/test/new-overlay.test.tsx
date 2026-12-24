@@ -161,20 +161,17 @@ test('a journal entry opened in the slide-out stays open after Save draft and af
   await w.user.click(await screen.findByText('Printer paper', { selector: 'td' }));
   await waitFor(() => { if (!panel(/Printer paper/)) throw new Error('not open'); });
   const memo = () => within(panel(/Draft/)!).getAllByPlaceholderText<HTMLInputElement>('Memo (optional)')[0]!;
-  // first Save draft
+  // a draft saves itself a moment after the last change: there is no Save draft button unless a save failed
   await w.user.clear(memo()); await w.user.type(memo(), 'Printer paper and toner');
-  await waitFor(() => { if (btn('Save draft').disabled) throw new Error('not ready'); });
-  await w.user.click(btn('Save draft'));
-  await waitFor(async () => { if ((await api<any>('GET', `/api/entries/${d1.id}`)).memo !== 'Printer paper and toner') throw new Error('not saved'); });
+  await waitFor(async () => { if ((await api<any>('GET', `/api/entries/${d1.id}`)).memo !== 'Printer paper and toner') throw new Error('not saved'); }, { timeout: 6000 });
+  assert.equal(screen.queryByRole('button', { name: 'Save draft' }), null, 'no Save draft button while saving works');
   await waitFor(() => { if (!within(document.querySelector('table')!).queryByText('Printer paper and toner', { selector: 'td' })) throw new Error('the list was not refreshed'); });
   assert.ok(panel(/Printer paper and toner/), 'the panel is still open, with the saved memo as its title');
   assert.equal(memo().value, 'Printer paper and toner');
   assert.equal(search('journal entries').value, 'paper', 'the search is kept');
   // a second save works (the panel took the new revision, so the engine does not call it out of date)
   await w.user.clear(memo()); await w.user.type(memo(), 'Paper, toner, tape');
-  await waitFor(() => { if (btn('Save draft').disabled) throw new Error('not ready'); });
-  await w.user.click(btn('Save draft'));
-  await waitFor(async () => { if ((await api<any>('GET', `/api/entries/${d1.id}`)).memo !== 'Paper, toner, tape') throw new Error('second save not made'); });
+  await waitFor(async () => { if ((await api<any>('GET', `/api/entries/${d1.id}`)).memo !== 'Paper, toner, tape') throw new Error('second save not made'); }, { timeout: 6000 });
   await waitFor(() => { if (!panel(/Paper, toner, tape/)) throw new Error('panel title not updated'); });
   assert.deepEqual(w.seenErrors, []);
   // Post entry: the panel stays and now shows the posted entry

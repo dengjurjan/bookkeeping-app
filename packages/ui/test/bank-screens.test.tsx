@@ -30,20 +30,18 @@ test('the import wizard: a closing balance that does not match is refused and no
   await w.user.click(btn('Next: preview'));
   await shown(/This file cannot be imported yet/);
   assert.equal((await api<any[]>('GET', '/api/bank/statements')).length, 0, 'a refused file keeps nothing');
-  assert.equal(btn('Next: verify').disabled, true);
+  assert.equal(btn('Next: import').disabled, true);
   // the right closing balance
   await w.user.click(btn('Back: file'));
   const closing = await screen.findByLabelText('Closing balance');
   await w.user.clear(closing); await w.user.type(closing, '907.50');
   await w.user.click(btn('Next: preview'));
-  await shown(/3 lines read, .* Nothing has been saved\./);
-  assert.equal((await api<any[]>('GET', '/api/bank/statements')).length, 0, 'the preview saves nothing');
-  await w.user.click(btn('Next: verify'));
+  // the checks pass, so the wizard goes on by itself to the last step: the figures to compare, and the import
   await shown(/It adds up: opening balance plus the lines equals the closing balance/);
-  assert.equal(btn('Next: import').disabled, true, 'the person must say the figures match their statement');
-  await w.user.click(screen.getByLabelText(/The opening balance, closing balance and period match my statement/));
-  await w.user.click(btn('Next: import'));
+  assert.equal((await api<any[]>('GET', '/api/bank/statements')).length, 0, 'the preview saves nothing');
   await shown(/Ready to import/);
+  assert.equal(btn('Import the statement').disabled, true, 'the person must say the figures match their statement');
+  await w.user.click(screen.getByLabelText(/The opening balance, closing balance and period match my statement/));
   await w.user.click(btn('Import the statement'));
   await screen.findByRole('heading', { name: 'Lines of may.csv' });
   const st = (await api<any[]>('GET', '/api/bank/statements'))[0];
