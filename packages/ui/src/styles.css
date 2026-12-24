@@ -744,3 +744,11 @@ nav .navhead .menutoggle { margin: -1px 0 6px 6px; }
 /* The "New" menu makes things in an overlay over the page you are on (App.tsx, NewOverlay.ts). The screen that holds the form is mounted out of sight: only its dialog or panel shows. */
 .newhost { position: fixed; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .newhost dialog, .newhost aside { visibility: visible; pointer-events: auto; }
+/* the accounts list: a frozen first column for the group chevron, and a group's header line a little stronger than its items */
+td.chevcol { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+tr.click:hover td.chevcol { background: var(--bg); }
+tr.selected td.chevcol { background: color-mix(in srgb, var(--accent) 26%, var(--panel)); }
+.chevbtn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 4px; cursor: pointer; }
+.chevbtn:hover:not(:disabled) { background: var(--bg); color: var(--ink); }
+.chevbtn:disabled { cursor: default; opacity: .6; }
+tr.grouphead td { border-top: 1px solid var(--line); }

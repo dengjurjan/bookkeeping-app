@@ -3,6 +3,7 @@ import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useS
 import { FillPane } from './FillPane.tsx';
 import { FitCard } from './FitCard.tsx';
 import { AccountCodeInput, formatCode } from './AccountCodeInput.tsx';
+import { groupKey, groupRows, isHeaderCode } from './accountGroups.ts';
 import { suggestCode, typeForCode } from './StatementDrop.tsx';
 import { DataList, DataTable, useDataTable, type Column } from './DataTable.tsx';
 import { Combobox } from './Combobox.tsx';
@@ -969,6 +970,29 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [q, setQ] = useSearch();
   const shown = accounts.filter((a) => passesFilter(a, filter) && matches(q, a.code, a.name, a.type));
   const nf = filterCount(filter);
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set()); // groups opened with the chevron; every group starts collapsed
+  const byCode = useMemo(() => [...shown].sort((x, y) => x.code.localeCompare(y.code, undefined, { numeric: true })), [shown]);
+  const columns: Column<Account>[] = [
+    { key: 'chev', label: 'Group', className: 'chevcol', style: { position: 'sticky', left: 0, zIndex: 2, width: 32, minWidth: 32, padding: '0 4px', background: 'var(--panel)' },
+      cell: (a) => {
+        const g = groupKey(a.code); const n = g && isHeaderCode(a.code) ? grouped.items.get(g) : undefined;
+        if (!g || !n) return null;
+        const isOpen = grouped.all || openGroups.has(g);
+        return <button type="button" className="chevbtn" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${a.name} (${n} ${n === 1 ? 'account' : 'accounts'})`} disabled={grouped.all}
+          onClick={(ev) => { ev.stopPropagation(); setOpenGroups((cur) => { const next = new Set(cur); if (next.has(g)) next.delete(g); else next.add(g); return next; }); }}>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform: isOpen ? 'rotate(90deg)' : undefined, transition: 'transform .12s' }}><path d="M4 2l4 4-4 4" /></svg>
+        </button>;
+      } },
+    { key: 'code', header: 'Code', sort: 'text', value: (a) => a.code, style: { whiteSpace: 'nowrap' }, cell: (a) => { const g = groupKey(a.code); return <span style={{ paddingLeft: g && !isHeaderCode(a.code) && grouped.items.has(g) ? 20 : 0 }}>{formatCode(a.code)}</span>; } },
+    { key: 'name', header: 'Name', sort: 'text', value: (a) => a.name, cell: (a) => { const g = groupKey(a.code); const inGroup = !!g && grouped.items.has(g); return <span style={{ paddingLeft: inGroup && !isHeaderCode(a.code) ? 24 : 0, fontWeight: inGroup && isHeaderCode(a.code) ? 600 : undefined }}>{a.name}</span>; } },
+    { key: 'type', header: 'Type', sort: 'text', value: (a) => a.type, cell: (a) => a.type },
+    { key: 'cashFlow', header: 'Cash flow', cell: (a) => a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow },
+    { key: 'tax', header: 'Tax category', cell: (a) => a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span> },
+    { key: 'status', header: 'Status', cell: (a) => a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span> },
+  ];
+  const table = useDataTable(byCode, columns);
+  const searching = q.trim() !== '' || nf > 0 || table.sort !== null; // a search, a filter or another sort order shows every matching account, flat
+  const grouped = { ...groupRows(table.rows, openGroups, searching), all: searching, items: groupRows(byCode, openGroups, true).items };
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
   return (
@@ -981,15 +1005,8 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
       {filtering && <AccountFilters filter={filter} onChange={setFilter} onClose={() => setFiltering(false)} />}
       {renumbering && <RenumberAccounts onClose={() => setRenumbering(false)} onDone={onChanged} />}
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
-        <DataList rowKey={(a) => a.id} rows={shown} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
-          columns={[
-            { key: 'code', header: 'Code', sort: 'text', value: (a) => a.code, cell: (a) => a.code },
-            { key: 'name', header: 'Name', sort: 'text', value: (a) => a.name, cell: (a) => a.name },
-            { key: 'type', header: 'Type', sort: 'text', value: (a) => a.type, cell: (a) => a.type },
-            { key: 'cashFlow', header: 'Cash flow', cell: (a) => a.cashFlow === null ? <span className="muted">—</span> : a.cashFlow },
-            { key: 'tax', header: 'Tax category', cell: (a) => a.type !== 'revenue' && a.type !== 'expense' ? <span className="muted">—</span> : a.taxCategory ? a.taxCategory : <span className="muted">not set</span> },
-            { key: 'status', header: 'Status', cell: (a) => a.archived ? <span className="chip draft">archived</span> : a.hasHistory ? <span className="muted">in use</span> : <span className="muted">unused</span> },
-          ]} />
+        <DataTable table={{ ...table, rows: grouped.rows }} rowKey={(a) => a.id} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
+          rowProps={(a) => (isHeaderCode(a.code) && grouped.items.has(groupKey(a.code)!) ? { className: 'grouphead' } : {})} />
       </div>
       {open && accounts.find((x) => x.id === open) && (
         <Slideout title={`${accounts.find((x) => x.id === open)!.code} · ${accounts.find((x) => x.id === open)!.name}`} onClose={() => setOpen(null)}
