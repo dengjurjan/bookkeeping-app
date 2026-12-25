@@ -317,7 +317,8 @@ function buildMenu() {
 async function checkForUpdates() {
   if (!app.isPackaged || !existsSync(join(process.resourcesPath, 'app-update.yml'))) return;
   try {
-    const { autoUpdater } = await import('electron-updater');
+    // electron-updater is CommonJS and defines autoUpdater with a getter, which a named import does not see: take it from the default export
+    const { autoUpdater } = (await import('electron-updater')).default;
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowDowngrade = false;      // an old release can never be offered as an update

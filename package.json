@@ -1,7 +1,7 @@
 {
   "name": "bookkeeping-app",
   "private": true,
-  "version": "0.0.24",
+  "version": "1.0.3",
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -16,6 +16,7 @@
     "desktop:pack": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs dir",
     "desktop:dist": "node packages/desktop/build.mjs && node packages/desktop/pack.mjs mac",
     "desktop:release": "node packages/desktop/build.mjs && BOOKS_RELEASE=1 node packages/desktop/pack.mjs mac",
+    "desktop:publish": "node packages/desktop/publish.mjs",
     "package:source": "node scripts/package-source.mjs",
     "seed": "node scripts/seed-sample.ts",
     "dev:trust": "node scripts/dev-trust.ts",

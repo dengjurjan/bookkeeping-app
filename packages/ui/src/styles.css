@@ -51,6 +51,7 @@ nav .navtitle.has-current { color: var(--accent); }
 nav .navitems { padding-left: 36px; }
 nav .navitems button { padding: 9px 10px; font-size: 15px; font-weight: 400; }
 nav .navtop { font-weight: 600; font-size: 16.5px; display: flex; align-items: center; gap: 12px; }
+nav .navtop .appversion { margin-left: auto; font-size: 12.5px; font-weight: 400; color: var(--muted); }
 nav .navlabel { display: flex; align-items: center; gap: 12px; }
 nav .navicon { flex: none; color: var(--muted); }
 /* a small icon button, not a menu entry. It rests in the icon column of the narrow rail and stays there while the closed menu is only peeking open;

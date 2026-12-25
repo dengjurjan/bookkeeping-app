@@ -18,6 +18,8 @@ const type = async (w: Flow, label: string, value: string) => { const f = await 
 
 test('Company, Numbers and dates, Documents: each setting saves when it is left, the engine holds it, a refused value is shown in words and kept nowhere', async (t) => {
   const w = await start(t);
+  // the version this build is, beside Administration
+  assert.match((await screen.findAllByTitle('Administration'))[0]!.textContent!, /^Administrationv\d+\.\d+\.\d+$/);
   await openSettings(w);
   await type(w, 'Company name', 'Renamed Co');
   await shown('Company name saved.');

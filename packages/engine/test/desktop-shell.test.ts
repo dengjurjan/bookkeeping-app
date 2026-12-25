@@ -92,3 +92,10 @@ test('SEC-19: an installed program has no developer tools in any window (the pop
   assert.match(main, /IS_DEV && \(u\.startsWith\('devtools:'\) \|\| u\.startsWith\('chrome-extension:'\)\)/);
   assert.doesNotMatch(main, /\|\| u\.startsWith\('devtools:'\)/, 'devtools: must only be allowed inside the IS_DEV condition');
 });
+
+test('the updater is taken from the default export: its named export is missing when imported as a module', async () => {
+  assert.match(main, /const \{ autoUpdater \} = \(await import\('electron-updater'\)\)\.default;/);
+  const m = await import('electron-updater') as any;
+  assert.equal('autoUpdater' in m, false);
+  assert.ok(Object.getOwnPropertyDescriptor(m.default, 'autoUpdater')?.get);
+});
