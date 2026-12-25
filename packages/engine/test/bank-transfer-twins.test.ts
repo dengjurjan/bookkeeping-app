@@ -109,3 +109,14 @@ test('when the copies name different accounts, the one that stands for both line
   assert.equal(s.svc.fixEnteredTwice({ pairs: [{ keepEntryId: pair!.keep.entryId, dropEntryId: pair!.drop.entryId }] }).reversed, 1);
   assert.equal(s.svc.checkBooks().ok, true);
 });
+
+test('money paid out of an account is not taken for the transfer that funded it', () => {
+  const s = setup();
+  const b = s.bankFile();
+  s.svc.codeBankLine(s.svc.listLines({ statementId: b.id }).lines[0]!.id, { accountId: s.card });
+  // the card then spends the same amount: it came in by that transfer, this is it going out
+  const c = s.svc.importStatement({ accountId: s.card, filename: 'y.csv', csv: file('2026-05-10', 'HARDWARE STORE', '-500.00'), mapping: MAP, openingBalance: '0.00', closingBalance: '500.00' });
+  const [p] = s.svc.proposeBankEntries({ statementId: c.id }).proposals;
+  assert.equal(p!.action === 'link', false);
+  assert.doesNotMatch(JSON.stringify(p), /duplicate/i);
+});

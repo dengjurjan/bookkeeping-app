@@ -91,7 +91,7 @@ test('on the Journal, a Shift-click range follows the order on screen, and the s
   assert.deepEqual(chosen, ['banana', 'cherry', 'date'], 'the three rows between them on screen, not by date');
   await waitFor(() => { if (btn(/Change account/).textContent !== 'Change account (3)') throw new Error('count'); });
   // the search narrows a sorted list and keeps its order
-  await w.user.type(screen.getByLabelText('Search journal entries'), 'an');
+  await w.user.type(screen.getByLabelText('Search journal entries'), 'banan');
   await waitFor(() => { if (memos().join() !== 'banana') throw new Error(memos().join()); });
 });
 

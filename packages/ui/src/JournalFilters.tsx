@@ -3,10 +3,9 @@ import { DateInput } from './dates.tsx';
 import { FilterCheck as Check, FilterPanel, FilterSection as Section, flip } from './Filters.tsx';
 
 /** What the Journal list is narrowed to. An empty group means "no restriction"; the groups are combined with AND. */
-export type JournalFilter = { statuses: string[]; kinds: string[]; sources: string[]; from: string; to: string; fromAccounts: string[]; toAccounts: string[] };
-export const NO_JOURNAL_FILTER: JournalFilter = { statuses: [], kinds: [], sources: [], from: '', to: '', fromAccounts: [], toAccounts: [] };
+export type JournalFilter = { kinds: string[]; sources: string[]; from: string; to: string; fromAccounts: string[]; toAccounts: string[] };
+export const NO_JOURNAL_FILTER: JournalFilter = { kinds: [], sources: [], from: '', to: '', fromAccounts: [], toAccounts: [] };
 
-const STATUSES: [string, string][] = [['draft', 'Draft'], ['posted', 'Posted']];
 const KINDS: [string, string][] = [['regular', 'Regular entries'], ['reversal', 'Reversals'], ['reversed', 'Reversed entries']];
 
 /** An entry's From accounts are the ones credited (where the money or value comes out of); its To accounts are the ones debited (where it goes). */
@@ -22,10 +21,9 @@ export const sourceLabel = (s: string) => { const t = s.replace(/_/g, ' '); retu
 const kindOf = (e: Entry) => (e.reversalOf ? 'reversal' : e.reversedBy !== null ? 'reversed' : 'regular');
 
 export const journalFilterCount = (f: JournalFilter) =>
-  (f.statuses.length ? 1 : 0) + (f.kinds.length ? 1 : 0) + (f.sources.length ? 1 : 0) + (f.from || f.to ? 1 : 0) + (f.fromAccounts.length ? 1 : 0) + (f.toAccounts.length ? 1 : 0);
+  (f.kinds.length ? 1 : 0) + (f.sources.length ? 1 : 0) + (f.from || f.to ? 1 : 0) + (f.fromAccounts.length ? 1 : 0) + (f.toAccounts.length ? 1 : 0);
 
 export function passesJournalFilter(e: Entry, f: JournalFilter): boolean {
-  if (f.statuses.length && !f.statuses.includes(e.status)) return false;
   if (f.kinds.length && !f.kinds.includes(kindOf(e))) return false;
   if (f.sources.length && !f.sources.includes(e.source)) return false;
   if (f.from && e.date < f.from) return false;
@@ -50,9 +48,6 @@ export function JournalFilters({ entries, filter, onChange, onClose }: { entries
   };
   return (
     <FilterPanel count={journalFilterCount(filter)} onClear={() => onChange(NO_JOURNAL_FILTER)} onClose={onClose}>
-      <Section title="Status" count={filter.statuses.length}>
-        {STATUSES.map(([k, l]) => <Check key={k} label={l} on={filter.statuses.includes(k)} onChange={(v) => onChange({ ...filter, statuses: flip(filter.statuses, k, v) })} />)}
-      </Section>
       <Section title="Date" count={filter.from || filter.to ? 1 : 0}>
         <label className="f" htmlFor="jf-from">From</label>
         <DateInput id="jf-from" value={filter.from} onChange={(e) => onChange({ ...filter, from: e.target.value })} />

@@ -72,3 +72,16 @@ test('the single Delete on a row asks for the exact name and then deletes just t
   await goneSoon('Delete Me Co');
   assert.deepEqual((e.workspace.listFiles() as any[]).map((f) => f.name), ['Keep Me Co']);
 });
+
+test('when there is only one company file it opens without being asked', async (t) => {
+  const e = await startEngine((ws) => { ws.create({ name: 'Only Co', owner: ADMIN }); ws.close(); });
+  t.after(async () => { cleanup(); appAdmin.clear(); sessionStorage.clear(); await e.close(); });
+  const user = userEvent.setup({ delay: null });
+  shell();
+  await user.type(await screen.findByLabelText('Username'), ADMIN.username);
+  await user.type(screen.getByLabelText('Password'), ADMIN.password);
+  await user.click(screen.getByText('Sign in', { selector: 'button' }));
+  await waitFor(() => { if (!document.body.textContent!.includes('Posted figures as of')) throw new Error('not on the Dashboard yet'); }, { timeout: 8000 });
+  assert.equal(e.workspace.info().name, 'Only Co');
+  assert.ok(!screen.queryByText('Choose a company'), 'no list to pick from');
+});

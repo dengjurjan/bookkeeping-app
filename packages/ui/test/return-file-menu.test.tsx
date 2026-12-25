@@ -20,7 +20,6 @@ async function openReturn(t: any, app: 'books' | 'tax') {
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
 }
 const settle = () => new Promise((r) => setTimeout(r, 400));
 

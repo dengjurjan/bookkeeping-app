@@ -19,9 +19,8 @@ test('Settings: a brand colour that cannot be read is refused with a plain messa
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await waitFor(() => { if (!screen.queryByText('Choose a company')) throw new Error('no list'); });
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findByText('Dashboard', { selector: 'span' });
+  // the only company file opens by itself
+  await screen.findByText('Dashboard', { selector: 'span' }, { timeout: 10000 });
   await user.click((await screen.findAllByTitle('Administration'))[0]);
   await user.click((await within(document.querySelector('main')!).findAllByText('Settings'))[0]);
   const box = await screen.findByPlaceholderText('#2563eb') as HTMLInputElement;

@@ -68,8 +68,7 @@ test('Documents: a link-only invoice says where it points, a type is suggested a
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
+  // the only company file opens by itself
   await user.click((await screen.findAllByTitle(/^Ingestion/))[0]!);
   await user.click(await screen.findByRole('tab', { name: /^Documents/ }));
 

@@ -138,3 +138,15 @@ test('a card file with a transaction date and a clearing date is read by the cle
   const box = within(dateField).getByRole('combobox') as HTMLElement;
   assert.match(box.textContent || (box as HTMLInputElement).value || box.getAttribute('aria-label') || box.outerHTML, /Column 2 · Clearing Date/, 'the clearing date column is chosen, not the first date column');
 });
+
+test('a Venmo file is read by itself: a funding line for the card-paid payment, the balances filled in, and it adds up', async (t) => {
+  const w = await start(t);
+  await newMenu(w, 'Bank statement import');
+  await w.pick('Account', /^1000 /);
+  const venmo = [',ID,Datetime,Type,Status,Note,From,To,Amount (total),Funding Source,Destination,Beginning Balance,Ending Balance', ',,,,,,,,,,,$0.00,',
+    ',1,2026-01-03T10:00:00,Payment,Complete,Lunch,Pat Sample,Lee Example,- $12.50,Sample Card,,,', ',,,,,,,,,,,,$0.00'].join('\n');
+  await w.user.upload(document.querySelector('input[type=file]') as HTMLInputElement, csvFile('venmo.csv', venmo));
+  await shown(/a funding line was added for the one payment/);
+  await w.user.click(btn('Next: preview'));
+  await shown(/It adds up: opening balance plus the lines equals the closing balance/);
+});

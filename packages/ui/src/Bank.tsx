@@ -6,7 +6,7 @@ import { fd } from './dates.tsx';
 import { Modal, ModalActions } from './Modal.tsx';
 import { ListBar, NoMatches, matches, useSearch } from './ListBar.tsx';
 import { confirmBox } from './Confirm';
-import { checkStatementSetup, similarLineIds } from '@shared';
+import { checkStatementSetup, readVenmo, similarLineIds } from '@shared';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   api, downloadFile,
@@ -27,6 +27,9 @@ import { freeCode, suggestCode, typeForCode, useStatementDrop, type KnownAccount
 import { takeHandedOff } from './handoff.ts';
 import { BankRules } from './BankRules.tsx';
 import { Reconcile } from './Reconcile.tsx';
+import { BankFilters, NO_BANK_FILTER, bankFilterCount, passesBankFilter, type BankFilter } from './BankFilters.tsx';
+import { FilterButton } from './Filters.tsx';
+import { useSavedFilter } from './savedFilter.ts';
 
 const STATE_LABEL: Record<BankLine['state'], string> = { new: 'Waiting', matched: 'Matched', drafted: 'Draft made', ignored: 'Ignored' };
 const stateChip = (s: BankLine['state']) => <span className={'chip ' + (s === 'new' ? 'draft' : s === 'ignored' ? 'rev' : 'posted')}>{STATE_LABEL[s]}</span>;
@@ -107,6 +110,8 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
   const statements = useGet<BankStatement[]>('/api/bank/statements');
   const twice = useGet<Twice[]>('/api/bank/twice');
   const [needle, setNeedle] = useSearch();
+  const [bfilter, setBfilter] = useSavedFilter<BankFilter>('bank', NO_BANK_FILTER);
+  const [bfiltering, setBfiltering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // a statement dropped on the page: the engine says which account it is for (or one is made), and the wizard starts with it
   const [start, setStart] = useState<{ file: File; accountId: string } | null>(null);
@@ -133,17 +138,18 @@ export function BankScreen({ fmt, accounts, go, params, onAccountsChanged }: { f
     <div {...drop.zone}>
       {drop.overlay}{drop.chooser}
       <h1 className="sronly">Bank</h1>
-      <ListBar query={needle} onQuery={setNeedle} what="statements" tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.">
+      <ListBar query={needle} onQuery={setNeedle} what="statements" lead={<FilterButton count={bankFilterCount(bfilter)} open={bfiltering} onClick={() => setBfiltering(!bfiltering)} />} tip="Bring in what the bank says happened, then match each line to what is already in your books, turn it into a draft entry, or set it aside with a reason. Nothing posts by itself.">
         {!!twice.data?.length && <button className="btn" style={{ whiteSpace: 'nowrap' }} onClick={() => setMode('twice')} title="Payments entered once from each statement: pick the copies to remove">Entered twice ({twice.data.length})</button>}
         <button className="btn" onClick={() => setMode('reconcile')} title="Check a bank or cash account against the statement's ending balance, line by line">Reconcile</button>
         <button className="btn" onClick={() => setMode('rules')} title="Plain-words rules that suggest an account for lines you see often">Matching rules</button>
       </ListBar>
+      {bfiltering && <BankFilters statements={statements.data ?? []} filter={bfilter} onChange={setBfilter} onClose={() => setBfiltering(false)} />}
       <Err msg={error ?? statements.error} />
       <FitCard>
         {!statements.data ? <span className="muted">Loading…</span> : statements.data.length === 0
           ? <p className="muted" style={{ margin: 0 }}>No statements yet. Drop a CSV, OFX or PDF statement anywhere on this page: it works out which account it belongs to (and creates one if needed) and starts the import.</p>
-          : <DataList inline={false} rowKey={(s) => s.id} isSelected={(s) => open === s.id} empty={<>Nothing matches “{needle.trim()}”.</>}
-            rows={statements.data.filter((s) => matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided'))}
+          : <DataList inline={false} rowKey={(s) => s.id} isSelected={(s) => open === s.id} empty={needle.trim() ? <>Nothing matches “{needle.trim()}”.</> : <>No statements match the filters.</>}
+            rows={statements.data.filter((s) => passesBankFilter(s, bfilter) && matches(needle, s.account, s.filename, s.periodFrom, fd(s.periodFrom), s.periodTo, fd(s.periodTo), s.counts.new > 0 ? 'waiting' : 'all decided'))}
             columns={[
             { key: 'c0', header: 'Account', sort: 'text', value: (s) => s.account, cell: (s) => <>{s.account}</> },
             { key: 'c1', header: 'File', sort: 'text', value: (s) => s.filename, cell: (s) => <>{s.filename}</> },
@@ -532,6 +538,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const [ofx, setOfx] = useState(''); // an OFX or QFX bank file: it says itself what each part is, so there is nothing to map
   const [pdf, setPdf] = useState<{ base64: string; rows: string[][]; rowCount: number; mode: 'columns' | 'lines'; notes: string[] } | null>(null);
   const [mapping, setMapping] = useState<BankMappingInput | null>(null);
+  const [venmo, setVenmo] = useState<{ funded: number; skipped: number } | null>(null); // a Venmo file, read into a plain statement
   const [opening, setOpening] = useState('');
   const [closing, setClosing] = useState('');
   const [skipDuplicates, setSkipDuplicates] = useState(false);
@@ -555,7 +562,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
   const key = JSON.stringify(mapping) + accountId + csv.length + ofx.length + (pdf?.base64.length ?? 0) + opening + closing + skipDuplicates + gapReason;
   const pick = async (f: File | undefined, forAccountId = accountId) => {
     if (!f) return;
-    setPreview(null); setError(null); setProblems([]); setPdf(null); setCsv(''); setOfx('');
+    setPreview(null); setError(null); setProblems([]); setPdf(null); setCsv(''); setOfx(''); setVenmo(null);
     const isPdf = /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
     if (f.size > (isPdf ? 10 : 5) * 1024 * 1024) { setError(`The file is larger than ${isPdf ? 10 : 5} MB. Download a shorter period.`); return; }
     if (isPdf) {
@@ -572,11 +579,17 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
     }
     const text = await fileText(f);
     if (/\.(ofx|qfx)$/i.test(f.name) || /^\s*(OFXHEADER|<\?OFX|<OFX)/i.test(text)) { setOfx(text); setFilename(f.name); setMapping(null); return; }
+    const v = readVenmo(text);
+    if (v) {
+      setCsv(v.csv); setFilename(f.name); setVenmo(v); setOpening(v.opening); setClosing(v.closing);
+      setMapping({ skipRows: 1, dateColumn: 0, dateFormat: 'ymd', descriptionColumns: [1], amount: { kind: 'signed', column: 2, positiveIs: 'in' }, balanceColumn: null, numberStyle: 'plain' });
+      return;
+    }
     setCsv(text); setFilename(f.name);
     setMapping(guessMapping(splitRows(text, guessDelimiter(text), 300), accounts.find((a) => a.id === forAccountId)?.type === 'liability'));
   };
   /** Takes the file away again: what was read from it, what was guessed, and the balances that came with it. */
-  const clearFile = () => { setFilename(''); setCsv(''); setOfx(''); setPdf(null); setMapping(null); setPreview(null); setError(null); setProblems([]); setOpening(''); setClosing(''); setSkipDuplicates(false); setGapReason(''); setTried(false); };
+  const clearFile = () => { setFilename(''); setCsv(''); setOfx(''); setVenmo(null); setPdf(null); setMapping(null); setPreview(null); setError(null); setProblems([]); setOpening(''); setClosing(''); setSkipDuplicates(false); setGapReason(''); setTried(false); };
   const removeFile = async () => { if (await confirmBox(`Remove “${filename}” from this import? Nothing has been saved yet; you can choose it again.`)) clearFile(); };
   useEffect(() => { if (start) void pick(start.file, start.accountId); }, []); // a dropped statement: read it for the account already chosen
   const check = async () => {
@@ -669,7 +682,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
         <div className="card">
           <b>Account and file</b>
           <div style={{ display: 'grid', gap: 12, marginTop: 8 }}>
-            <div style={{ minWidth: 0 }}><Field label="Account" error={errs.account}><Combobox ariaLabel="Account" width="100%" value={accountId} options={choices.map((a) => ({ value: a.id, label: `${a.code} ${a.name}`, hint: a.type === 'liability' ? 'card' : undefined }))} onChange={(v) => { setAccountId(v); setPreview(null); const card = accounts.find((a) => a.id === v)?.type === 'liability'; if (mapping?.amount.kind === 'signed') setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }} /></Field></div>
+            <div style={{ minWidth: 0 }}><Field label="Account" error={errs.account}><Combobox ariaLabel="Account" width="100%" value={accountId} options={choices.map((a) => ({ value: a.id, label: `${a.code} ${a.name}`, hint: a.type === 'liability' ? 'card' : undefined }))} onChange={(v) => { setAccountId(v); setPreview(null); const card = accounts.find((a) => a.id === v)?.type === 'liability'; if (mapping?.amount.kind === 'signed' && !venmo) setM({ amount: { ...mapping.amount, positiveIs: card ? 'out' : 'in' } }); }} /></Field></div>
             <div style={{ minWidth: 0 }}><Field label="CSV, OFX or PDF file" error={errs.file}>{filename && (csv || pdf || ofx)
               ? <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 4px 0 10px', border: '1px solid var(--line)', borderRadius: 0, background: 'var(--panel)', minWidth: 0 }}>
                 <span title={filename} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{filename}</span>
@@ -681,6 +694,7 @@ function ImportWizard({ fmt, accounts, start, onCancel, onDone }: { fmt: Fmt; ac
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Only bank, cash and card accounts are listed: assets, or liabilities for a card. An account created as another type will not appear.</div>
         </div>
+        {venmo && <div className="banner">Venmo statement: {venmo.funded === 0 ? 'every payment came from the Venmo balance.' : `a funding line was added for ${venmo.funded === 1 ? 'the one payment' : `each of the ${venmo.funded} payments`} paid from outside the Venmo balance. On the next screens, match each to the card or bank charge already in the books.`}{venmo.skipped > 0 ? ` ${venmo.skipped} rows that did not complete were left out.` : ''}</div>}
         {(mapping || ofx) && (
           <div className="card">
             <b>{ofx ? 'Balances on the statement' : 'Balances on the statement (optional when the file has a running balance)'}</b>

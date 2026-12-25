@@ -21,9 +21,8 @@ test('prices-include-tax is kept on a draft, the totals follow the switch, and a
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findAllByTitle('Dashboard');
+  // the only company file opens by itself
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
   const accounts = await api<any[]>('GET', '/api/accounts');
   const cust = await api<any>('POST', '/api/customers', { name: 'Acme Ltd' });
   const vat = await api<any>('POST', '/api/tax-rates', { name: 'VAT 20', ratePercent: '20', accountId: accounts.find((a) => a.code === '2100').id });

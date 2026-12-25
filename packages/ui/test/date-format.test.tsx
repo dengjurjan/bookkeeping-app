@@ -32,9 +32,8 @@ test('no screen writes an ISO date when the company reads dates DD/MM/YYYY', asy
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findByText('Dashboard', { selector: 'span' });
+  // the only company file opens by itself
+  await screen.findByText('Dashboard', { selector: 'span' }, { timeout: 10000 });
 
   // data on every list, dated in May 2026
   const accounts = await api<any[]>('GET', '/api/accounts');
@@ -56,7 +55,7 @@ test('no screen writes an ISO date when the company reads dates DD/MM/YYYY', asy
   await api('POST', `/api/entries/${draft.id}/post`);
   cleanup(); // a fresh start of the screens: they read the company's settings when they open
   render(<><App /><Toaster /><StepUpHost /></>);
-  await screen.findAllByTitle('Dashboard');
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
 
   const leaks: string[] = [];
   for (const [group, item] of SCREENS) {

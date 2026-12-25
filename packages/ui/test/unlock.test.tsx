@@ -27,7 +27,7 @@ test('an encrypted company asks for its password: a wrong one is refused, the ri
   await shown('Choose a company');
   await shown('🔒 encrypted');
   assert.ok(!screen.queryByText('Locked Co'), 'the name of an encrypted file is not readable before it is unlocked');
-  await user.click(screen.getByText('Open', { selector: 'button' }));
+  // it is the only file, so it is opened without being asked: the password dialog is there
   const dialog = await screen.findByLabelText(/^Unlock /);
   const pw = within(dialog).getByLabelText('Password');
   await user.type(pw, 'a wrong file password 99');

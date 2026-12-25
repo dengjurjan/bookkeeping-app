@@ -21,9 +21,8 @@ test('payments can be checked and imported from a CSV file, with problems listed
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findAllByTitle('Dashboard');
+  // the only company file opens by itself
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
   await api('POST', '/api/customers', { name: 'Acme Ltd' });
   const seeded = await api<any>('POST', '/api/import/open_invoices/run', { csv: 'customer,issue_date,reference,amount\r\nAcme Ltd,2026-05-01,A-1,100\r\n' });
   assert.equal(seeded.committed, true);

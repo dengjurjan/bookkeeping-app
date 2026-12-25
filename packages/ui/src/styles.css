@@ -768,6 +768,7 @@ tr.grouphead td { border-top: 1px solid var(--line); }
 
 /* the Journal with an entry open: the page keeps clear of the slideout (narrowed to 640px) so the table narrows instead of being covered; on a narrow window the panel covers it as before */
 @media (min-width: 1100px) {
+  main.filtering { padding-right: calc(390px + 14px); transition: padding-right .22s ease-out; } /* the Filters panel (Filters.tsx): the list narrows beside it */
   main.squeezed { padding-right: calc(640px + 14px); transition: padding-right .22s ease-out; }
   body:has(main.squeezed) aside.slideout { width: 640px; }
 }

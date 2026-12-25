@@ -4,7 +4,7 @@ import { AddBtn } from './AddBtn.tsx';
 import { AutoBackups } from './AutoBackups.tsx';
 import { confirmBox } from './Confirm.tsx';
 import { DataList } from './DataTable.tsx';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiFailure, downloadFile, type BackupFile, type CompanyFile, type CompanyInfo, type Issue, rememberSignIn, forgetSignIn, prepareSwitchTo } from './api.ts';
 import { Notify, toast } from './Toast.tsx';
 import { Field } from './Field.tsx';
@@ -219,8 +219,9 @@ function NewCompanyModal({ onClose, onCreated, newKind = 'books' }: { onClose: (
 }
 
 /** `kind` limits the list to company files or to tax returns (the Books and Tax applications each show their own); left out, both are listed. A file that is locked has no known kind yet and is listed in either. */
-export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, startup }: { /** the picker shown after the start-up login: the file that is already open gets an Open button too, and opening it asks nothing more */ startup?: boolean; onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean; kind?: 'books' | 'return' }) {
+export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, startup, openOnly }: { /** at start: when there is just one file, open it without being asked (an encrypted one asks for its password) */ openOnly?: boolean; /** the picker shown after the start-up login: the file that is already open gets an Open button too, and opening it asks nothing more */ startup?: boolean; onOpened: () => void; canCancel?: boolean; onCancel?: () => void; canDelete?: boolean; kind?: 'books' | 'return' }) {
   const [files, setFiles] = useState<CompanyFile[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [unlocking, setUnlocking] = useState<string | null>(null);
@@ -235,7 +236,7 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
   const deletable = shown.filter((f) => !f.current && !f.open);
   const chosen = deletable.filter((f) => picked.has(f.file));
   const load = useCallback(async () => {
-    try { const list = await api<CompanyFile[]>('GET', '/api/company/files'); const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); } catch (e) { fail(e, setError); }
+    try { const list = await api<CompanyFile[]>('GET', '/api/company/files'); const here = list.find((x) => x.current); if (here) rememberSignIn(here.file); setFiles(list); setLoaded(true); } catch (e) { fail(e, setError); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -254,6 +255,13 @@ export function CompanyFiles({ onOpened, canCancel, onCancel, canDelete, kind, s
       else fail(e, setError);
     }
   };
+  // Tried once, when the list first arrives: if it cannot be opened the list stays up and says why.
+  const tried = useRef(false);
+  useEffect(() => {
+    if (!openOnly || !loaded || tried.current) return;
+    tried.current = true;
+    if (shown.length === 1 && !shown[0]!.missing) void open(shown[0]!);
+  });
   return (
     <>
       <Problem error={error} />
@@ -311,7 +319,7 @@ export function ChooseCompany({ onOpened, kind }: { onOpened: (signedIn?: boolea
     <main style={{ maxWidth: 820 }}>
       <h1>{kind === 'return' ? 'Choose a tax return' : 'Choose a company'}</h1>
       <p className="sub">{kind === 'return' ? 'Open a tax return, or start a new one.' : 'Open a company file, or start a new one.'}</p>
-      <CompanyFiles onOpened={() => onOpened()} kind={kind} startup canDelete />
+      <CompanyFiles onOpened={() => onOpened()} kind={kind} startup openOnly canDelete />
     </main>
   );
 }

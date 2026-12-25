@@ -14,7 +14,7 @@ const shown = (text: string) => waitFor(() => { if (!screen.queryByText(text)) t
 const goneSoon = (text: string) => waitFor(() => { if (screen.queryByText(text)) throw new Error(`"${text}" is still on screen`); }, { timeout: 8000 });
 
 test('a wrong password is refused with a message and the right one opens the picker, taking the message back', async (t) => {
-  const e = await startEngine((ws) => { ws.create({ name: 'Keep Me Co', owner: ADMIN }); ws.close(); });
+  const e = await startEngine((ws) => { ws.create({ name: 'Keep Me Co', owner: ADMIN }); ws.create({ name: 'Second Co' }); for (const f of ws.listFiles()) if (f.open && !f.current) ws.closeBackground({ file: f.file }); ws.close(); });
   t.after(async () => { cleanup(); appAdmin.clear(); sessionStorage.clear(); await e.close(); });
   const user = userEvent.setup({ delay: null });
   render(<><App /><Toaster /><StepUpHost /></>);

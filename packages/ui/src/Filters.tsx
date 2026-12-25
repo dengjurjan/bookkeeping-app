@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { Slideout } from './Slideout.tsx';
 
 /** The pieces every list's "Filters" shares: the button beside the search, and a slide-out with an accordion (one section open at a time) and a Clear filters button. */
@@ -16,6 +16,12 @@ const Open = createContext<{ open: string | null; set: (t: string | null) => voi
 /** The slide-out. Put <FilterSection>s inside; the open section takes the height that is left and scrolls inside it. */
 export function FilterPanel({ count, onClear, onClose, children }: { count: number; onClear: () => void; onClose: () => void; children: React.ReactNode }) {
   const [open, set] = useState<string | null>(null);
+  // the list narrows to what is left beside the panel, so no column hides under it
+  useEffect(() => {
+    const m = document.querySelector('main');
+    m?.classList.add('filtering');
+    return () => m?.classList.remove('filtering');
+  }, []);
   return (
     <Slideout title="Filters" width={390} fill onClose={onClose}>
       <Open.Provider value={{ open, set }}>{children}</Open.Provider>

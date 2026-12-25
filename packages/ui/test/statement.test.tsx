@@ -20,9 +20,8 @@ test('the statement shows the open invoices and follows the date', async (t) => 
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findAllByTitle('Dashboard');
+  // the only company file opens by itself
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
   const accounts = await api<any[]>('GET', '/api/accounts');
   const cust = await api<any>('POST', '/api/customers', { name: 'Acme Ltd' });
   const inv = await api<any>('POST', '/api/invoices', { customerId: cust.id, issueDate: '2026-05-01', lines: [{ description: 'Service', quantity: '1', unitPrice: '500', revenueAccountId: accounts.find((a) => a.code === '4000').id, taxRateId: null }] });

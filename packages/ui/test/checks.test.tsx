@@ -25,8 +25,7 @@ async function start(t: any) {
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
+  // the only company file opens by itself
   await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
   // the screens read the account list once; after the test changes accounts through the engine, a fresh start of the screens reads it again
   const restart = async () => { cleanup(); render(<><App /><Toaster /><StepUpHost /></>); await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 }); };

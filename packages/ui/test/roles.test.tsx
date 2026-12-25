@@ -82,8 +82,10 @@ test('a viewer: nothing that writes is offered on any main screen, and the engin
   // Journal
   await w.go('Accounting', 'Journal');
   await screen.findByText('Posted one');
+  await w.user.click(screen.getByRole('tab', { name: /^Drafts/ }));
   const postAll = named(/^Post all/)[0]!;
   assert.ok(postAll.disabled); assert.match(postAll.title, /role cannot post/);
+  await w.user.click(screen.getByRole('tab', { name: /^All/ }));
   await w.user.click(screen.getByText('Posted one'));
   await screen.findByText('Correct this entry', { selector: 'button' });
   const correct = named('Correct this entry')[0]!;

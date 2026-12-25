@@ -19,9 +19,8 @@ test('the allowance is created and its percentages saved in Settings', async (t)
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await user.click(await screen.findByText('Administration', { selector: 'span' }));
+  // the only company file opens by itself
+  await user.click(await screen.findByText('Administration', { selector: 'span' }, { timeout: 10000 }));
   await user.click(await screen.findByText('Settings'));
   await user.click(await screen.findByRole('tab', { name: 'Special accounts' }));
   await shown('Allowance for doubtful accounts');

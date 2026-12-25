@@ -779,6 +779,8 @@ export function createBank(ctx: BankCtx) {
         const moves = db.prepare('SELECT account_id, CAST(debit - credit AS TEXT) AS net FROM journal_lines WHERE entry_id = ?').all(e.id) as Row[];
         const accts = moves.map((r) => typeOf.get(r.account_id as string)).filter(Boolean) as { id: string; code: string; name: string; type: string }[];
         if (accts.length !== 2 || !isTransfer(e.id as string)) continue;
+        // money that moved the other way in this account is not this line entered before: a payment out right after its funding came in
+        if (moves.some((r) => r.account_id === l.accountId && num(r.net) === -l.amount)) continue;
         const mine = moves.some((r) => r.account_id === l.accountId && num(r.net) === l.amount) && !takenTwin.has(`${e.id}|${l.accountId}`);
         const twin: Twin = { number: (e.number as number | null) ?? null, date: e.date as string, between: `${accts[0]!.code} ${accts[0]!.name} and ${accts[1]!.code} ${accts[1]!.name}`,
           entryId: e.id as string, same: mine, otherAccountId: accts.find((a) => a.id !== l.accountId)?.id ?? accts[0]!.id };

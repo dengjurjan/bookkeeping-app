@@ -12,7 +12,7 @@ import { StepUpHost } from '../src/StepUp.tsx';
 const shown = (text: string | RegExp) => waitFor(() => { if (!screen.queryByText(text)) throw new Error(`"${String(text)}" is not on screen`); }, { timeout: 8000 });
 
 test('the New company dialog offers a personal chart, and the company made with it has household accounts', async (t) => {
-  const e = await startEngine((ws) => { ws.create({ name: 'Work Co', owner: ADMIN }); ws.close(); });
+  const e = await startEngine((ws) => { ws.create({ name: 'Work Co', owner: ADMIN }); ws.create({ name: 'Second Co' }); for (const f of ws.listFiles()) if (f.open && !f.current) ws.closeBackground({ file: f.file }); ws.close(); });
   t.after(async () => { cleanup(); appAdmin.clear(); sessionStorage.clear(); await e.close(); });
   const user = userEvent.setup({ delay: null });
   render(<><App /><Toaster /><StepUpHost /></>);

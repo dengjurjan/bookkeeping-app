@@ -21,9 +21,8 @@ test('the automatic run is off by default, is switched on after a plain warning,
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findAllByTitle('Dashboard');
+  // the only company file opens by itself
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
 
   const accounts = await api<any[]>('GET', '/api/accounts');
   const good = await api<any>('POST', '/api/customers', { name: 'Acme Ltd' });

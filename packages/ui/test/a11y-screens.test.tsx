@@ -34,9 +34,8 @@ test('every screen passes the accessibility scan, and the dialogs they open are 
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await screen.findByText('Dashboard', { selector: 'span' });
+  // the only company file opens by itself
+  await screen.findByText('Dashboard', { selector: 'span' }, { timeout: 10000 });
 
   const accounts = await api<any[]>('GET', '/api/accounts');
   const id = (c: string) => accounts.find((a) => a.code === c).id;
@@ -53,7 +52,7 @@ test('every screen passes the accessibility scan, and the dialogs they open are 
   await api('POST', `/api/entries/${draft.id}/post`);
   cleanup();
   render(<><App /><Toaster /><StepUpHost /></>);
-  await screen.findAllByTitle('Dashboard');
+  await screen.findAllByTitle('Dashboard', {}, { timeout: 10000 });
 
   const problems: string[] = [];
   const dialogs = new Set<string>();

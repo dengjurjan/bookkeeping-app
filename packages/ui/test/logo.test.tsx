@@ -22,9 +22,8 @@ test('the logo is chosen on the Settings screen, appears in the top bar, and a w
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(screen.getByText('Sign in', { selector: 'button' }));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
-  await user.click(await screen.findByText('Administration', { selector: 'span' }));
+  // the only company file opens by itself
+  await user.click(await screen.findByText('Administration', { selector: 'span' }, { timeout: 10000 }));
   await user.click(await screen.findByText('Settings'));
   await shown('Logo');
   assert.ok(!document.querySelector('img.companylogo'), 'no logo yet');

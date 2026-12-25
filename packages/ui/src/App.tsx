@@ -24,6 +24,7 @@ import {
   type PeriodsResult, type PublicUser, type Preview, type ReversalCheck, type SessionInfo, type Settings, type TrialBalance, type YearClose,
 } from './api.ts';
 import { CanContext, Login, Recover, Users, useCan } from './Auth.tsx';
+import { FilterOwner, useSavedFilter } from './savedFilter.ts';
 import { UserMenu } from './UserMenu.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import { Notify, toast } from './Toast.tsx';
@@ -341,7 +342,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
   const mismatch = inTax !== isReturn;
 
   return (
-    <CanContext.Provider value={can}>
+    <CanContext.Provider value={can}><FilterOwner.Provider value={`${session.user?.id}:${session.companyName}`}>
      <ExtraCrumbsContext.Provider value={setExtraCrumbs}>
       <div className={'app' + (devOpen ? ' dev-open' : '') + (menuOpen ? '' : ' menu-closed') + (!menuOpen && peek ? ' peek' : '')}>
         <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to the page</a>
@@ -469,7 +470,7 @@ function Main({ session, spoke, onSwitchUser, onSignedOut, onReboot }: { session
         {SHOW_DEV_PANEL && devOpen && <DevPanel />}
       </div>
      </ExtraCrumbsContext.Provider>
-    </CanContext.Provider>
+    </FilterOwner.Provider></CanContext.Provider>
   );
 }
 
@@ -483,19 +484,27 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   const [q, setQ] = useSearch();
   const [error, setError] = useState<string | null>(null);
 
+  // All entries, or only the drafts or the posted ones: the same table with one more filter.
+  const [list, setList] = useState<'all' | 'draft' | 'posted'>('all');
   const load = useCallback(async () => {
-    try { setEntries(await api<Entry[]>('GET', '/api/entries')); setError(null); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Failed to load'); }
+    try { const all = await api<Entry[]>('GET', '/api/entries'); setEntries(all); setError(null); return all; }
+    catch (e) { setError(e instanceof Error ? e.message : 'Failed to load'); return []; }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // an entry opened from another one (its reversal, say) brings up the tab it is listed on
+  const openEntry = async (id: string) => { const e = (await load()).find((x) => x.id === id); if (e) setList((cur) => (cur === 'all' || cur === e.status ? cur : 'all')); setOpen(id); };
   // Something was made in the "New" overlay over this page: read the list again, keeping the search, the scroll and the open panel.
   useEffect(() => { const again = () => { void load(); }; window.addEventListener(BOOKS_CHANGED, again); return () => window.removeEventListener(BOOKS_CHANGED, again); }, [load]);
   const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
   useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
-  const [jfilter, setJfilter] = useState<JournalFilter>(NO_JOURNAL_FILTER);
+  const [jfilter, setJfilter] = useSavedFilter<JournalFilter>('journal', NO_JOURNAL_FILTER);
   const [jfiltering, setJfiltering] = useState(false);
-  const shownEntries = entries.filter((e) => passesJournalFilter(e, jfilter) && matches(q, sideAccounts(e, 'from').map((a) => a.code + ' ' + a.name).join(' '), sideAccounts(e, 'to').map((a) => a.code + ' ' + a.name).join(' '), e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  const listed = list === 'all' ? entries : entries.filter((e) => e.status === list);
+  // what the filters and the search leave, over all entries: the tabs count these, and the open tab lists its share of them
+  const matched = entries.filter((e) => passesJournalFilter(e, jfilter) && matches(q, sideAccounts(e, 'from').map((a) => a.code + ' ' + a.name).join(' '), sideAccounts(e, 'to').map((a) => a.code + ' ' + a.name).join(' '), e.number, e.date, fd(e.date), e.memo, e.status, e.reversalOf ? 'reversal' : '', e.reversedBy !== null ? 'reversed' : '', fmt(e.totalDebit), e.totalDebit));
+  const shownEntries = list === 'all' ? matched : matched.filter((e) => e.status === list);
+  const matchedDrafts = matched.filter((e) => e.status === 'draft').length;
   // A reversal holds the entry it reversed, shown the way accounts show their groups: closed until the chevron is pressed.
   const [openPairs, setOpenPairs] = useState<ReadonlySet<string>>(new Set());
   const reversals = new Map(shownEntries.filter((e) => e.reversalOf && shownEntries.some((o) => o.id === e.reversalOf)).map((e) => [e.id, e.reversalOf!]));
@@ -591,16 +600,21 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
         <button className="btn" disabled={!can('entries.write') || chosen.length === 0}
           title={!can('entries.write') ? 'Your role cannot change entries' : chosen.length === 0 ? 'Select drafts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
           onClick={() => setChanging(true)}>Change account{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
-        <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
+        {list === 'draft' && <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
           title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
-          onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>
+          onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>}
       </ListBar>
       {jfiltering && <JournalFilters entries={entries} filter={jfilter} onChange={setJfilter} onClose={() => setJfiltering(false)} />}
       <Notify kind="err" message={error} />
       <div className="sronly" role="status" aria-live="polite">{chosen.length > 1 ? `${chosen.length} drafts selected` : ''}</div>
+      <div className="tabs" role="tablist" aria-label="Journal entries" style={{ marginBottom: 10 }}>
+        {([['all', 'All', matched.length], ['draft', 'Drafts', matchedDrafts], ['posted', 'Posted', matched.length - matchedDrafts]] as const).map(([id, label, n]) => (
+          <button key={id} type="button" role="tab" aria-selected={list === id} className={list === id ? 'on' : ''} onClick={() => { setList(id); setSel([]); setOpen(null); }}>{label} ({n})</button>
+        ))}
+      </div>
       <FitCard>
         <DataTable table={{ ...table, rows }} rowKey={(e) => e.id} multiselectable
-          empty={q.trim() && entries.length > 0 ? <NoMatches query={q} /> : jfilter.statuses.length === 1 && jfilter.statuses[0] === 'draft' && journalFilterCount(jfilter) === 1 && entries.length > 0 ? 'No drafts waiting.' : journalFilterCount(jfilter) > 0 && entries.length > 0 ? 'No entries match the filters.' : 'No entries yet. Create your first one.'}
+          empty={q.trim() && listed.length > 0 ? <NoMatches query={q} /> : journalFilterCount(jfilter) > 0 && listed.length > 0 ? 'No entries match the filters.' : entries.length === 0 ? 'No entries yet. Create your first one.' : list === 'draft' ? 'No drafts waiting.' : 'Nothing posted yet.'}
           isSelected={(e) => open === e.id || sel.includes(e.id)}
           rowProps={(e) => ({ className: !flat && reversals.has(e.id) ? 'grouphead' : undefined, onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })}
           onRowClick={pick} />
@@ -609,8 +623,8 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
         onClose={() => { setOpen(null); void load(); }}>
         {(tab) => <EntryEditor key={open} tab={tab} accounts={accounts} settings={settings} fmt={fmt} entry={open === 'new' ? undefined : entries.find((e) => e.id === open)}
           onClose={() => { setOpen(null); void load(); }}
-          onSaved={load}
-          onOpen={async (id) => { await load(); setOpen(id); }} />}
+          onSaved={async () => { await load(); }}
+          onOpen={openEntry} />}
       </EntrySlideout>}
       {changing && <ChangeAccountDialog entries={chosen} accounts={accounts} settings={settings}
         onClose={() => setChanging(false)}
@@ -619,7 +633,7 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
         <Modal title="New journal entry" dismissible={false} onClose={() => { setOpen(null); void load(); }}>
           <EntryEditor key="new" accounts={accounts} settings={settings} fmt={fmt}
             onClose={() => { setOpen(null); void load(); }}
-            onOpen={async (id) => { await load(); setOpen(id); }} />
+            onOpen={openEntry} />
         </Modal>
       )}
     </>
@@ -1014,7 +1028,7 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const [issues, setIssues] = useState<Issue[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   useOverlayExit({ onExit }, adding || open);
-  const [filter, setFilter] = useState<AccountFilter>(NO_FILTER);
+  const [filter, setFilter] = useSavedFilter<AccountFilter>('accounts', NO_FILTER);
   const [filtering, setFiltering] = useState(false);
   const [renumbering, setRenumbering] = useState(false);
   const owner = useCan()('users.manage');

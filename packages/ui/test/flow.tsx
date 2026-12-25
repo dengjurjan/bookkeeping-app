@@ -49,8 +49,7 @@ export async function start(t: { after: (f: () => Promise<void> | void) => void 
   await user.type(await screen.findByLabelText('Username'), ADMIN.username);
   await user.type(screen.getByLabelText('Password'), ADMIN.password);
   await user.click(btn('Sign in'));
-  await shown('Choose a company');
-  await user.click(await screen.findByText('Open', { selector: 'button' }));
+  // the only company file opens by itself
   const home = opts.taxYear ? 'Tax return' : 'Dashboard';
   await screen.findAllByTitle(home, {}, { timeout: 10000 });
   const accounts = opts.taxYear ? [] : await api<any[]>('GET', '/api/accounts');
