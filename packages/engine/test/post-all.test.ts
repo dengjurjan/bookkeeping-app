@@ -65,3 +65,12 @@ test('"which drafts could post" counts exactly the ones Post all would post', ()
   assert.equal(svc.postAllDrafts().posted.length, 1);
   assert.equal(svc.postableDrafts().count, 0);
 });
+
+test('posting chosen drafts leaves every other draft alone, and naming none posts none', () => {
+  const { svc, draft } = setup();
+  const a = draft('2026-05-01', '10', 'a') as { id: string }; draft('2026-05-02', '20', 'b');
+  assert.deepEqual(svc.postChosenDrafts({ ids: [] }).posted, []);
+  assert.throws(() => svc.postChosenDrafts({}), /not valid/, 'no list is not "all of them"');
+  assert.deepEqual(svc.postChosenDrafts({ ids: [a.id, 'unknown'] }).posted.map((p) => p.memo), ['a']);
+  assert.deepEqual(svc.listEntries('draft').map((e) => e.memo), ['b']);
+});

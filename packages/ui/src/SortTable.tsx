@@ -1,6 +1,7 @@
 // Sorting for every table that is written out by hand (reports, grids, proof tables). Lists use DataTable; both sort by what the person reads.
 import { Children, Fragment, cloneElement, isValidElement, useRef, useState, type ReactElement, type ReactNode, type TableHTMLAttributes } from 'react';
 import { dateFormat } from './dates.tsx';
+import { ColumnHandle, useColumnWidths } from './columnWidths.tsx';
 
 type El = ReactElement<any>;
 
@@ -54,7 +55,8 @@ export const RowToggle = ({ open, onClick, children }: { open: boolean; onClick:
   <button className="crumblink rowtoggle" aria-expanded={open} title={open ? 'Hide the entries' : 'Show the entries behind this figure'} onClick={onClick}><span aria-hidden="true" className="rowchev">{open ? '▾' : '▸'}</span>{children}</button>
 );
 
-export function SortTable({ children, ...rest }: TableHTMLAttributes<HTMLTableElement>) {
+export function SortTable({ children, widthKey, ...rest }: TableHTMLAttributes<HTMLTableElement> & { widthKey?: string }) {
+  const columns = useColumnWidths(widthKey);
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   const toggle = (col: number) => setSort((cur) => (cur?.col !== col ? { col, dir: 1 } : cur.dir === 1 ? { col, dir: -1 } : null));
 
@@ -84,16 +86,18 @@ export function SortTable({ children, ...rest }: TableHTMLAttributes<HTMLTableEl
   const header = (row: El) => cloneElement(row, {}, elements(row.props.children).map((th, col) => {
     const content = th.props.children as ReactNode;
     if (!hasWords(content)) return th;
+    const handle = widthKey ? <ColumnHandle name={textOf(content)} col={col} columns={columns} /> : null;
     const on = sort?.col === col ? sort.dir : null;
     const arrow = <span className="sortarrow" aria-hidden="true">{on === 1 ? '▲' : on === -1 ? '▼' : ''}</span>;
     const label = `Sort by ${textOf(content)}`;
     return cloneElement(th, { 'aria-sort': on === 1 ? 'ascending' : on === -1 ? 'descending' : 'none' }, hasControl(content)
-      ? <>{content}<button type="button" className="sorthead" aria-label={label} onClick={() => toggle(col)}>{arrow || '↕'}</button></>
-      : <button type="button" className="sorthead" aria-label={label} onClick={() => toggle(col)}>{content}{arrow}</button>);
+      ? <>{content}<button type="button" className="sorthead" aria-label={label} onClick={() => toggle(col)}>{arrow || '↕'}</button>{handle}</>
+      : <><button type="button" className="sorthead" aria-label={label} onClick={() => toggle(col)}>{content}{arrow}</button>{handle}</>);
   }));
 
   return (
-    <table {...rest}>
+    <table {...rest} {...(columns.widths ? { className: [rest.className, 'sized'].filter(Boolean).join(' '), style: { ...rest.style, tableLayout: 'fixed', width: columns.widths.reduce((a, b) => a + b, 0) } } : {})}>
+      {columns.widths && <colgroup>{columns.widths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>}
       {elements(children).map((part) => part.type === 'thead' ? cloneElement(part, {}, elements(part.props.children).map((r, i) => (i === 0 ? header(r) : r)))
         : part.type === 'tbody' ? cloneElement(part, {}, ordered(elements(part.props.children))) : part)}
     </table>

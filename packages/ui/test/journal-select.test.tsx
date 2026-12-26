@@ -108,3 +108,16 @@ test('All, Drafts and Posted: All first, the other two filter the same list, the
   await w.user.click(tab('Posted (3)'));
   assert.deepEqual(memos(), ['alpha', 'bravo', 'charlie']);
 });
+
+test('Post all posts only the drafts the search leaves', async (t) => {
+  const w = await start(t, { name: 'Narrow Co' });
+  for (const [d, m] of [['2026-05-01', 'alpha'], ['2026-05-02', 'bravo'], ['2026-05-03', 'bravissimo']] as const) await draft(w, d, m, '1000');
+  await w.go('Accounting', 'Journal');
+  await shown('alpha');
+  await w.user.click(screen.getByRole('tab', { name: 'Drafts (3)' }));
+  await w.user.type(screen.getByLabelText('Search journal entries'), 'brav');
+  await w.user.click(await waitFor(() => screen.getByText('Post all (2)', { selector: 'button' })));
+  await shown(/1 other draft is hidden by your search or filters and will not be posted/);
+  await w.user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^(OK|Yes|Post|Confirm)/ }));
+  await waitFor(async () => assert.deepEqual((await entries()).filter((e) => e.status === 'draft').map((e) => e.memo), ['alpha']));
+});

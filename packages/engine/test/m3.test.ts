@@ -96,6 +96,7 @@ test('each role can do exactly what it should', () => {
   const ops: [string, () => unknown, string[]][] = [
     ['write entries', () => svc.createDraft(draft(svc, acct)), ['owner', 'bookkeeper']],
     ['post all drafts', () => svc.postAllDrafts(), ['owner', 'bookkeeper']],
+    ['post chosen drafts', () => svc.postChosenDrafts({ ids: [] }), ['owner', 'bookkeeper']],
     ['see postable drafts', () => svc.postableDrafts(), ['owner', 'bookkeeper']],
     ['write accounts', () => svc.createAccount({ code: String(7000 + Math.floor(Math.random() * 1e6)), name: 'X', type: 'expense' }), ['owner', 'bookkeeper']],
     ['manage periods', () => svc.closePeriod('2020-01'), ['owner']],

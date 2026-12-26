@@ -713,7 +713,26 @@ export function createService(
    */
   function postAllDrafts() {
     requirePerm('entries.write');
-    const drafts = db.prepare("SELECT id, date, memo FROM journal_entries WHERE status = 'draft' ORDER BY date, created_at, id").all() as Row[];
+    return postEach(allDrafts());
+  }
+
+  /**
+   * The same, for only the drafts named: what a search or filter on the screen leaves. Its own route on purpose: an older server does not know
+   * it and refuses, where an extra field on post-all would be ignored and every draft posted.
+   */
+  function postChosenDrafts(input: unknown) {
+    requirePerm('entries.write');
+    const ids = (input as { ids?: unknown } | null)?.ids;
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'ids', message: 'Say which drafts to post' }]);
+    const wanted = new Set(ids);
+    return postEach(allDrafts().filter((d) => wanted.has(d.id)));
+  }
+
+  function allDrafts() {
+    return db.prepare("SELECT id, date, memo FROM journal_entries WHERE status = 'draft' ORDER BY date, created_at, id").all() as Row[];
+  }
+
+  function postEach(drafts: Row[]) {
     const posted: { id: string; number: number | null; date: string; memo: string }[] = [];
     const skipped: { id: string; date: string; memo: string; reason: string }[] = [];
     for (const d of drafts) {
@@ -2173,7 +2192,7 @@ export function createService(
     requireTaxExport: () => { requirePerm('data.export'); },
     taxReportExport: (input: unknown) => { requirePerm('data.export'); const r = tax.taxYearReport(input); return { filename: `profit-and-loss-${r.company.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company'}-${r.year}.csv`, contentType: 'text/csv; charset=utf-8', bytes: Buffer.from(taxReportCsv(r, today()), 'utf8') }; },
     setArchived, deleteAccount,
-    listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, reverseEntry, reverseAndReenter, checkReversal,
+    listEntries, loadEntry, previewEntry, createDraft, updateDraft, deleteDraft, postEntry, postableDrafts, postAllDrafts, postChosenDrafts, reverseEntry, reverseAndReenter, checkReversal,
     listPeriods, closePeriod, reopenPeriod, listAudit,
     trialBalance, incomeStatement, balanceSheet, generalLedger,
     as, requirePerm, logFileEvent, autoSignInUser, userForToken, login, logout, listSessions, signOutOthers, endSessionsOf, endAllSessions, endDeviceSessions, recordRevision, revisionsOf, changeVersion, logDenied, prepareForHub, logSecurityEvent, auditChain, anchorAudit, sessionFor, confirmSelf, listUsers, createUser, updateUser, setPassword, setAutoSignIn,

@@ -342,6 +342,17 @@ nav .navnew ~ .navgroup.bottom { margin-top: 0; }
 .scrolltable { flex: 1; min-height: 120px; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 0; }
 .scrolltable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 .scrolltable .btn { white-space: nowrap; }
+/* columns the person can drag wider or narrower */
+th:has(> .colhandle) { position: relative; }
+.scrolltable th:has(> .colhandle) { position: sticky; }
+.colhandle { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; border-right: 1px solid var(--line); }
+.colhandle:hover, .colhandle:focus-visible { border-right: 3px solid var(--muted); }
+table.sized td, table.sized th { overflow: hidden; text-overflow: ellipsis; }
+table.sized td { overflow-wrap: anywhere; }
+table.sized th { white-space: nowrap; }
+/* rows with a box in them: plain text sits level with the text inside the box, not with the top of its border */
+table.topcells td { vertical-align: top; padding-top: 15px; }
+table.topcells td.hascontrol { padding-top: 7px; }
 /* the ledger's opening and closing balances stay in view while its entries scroll between them; --head is the header row's height */
 .scrolltable tr.pintop td, .scrolltable tr.pinbottom td { position: sticky; z-index: 1; background: var(--panel); }
 .scrolltable tr.pintop td { top: var(--head, 30px); border-bottom: 1px solid var(--line); }

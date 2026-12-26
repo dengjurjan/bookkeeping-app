@@ -447,14 +447,14 @@ function Proposals({ statement, fmt, accounts, onCancel, onDone }: { statement: 
               <td>{n.type}</td><td className="num">{chosen.filter((p) => pick[p.lineId] === `n:${n.key}`).length}</td></tr>)}
           </tbody></SortTable></div>)}
         {tab === 'lines' && onlyUnrecognized && !data.proposals.some((p) => p.confidence === 'low') && <p className="muted">Every line was recognized.</p>}
-        {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><SortTable><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
+        {tab === 'lines' && <div className="scrolltable" style={{ marginTop: 0 }}><SortTable widthKey="bank-suggested" className="topcells"><thead><tr><th>Date</th><th>Description</th><th className="num">Amount</th><th>Post against</th><th>Why</th></tr></thead><tbody>
           {data.proposals.filter((p) => !onlyUnrecognized || p.confidence === 'low').map((p) => (
             <tr key={p.lineId}>
               <td style={{ whiteSpace: 'nowrap' }}>{fd(p.date)}</td><td>{p.description}</td><td className="num" style={{ whiteSpace: 'nowrap' }}>{fmt(p.amount)}</td>
-              <td style={{ whiteSpace: 'nowrap' }}>
-                <Combobox ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => choose(p.lineId, v)}
-                  options={p.action === 'link' ? [{ value: 'link', label: 'Already recorded (no new entry)' }, ...baseOptions] : p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} />
-                <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>Add</button></td>
+              <td className="hascontrol" style={{ whiteSpace: 'nowrap', minWidth: 300 }}>
+                <div style={{ display: 'flex', alignItems: 'center' }}><div style={{ flex: 1, minWidth: 0 }}><Combobox style={{ width: '100%' }} ariaLabel={`Account for ${fd(p.date)} ${p.description}`} value={pick[p.lineId]!} onChange={(v) => choose(p.lineId, v)}
+                  options={p.action === 'link' ? [{ value: 'link', label: 'Already recorded (no new entry)' }, ...baseOptions] : p.match ? [{ value: 'match', label: `Match payment #${p.match.number} · ${p.match.party}` }, ...baseOptions] : baseOptions} /></div>
+                <button type="button" className="btn" style={{ marginLeft: 6 }} aria-label={`Add an account for ${fd(p.date)} ${p.description}`} onClick={() => setAdding(p)}>New</button></div></td>
               <td>{conf(p.confidence)}{p.source === 'apple' && <span className="chip" title="Suggested by Apple’s on-device model"> Apple</span>}{p.rule && <span className="chip" title="One of your matching rules placed this line"> Rule</span>}{follows[p.lineId] && follows[p.lineId] === pick[p.lineId] && <span className="chip draft" title="Moved to the account you chose for a similar line. Change it if it is wrong."> Follows your change to {valueLabel(pick[p.lineId]!)}</span>} <span className="muted">{p.reason}</span></td></tr>))}
         </tbody></SortTable></div>}
         {adding && <AddAccountModal line={{ description: adding.description, inbound: !adding.amount.startsWith('-') }}

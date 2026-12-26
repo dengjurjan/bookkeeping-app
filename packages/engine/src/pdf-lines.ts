@@ -94,17 +94,17 @@ function placeYear(md: string, per: { from: string; to: string } | null): string
 }
 
 
-// ---------------------------------------------------------------- credit card statements (American Express style)
+// ---------------------------------------------------------------- credit card statements (American Express and Chase styles)
 // Printed signs decide direction here, not the heading: a charge is a plain amount, a payment or credit is "-$x" (or "x CR"). Entries start
 // with a date (a trailing "*" marks a posting date) and may run over several lines, the amount sitting on the first line or a later one. Sections
 // (Payments, Credits, New Charges, Fees, Interest Charged) are told apart by their headings, and each one's printed total must be reproduced.
 const cents = (plainAmount: string): bigint => { const neg = plainAmount.startsWith('-'); const v = BigInt(plainAmount.replace(/^-/, '').replace('.', '')); return neg ? -v : v; };
 const money = (c: bigint) => `${c < 0n ? '-' : ''}${(c < 0n ? -c : c) / 100n}.${String((c < 0n ? -c : c) % 100n).padStart(2, '0')}`;
 type CardSection = 'payments' | 'credits' | 'charges' | 'cash' | 'fees' | 'interest';
-const COMBINED_HEAD = /^payments?,? credits?,? (?:and|&) adjustments$/i; // one section holding both payments and credits
+const COMBINED_HEAD = /^payments?(?:,? credits?,? (?:and|&) adjustments| (?:and|&) other credits)$/i; // one section holding both payments and credits
 const CARD_HEADINGS: [RegExp, CardSection][] = [
   [/^payments?(?: amount| details)?$/i, 'payments'], [/^credits?(?: amount| details)?$/i, 'credits'], [/^new charges(?: amount| details)?$/i, 'charges'],
-  [/^fees(?: amount| details)?$/i, 'fees'], [COMBINED_HEAD, 'payments'], [/^cash\s*\/?\s*atm transactions$|^cash advances$/i, 'cash'], [/^(?:purchases|transactions)$/i, 'charges'], [/^interest charged(?: amount| details)?$/i, 'interest'],
+  [/^fees(?: amount| details| charged)?$/i, 'fees'], [COMBINED_HEAD, 'payments'], [/^cash\s*\/?\s*atm transactions$|^cash advances$/i, 'cash'], [/^(?:purchases?|transactions)$/i, 'charges'], [/^interest charged(?: amount| details)?$/i, 'interest'],
 ];
 const CARD_END = /^(about trailing interest|interest charge calculation|important notices?|\d{4} fees and interest totals|year-to-date fees|rewards summary|miles|how we calculate)/i;
 const SECTION_NAME: Record<CardSection, string> = { payments: 'Payments', credits: 'Credits', charges: 'New Charges', cash: 'Cash Advances', fees: 'Fees', interest: 'Interest Charged' };
@@ -148,7 +148,7 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
       take('payCredits', new RegExp(String.raw`\bpayments\/credits\s+${A}`, 'i'), line);
       take('charges', new RegExp(String.raw`\b(?:new charges|purchases)\s+${A}`, 'i'), line);
       m0 = new RegExp(String.raw`\bcash advances\s+${A}$`, 'i').exec(line); if (m0) addTotal('cash', m0[1]!, clean(m0[0]));
-      take('fees', new RegExp(String.raw`\bfees\s+${A}$`, 'i'), line);
+      take('fees', new RegExp(String.raw`\bfees(?: charged)?\s+${A}$`, 'i'), line);
       take('interest', new RegExp(String.raw`\binterest(?: charged)?\s+${A}$`, 'i'), line);
       let m = new RegExp(String.raw`^payments\s+${A}$`, 'i').exec(line); if (m) addTotal('payments', m[1]!, clean(m[0]));
       // (the box beside the summary can put its words in front of the line, so "credits" need not be the first word)
@@ -198,7 +198,7 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
     proofs.push({ what: 'Account summary', source: `${h.opening!.source}; ${payCredits.source}; ${charges.source}; ${fees.source}; ${interest.source}; ${h.closing!.source}`, printed: money(cl!), read: money(op! - pc + charges.v + (totals.cash?.sum ?? 0n) + fees.v + interest.v), count: 0 });
   }
   let closingDate: string | null = null;
-  for (const l of lines) { const m = new RegExp(String.raw`\bclosing date\s+(${MD})`, 'i').exec(l); if (m) { closingDate = placeYear(m[1]!, null); if (closingDate) break; } }
+  for (const l of lines) { const m = new RegExp(String.raw`\bclosing date\s+(${MD})(?:\s*-\s*(${MD}))?`, 'i').exec(l); if (m) { closingDate = placeYear(m[2] ?? m[1]!, null); /* \"Opening/Closing Date a - b\": the second */ if (closingDate) break; } }
   const notes = unplaced.length ? [`${unplaced.length} entr${unplaced.length === 1 ? 'y' : 'ies'} looked like transactions but could not be read (no amount found), so they are not included.`] : [];
   return { rows, hints: { ...h, credits: null, debits: null, proofs, closingDate }, notes, unplaced };
 }

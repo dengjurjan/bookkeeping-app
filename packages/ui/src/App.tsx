@@ -495,8 +495,8 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   const openEntry = async (id: string) => { const e = (await load()).find((x) => x.id === id); if (e) setList((cur) => (cur === 'all' || cur === e.status ? cur : 'all')); setOpen(id); };
   // Something was made in the "New" overlay over this page: read the list again, keeping the search, the scroll and the open panel.
   useEffect(() => { const again = () => { void load(); }; window.addEventListener(BOOKS_CHANGED, again); return () => window.removeEventListener(BOOKS_CHANGED, again); }, [load]);
-  const [postable, setPostable] = useState(0); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
-  useEffect(() => { if (can('entries.write')) api<{ count: number }>('GET', '/api/entries/postable').then((r) => setPostable(r.count)).catch(() => setPostable(0)); }, [entries, can]);
+  const [postableIds, setPostableIds] = useState<ReadonlySet<string>>(new Set()); // drafts that would actually post now, asked of the engine so the screen never guesses the rules
+  useEffect(() => { if (can('entries.write')) api<{ ids: string[] }>('GET', '/api/entries/postable').then((r) => setPostableIds(new Set(r.ids))).catch(() => setPostableIds(new Set())); }, [entries, can]);
   const drafts = entries.filter((e) => e.status === 'draft').length;
   const [jfilter, setJfilter] = useSavedFilter<JournalFilter>('journal', NO_JOURNAL_FILTER);
   const [jfiltering, setJfiltering] = useState(false);
@@ -573,11 +573,17 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
   };
   const chosen = entries.filter((e) => sel.includes(e.id) && e.status === 'draft');
   const [posting, setPosting] = useState(false);
+  // Post all acts on what is in front of the person: the drafts the search and the filters leave.
+  const shownDrafts = shownEntries.filter((e) => e.status === 'draft');
+  const toPost = shownDrafts.filter((e) => postableIds.has(e.id));
+  const postable = toPost.length;
   const postAll = async () => {
-    if (!await confirmBox(`Post ${postable} draft ${postable === 1 ? 'entry' : 'entries'}${drafts > postable ? ` (${drafts - postable} more cannot be posted and stay drafts)` : ''}? Posted entries are locked.`)) return;
+    const stuck = shownDrafts.length - postable;
+    const hidden = drafts - shownDrafts.length;
+    if (!await confirmBox(`Post ${postable} draft ${postable === 1 ? 'entry' : 'entries'}${stuck > 0 ? ` (${stuck} more cannot be posted and stay drafts)` : ''}?${hidden > 0 ? ` ${hidden} other ${hidden === 1 ? 'draft is' : 'drafts are'} hidden by your search or filters and will not be posted.` : ''} Posted entries are locked.`)) return;
     setPosting(true);
     try {
-      const r = await api<{ posted: unknown[]; skipped: { date: string; memo: string; reason: string }[] }>('POST', '/api/entries/post-all');
+      const r = await api<{ posted: unknown[]; skipped: { date: string; memo: string; reason: string }[] }>('POST', '/api/entries/post-chosen', { ids: toPost.map((e) => e.id) });
       if (r.posted.length) toast(`Posted ${r.posted.length} ${r.posted.length === 1 ? 'entry' : 'entries'}.`);
       setError(r.skipped.length ? `${r.skipped.length} left as ${r.skipped.length === 1 ? 'a draft' : 'drafts'}: ${r.skipped.map((s) => `${fd(s.date)} ${s.memo || '(no memo)'} — ${s.reason}`).join(' · ')}` : null);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not post'); }
@@ -601,7 +607,7 @@ function Journal({ accounts, settings, fmt, create, onExit }: { accounts: Accoun
           title={!can('entries.write') ? 'Your role cannot change entries' : chosen.length === 0 ? 'Select drafts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
           onClick={() => setChanging(true)}>Change account{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>
         {list === 'draft' && <button className="btn primary" disabled={!can('entries.write') || postable === 0 || posting}
-          title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : 'None of the drafts can be posted yet: open one to see why') : ''}
+          title={!can('entries.write') ? 'Your role cannot post entries' : postable === 0 ? (drafts === 0 ? 'There are no drafts to post' : shownDrafts.length === 0 ? 'No drafts match your search or filters' : 'None of these drafts can be posted yet: open one to see why') : ''}
           onClick={() => void postAll()}>Post all{postable > 0 ? ` (${postable})` : ''}</button>}
       </ListBar>
       {jfiltering && <JournalFilters entries={entries} filter={jfilter} onChange={setJfilter} onClose={() => setJfiltering(false)} />}

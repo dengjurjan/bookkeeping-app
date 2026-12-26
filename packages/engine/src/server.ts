@@ -644,6 +644,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'POST' && path === '/api/entries/preview') return service.previewEntry(body);
     if (method === 'GET' && path === '/api/entries/postable') return service.postableDrafts();
     if (method === 'POST' && path === '/api/entries/post-all') return service.postAllDrafts();
+    if (method === 'POST' && path === '/api/entries/post-chosen') return service.postChosenDrafts(body);
     if ((m = path.match(/^\/api\/entries\/([\w-]{1,64})$/))) {
       if (method === 'GET') return service.loadEntry(m[1]);
       if (method === 'PUT') return service.updateDraft(m[1], body);
