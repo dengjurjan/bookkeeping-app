@@ -611,6 +611,7 @@ export function createApp(workspace: Workspace, opts: {
     if (method === 'GET' && path === '/api/capabilities') return service.capabilities();
     if (method === 'GET' && path === '/api/ai') return service.aiStatus();
     if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})\/(connect|verify|models)$/)) && method === (m[2] === 'models' ? 'GET' : 'POST')) return m[2] === 'connect' ? service.aiConnect(m[1], body) : m[2] === 'verify' ? service.aiVerify(m[1], body) : service.aiModels(m[1]);
+    if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})\/agree$/)) && method === 'POST') return service.aiAgree(m[1], body);
     if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})$/)) && method === 'DELETE') return service.aiDisconnect(m[1]);
     if ((m = path.match(/^\/api\/ai\/([a-z]{1,20})\/allowed$/)) && method === 'PUT') return service.aiSetAllowed(m[1], body);
     if (method === 'GET' && path === '/api/accounts') return service.listAccounts();

@@ -628,3 +628,15 @@ test('the database itself keeps an in-use service allowed', async () => {
   assert.throws(() => db.exec("UPDATE ai_service_settings SET enabled = 2"), /CHECK/i);
   assert.throws(() => db.exec("INSERT INTO ai_service_settings(provider, updated_at) VALUES ('gemini', 'now')"), /CHECK/i);
 });
+
+test('a second company using the key already on this computer agrees without typing it, and can then choose the service', () => {
+  const secrets = createPlainSecretStore(tmp());
+  const svc = createService(openDb(':memory:'), { today: () => '2026-06-30', secrets, appleSupported: () => true });
+  assert.equal(code(() => svc.aiAgree('openai', { consent: true })), 'ai_not_connected', 'no key on this computer');
+  secrets.set('ai.openai', KEY_O);
+  assert.equal(code(() => choose(svc, 'openai', 'gpt-5.5')), 'ai_consent_required');
+  assert.equal(code(() => svc.aiAgree('openai', {})), 'validation_failed', 'nothing is agreed by accident');
+  svc.aiAgree('openai', { consent: true });
+  choose(svc, 'openai', 'gpt-5.5');
+  assert.equal(svc.getSettings().aiRemote, 'openai');
+});

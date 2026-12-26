@@ -102,6 +102,24 @@ export function createAi(ctx: AiCtx) {
     });
   }
 
+  /**
+   * This company's agreement to use a key already kept on this computer. The key is per computer and the agreement is per company file, so a
+   * second company finds the service connected but with nobody's agreement; this records it without the key being typed again.
+   */
+  function agree(name: unknown, input: unknown) {
+    requirePerm('settings.manage');
+    const p = provider(name);
+    if (((input ?? {}) as { consent?: unknown }).consent !== true) throw new ApiError(422, 'validation_failed', 'Some fields are not valid', [{ path: 'consent', message: `Confirm that you agree to send bank line descriptions to ${PROVIDER_INFO[p].label}.` }]);
+    if (!secrets?.get(secretName(p))) throw new ApiError(409, 'ai_not_connected', `${PROVIDER_INFO[p].label} is not connected on this computer. Connect it first.`);
+    const who = ctx.actor();
+    tx(() => {
+      db.prepare('INSERT INTO ai_consents(provider, at, by_user) VALUES (?, ?, ?) ON CONFLICT(provider) DO UPDATE SET at = excluded.at, by_user = excluded.by_user').run(p, ctx.now(), who);
+      db.prepare('INSERT OR IGNORE INTO ai_service_settings(provider, updated_at) VALUES (?, ?)').run(p, ctx.now());
+      ctx.log('ai_service', p, 'agreed', { provider: p, consent: true });
+    });
+    return { agreed: true };
+  }
+
   /** The models the connected key can use, fetched fresh. */
   async function models(name: unknown) {
     requirePerm('settings.manage');
@@ -229,6 +247,6 @@ export function createAi(ctx: AiCtx) {
     return { ok: true, provider: choice, label, model: st.ai_model as string, apiKey: key };
   }
 
-  return { status, verify, connect, models, disconnect, setAllowed, checkChoice, route, appleAllowed, documentRoute, cleanupRoute };
+  return { status, verify, connect, agree, models, disconnect, setAllowed, checkChoice, route, appleAllowed, documentRoute, cleanupRoute };
 }
 export type Ai = ReturnType<typeof createAi>;

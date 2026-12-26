@@ -2251,7 +2251,7 @@ export function createService(
     startBillDrop: billScan.start, billDropProgress: billScan.progress,
     /** What this computer can do that depends on the system: reading scans and the on-device model. For the screens to say so plainly, instead of failing later. */
     capabilities: () => ({ platform: process.platform, ocr: ocrStatus(), localModel: { name: 'Apple Intelligence', ...appleReady() } }),
-    aiStatus: ai.status, aiVerify: ai.verify, aiConnect: ai.connect, aiModels: ai.models, aiDisconnect: ai.disconnect, aiSetAllowed: ai.setAllowed,
+    aiStatus: ai.status, aiVerify: ai.verify, aiConnect: ai.connect, aiAgree: ai.agree, aiModels: ai.models, aiDisconnect: ai.disconnect, aiSetAllowed: ai.setAllowed,
     cashFlow: reports.api.cashFlow, equityStatement: reports.api.equityStatement, salesTaxSummary: reports.api.salesTaxSummary, setCashFlow,
   };
 }

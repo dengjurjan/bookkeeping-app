@@ -175,19 +175,32 @@ function ServiceCard({ s, canEdit, selected, settings, listing, onChange, onChan
     finally { setBusy(false); }
   };
 
+  // the key is kept per computer, the agreement per company: a second company finds the key here but has agreed to nothing
+  const needsAgreement = s.connected && !s.consentAt;
+  const agree = async () => {
+    if (!await confirmBox(`Agree to send bank line descriptions, with the names of your accounts, to ${s.label} from this company? Never an amount, a date, a balance or your company’s name.`, { label: 'Agree' })) return;
+    setBusy(true); onError(null);
+    try { await api('POST', `/api/ai/${s.provider}/agree`, { consent: true }); toast(`${s.label} can now be chosen for this company.`); await onChanged(); }
+    catch (e) { onError(e instanceof Error ? e.message : 'Unexpected error'); }
+    finally { setBusy(false); }
+  };
+
   return (
     <div className="card setlist" style={{ marginBottom: 12 }} aria-label={s.label}>
       <div className="setrow">
         <div className="settext">
           <div className="settitle">{s.label} {s.connected ? <span className="chip posted">connected{s.keyEnding ? ` · key ending ${s.keyEnding}` : ''}</span> : <span className="chip draft">not connected on this computer</span>}</div>
           <div className="setdesc">
-            {s.connected
+            {needsAgreement
+              ? <>The key is saved on this computer, but no one has agreed to use it for this company. <a href={s.termsUrl} target="_blank" rel="noreferrer">{s.label}’s terms</a></>
+              : s.connected
               ? <>{s.consentAt ? <>You agreed to send bank line descriptions to {s.label} on {day(s.consentAt)}. </> : null}{selected ? 'It is in use for bank suggestions.' : 'Choose it under Service in use to use it.'} <a href={s.termsUrl} target="_blank" rel="noreferrer">{s.label}’s terms</a></>
               : <>Not connected. Use Configure to add a key from your {s.label} account.</>}
           </div>
         </div>
         <div className="setinput" style={{ display: 'grid', gap: 8, justifyItems: 'stretch' }}>
           {s.connected ? <>
+            {needsAgreement && <button className="btn primary" disabled={!canEdit || busy} onClick={() => void agree()}>Agree and allow</button>}
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="btn" disabled={busy} style={{ flex: 1 }} onClick={() => setPanel(true)}>Configure</button>
               <button className="btn" disabled={!canEdit || busy} style={{ flex: 1 }} onClick={() => void disconnect()}>Disconnect</button>
