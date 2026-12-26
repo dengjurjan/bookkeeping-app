@@ -27,6 +27,7 @@ export type DataIoCtx = {
   logoForPdf: () => Buffer | null;
   ops: () => {
     createAccount: (i: unknown) => unknown;
+    setArchived: (id: string, archived: boolean) => unknown;
     createCustomer: (i: unknown) => unknown;
     createVendor: (i: unknown) => unknown;
     createInvoiceDraft: (i: unknown) => { id: string };
@@ -134,8 +135,8 @@ type ImportDef = { perm: Perm; columns: { name: string; required: boolean }[]; e
 const col = (name: string, required = false) => ({ name, required });
 export const IMPORTS: Record<string, ImportDef> = {
   accounts: {
-    perm: 'accounts.write', columns: [col('code', true), col('name', true), col('type', true)],
-    example: 'code,name,type\r\n1010,Savings,asset\r\n', help: 'Type is one of asset, liability, equity, revenue, expense.',
+    perm: 'accounts.write', columns: [col('code', true), col('name', true), col('type', true), col('cash_flow'), col('archived')],
+    example: 'code,name,type,cash_flow,archived\r\n1010,Savings,asset,cash,no\r\n', help: 'Type is one of asset, liability, equity, revenue, expense. cash_flow and archived can be left empty or out; an exported accounts file can be imported as it is.',
   },
   customers: {
     perm: 'sales.write', columns: [col('name', true), col('email'), col('phone'), col('address'), col('tax_id'), col('terms_days'), col('notes')],
@@ -463,7 +464,14 @@ export function createDataIo(ctx: DataIoCtx) {
       return a.id as string;
     };
     switch (kind) {
-      case 'accounts': return (r) => { o.createAccount({ code: r.code, name: r.name, type: r.type }); return `${r.code} ${r.name}`; };
+      case 'accounts': return (r) => {
+        const archived = (r.archived ?? '').trim().toLowerCase();
+        if (!['', 'no', 'yes'].includes(archived)) throw new Error('archived must be yes, no or empty');
+        const cashFlow = (r.cash_flow ?? '').trim().toLowerCase();
+        const made = o.createAccount({ code: r.code, name: r.name, type: r.type, ...(cashFlow ? { cashFlow } : {}) }) as { id: string };
+        if (archived === 'yes') o.setArchived(made.id, true);
+        return `${r.code} ${r.name}`;
+      };
       case 'customers': case 'vendors': return (r) => {
         const body = { name: r.name, email: r.email ?? '', phone: r.phone ?? '', address: r.address ?? '', taxId: r.tax_id ?? '', termsDays: r.terms_days ? Number(r.terms_days) : 30, notes: r.notes ?? '' };
         if (r.terms_days && !/^\d{1,3}$/.test(r.terms_days.trim())) throw new Error('terms_days must be a whole number of days');

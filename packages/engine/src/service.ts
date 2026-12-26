@@ -1555,7 +1555,7 @@ export function createService(
   const dataio = createDataIo({
     db, tx, requirePerm, today, now, log, getSettings: () => getSettings() as any, logoForPdf: () => logo.forPdf(),
     ops: () => ({
-      createAccount, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
+      createAccount, setArchived, createCustomer: sales.api.createCustomer, createVendor: payables.api.createVendor,
       createInvoiceDraft: sales.api.createInvoiceDraft, postInvoice: sales.api.postInvoice, createBillDraft: payables.api.createBillDraft, postBill: payables.api.postBill, createDraft, postEntry, previewEntry,
       createTaxRate: sales.api.createTaxRate, recordPayment: sales.api.recordPayment, recordBillPayment: payables.api.recordBillPayment,
       createCreditMemoDraft: sales.api.createCreditMemoDraft, postCreditMemo: sales.api.postCreditMemo, createVendorCreditDraft: payables.api.createVendorCreditDraft, postVendorCredit: payables.api.postVendorCredit,

@@ -1071,18 +1071,61 @@ function Accounts({ accounts, onChanged, create, onExit }: { accounts: Account[]
   const grouped = { ...groupRows(table.rows, openGroups, searching), all: searching, items: groupRows(byCode, openGroups, true).items };
   const frame = useRef<HTMLDivElement>(null);
   useFit(frame);
+  // Selecting like files, as on the Journal: click selects one (and opens it), Ctrl/Cmd-click adds or removes one, Shift-click takes the range from the last click.
+  const [sel, setSel] = useState<string[]>([]);
+  const anchor = useRef<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // only rows on screen stay selected, so nothing is deleted that cannot be seen (searched away, filtered out or folded into its group)
+  const visibleKey = grouped.rows.map((a) => a.id).join();
+  useEffect(() => { setSel((cur) => { const ok = new Set(grouped.rows.map((a) => a.id)); const next = cur.filter((id) => ok.has(id)); return next.length === cur.length ? cur : next; }); }, [visibleKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (sel.length === 0) return;
+    const esc = (ev: KeyboardEvent) => { if (ev.key === 'Escape' && !document.querySelector('dialog[open]')) setSel([]); };
+    window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc);
+  }, [sel.length]);
+  const pick = (ev: React.MouseEvent, a: Account) => {
+    const ids = grouped.rows.map((x) => x.id);
+    if (ev.shiftKey && anchor.current && ids.includes(anchor.current)) {
+      const [from, to] = [ids.indexOf(anchor.current), ids.indexOf(a.id)].sort((x, y) => x - y) as [number, number];
+      const range = ids.slice(from, to + 1);
+      setSel((cur) => (ev.ctrlKey || ev.metaKey ? [...new Set([...cur, ...range])] : range));
+      setOpen(null); return;
+    }
+    anchor.current = a.id;
+    if (ev.ctrlKey || ev.metaKey) { setSel((cur) => (cur.includes(a.id) ? cur.filter((x) => x !== a.id) : [...cur, a.id])); setOpen(null); return; }
+    setSel([a.id]); setOpen(a.id);
+  };
+  const chosen = accounts.filter((a) => sel.includes(a.id));
+  const removeChosen = async () => {
+    const can = chosen.filter((a) => !a.hasHistory && !a.isRetainedEarnings);
+    const kept = chosen.length - can.length;
+    const why = kept ? ` ${kept} selected ${kept === 1 ? 'account has transactions or holds retained earnings and stays' : 'accounts have transactions or hold retained earnings and stay'}.` : '';
+    if (can.length === 0) { setError(`Nothing can be deleted.${why}`); return; }
+    if (!await confirmBox(`Delete ${can.length} ${can.length === 1 ? 'account' : 'accounts'}?${why}`)) return;
+    setDeleting(true); setError(null);
+    const failed: string[] = [];
+    for (const a of can) {
+      try { await api('DELETE', `/api/accounts/${a.id}`); } catch (e) { failed.push(`${formatCode(a.code)} ${a.name}: ${e instanceof Error ? e.message : 'could not be deleted'}`); }
+    }
+    const done = can.length - failed.length;
+    if (done) toast(`Deleted ${done} ${done === 1 ? 'account' : 'accounts'}.`);
+    if (failed.length) setError(`Not deleted: ${failed.join(' · ')}`);
+    setSel([]); setOpen(null); setDeleting(false); onChanged();
+  };
   return (
     <div ref={frame} style={{ display: 'flex', flexDirection: 'column' }}>
       <h1 className="sronly">Accounts</h1>
       <ListBar query={q} onQuery={setQ} what="accounts" lead={<FilterButton count={nf} open={filtering} onClick={() => setFiltering(!filtering)} />} tip="Accounts with transactions can be archived (once their balance is zero) but never deleted. The type is fixed once there is history.">
+        {w && <button type="button" className="btn" disabled={chosen.length === 0 || deleting} title={chosen.length === 0 ? 'Select accounts first: click, Ctrl-click to add one, Shift-click for a range' : ''}
+          onClick={() => void removeChosen()}>Delete{chosen.length > 0 ? ` (${chosen.length})` : ''}</button>}
         {owner && <button type="button" className="btn" onClick={() => setRenumbering(true)}>Renumber accounts…</button>}
       </ListBar>
       <Notify kind="err" message={error} />
       {filtering && <AccountFilters filter={filter} onChange={setFilter} onClose={() => setFiltering(false)} />}
       {renumbering && <RenumberAccounts onClose={() => setRenumbering(false)} onDone={onChanged} />}
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', marginBottom: 0 }}>
-        <DataTable table={{ ...table, rows: grouped.rows }} rowKey={(a) => a.id} empty={<>Nothing matches “{q.trim()}”.</>} isSelected={(a) => open === a.id} onRowClick={(_, a) => setOpen(a.id)}
-          rowProps={(a) => (isHeaderCode(a.code) && grouped.items.has(groupKey(a.code)!) ? { className: 'grouphead' } : {})} />
+        <DataTable table={{ ...table, rows: grouped.rows }} rowKey={(a) => a.id} empty={<>Nothing matches “{q.trim()}”.</>} multiselectable isSelected={(a) => open === a.id || sel.includes(a.id)} onRowClick={pick}
+          rowProps={(a) => ({ className: isHeaderCode(a.code) && grouped.items.has(groupKey(a.code)!) ? 'grouphead' : undefined, onMouseDown: (ev) => { if (ev.shiftKey) ev.preventDefault(); } })} />
       </div>
       {open && accounts.find((x) => x.id === open) && (
         <Slideout title={`${accounts.find((x) => x.id === open)!.code} · ${accounts.find((x) => x.id === open)!.name}`} onClose={() => setOpen(null)}

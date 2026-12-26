@@ -205,3 +205,20 @@ test('a check and a failed import leave no number gap', () => {
   assert.ok(audit.includes('imports:import'), 'and so is the import itself');
   healthy(svc);
 });
+
+test('accounts: an exported accounts file imports as it is, keeping the cash flow setting and archived accounts', () => {
+  const from = createService(openDb(':memory:'), { today: () => '2026-06-30' });
+  from.runImport('accounts', 'code,name,type,cash_flow,archived\r\n7010,Rainy Day Pot,asset,cash,no\r\n7020,Old Costs,expense,,yes\r\n');
+  const file = from.exportCsv('accounts').csv;
+  const to = createService(openDb(':memory:'), { today: () => '2026-06-30' });
+  const have = new Set((to.listAccounts() as any[]).map((a) => a.code));
+  const lines = file.replace(/^\uFEFF/, '').trim().split('\r\n');
+  const fresh = [lines[0], ...lines.slice(1).filter((l) => !have.has(l.split(',')[0]))].join('\r\n');
+  const r = to.runImport('accounts', fresh) as any;
+  assert.equal(r.committed, true, msgs(r));
+  const by = (c: string) => (to.listAccounts() as any[]).find((a) => a.code === c);
+  assert.equal(by('7010').cashFlow, 'cash');
+  assert.equal(by('7020').archived, true);
+  const bad = to.previewImport('accounts', 'code,name,type,archived\r\n7030,X,asset,maybe\r\n') as any;
+  assert.match(msgs(bad), /archived must be yes, no or empty/);
+});
