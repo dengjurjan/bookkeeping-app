@@ -203,11 +203,44 @@ function readCardLines(lines: string[], h: StatementHints): LinesRead | null {
   return { rows, hints: { ...h, credits: null, debits: null, proofs, closingDate }, notes, unplaced };
 }
 
+// ---------------------------------------------------------------- statements with a running balance after each date
+// "DESCRIPTION  AMOUNT  MM/DD/YY  BALANCE", under a "DEBITS CREDITS DATE BALANCE" heading. Which column the amount sat in is lost in a
+// line of text, so the balance says it: a line is money in or out only when the balance moved by exactly its amount.
+const BALANCE_HEAD = /\bdebits?\s+credits?\s+date\s+balance$/i;
+const BALANCE_LINE = new RegExp(String.raw`^(?<desc>.+?)\s+(?<amt>${AMT})\s+(?<date>${MD})\s+(?<bal>${AMT})$`);
+
+function readBalanceLines(lines: string[], h: StatementHints): LinesRead | null {
+  if (!h.opening || !lines.some((l) => BALANCE_HEAD.test(l))) return null;
+  const per = period(lines);
+  const rows: string[][] = [];
+  const unplaced: string[] = [];
+  let balance = cents(signedPlain(h.opening.amount));
+  let inTable = false;
+  for (const line of lines) {
+    if (BALANCE_HEAD.test(line)) { inTable = true; continue; }
+    if (/^balance this statement\b/i.test(line)) { inTable = false; continue; }
+    const m = inTable ? BALANCE_LINE.exec(line) : null;
+    if (!m?.groups) continue;
+    const { desc, amt, date, bal } = m.groups as { desc: string; amt: string; date: string; bal: string };
+    const amount = cents(plain(amt)), after = cents(signedPlain(bal));
+    const moved = after - balance;
+    balance = after;
+    const iso = placeYear(date, per);
+    if (!iso || (moved !== amount && moved !== -amount)) { unplaced.push(line); continue; }
+    rows.push([iso, clean(desc), money(moved)]);
+  }
+  if (!rows.length) return null;
+  const notes = unplaced.length ? [`${unplaced.length} line${unplaced.length === 1 ? '' : 's'} did not agree with the running balance, so ${unplaced.length === 1 ? 'it is' : 'they are'} not included.`] : [];
+  return { rows, hints: h, notes, unplaced };
+}
+
 /** Reads transaction lines. A line is a transaction when it ends in a date and an amount (or starts with a date and ends in an amount). */
 export function readStatementLines(lineTexts: string[]): LinesRead {
   const per = period(lineTexts);
   const h = hints(lineTexts);
   if (looksLikeCard(h, lineTexts)) { const c = readCardLines(lineTexts, h); if (c) return c; }
+  const b = readBalanceLines(lineTexts, h);
+  if (b) return b;
   const rows: string[][] = [];
   const unplaced: string[] = [];
   const notes: string[] = [];
